@@ -72,4 +72,5 @@ private fun PayabliRequest.copyWith(
         isCredentialPinned = isCredentialPinned,
         isCallerRefusal = isCallerRefusal,
         sendsOnHeldCredentialOnly = sendsOnHeldCredentialOnly,
+        isOpenOutcome = isOpenOutcome,
     )

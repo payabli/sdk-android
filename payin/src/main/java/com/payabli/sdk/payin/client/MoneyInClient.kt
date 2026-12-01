@@ -125,6 +125,7 @@ internal class MoneyInClient(
                 bodySerializer = AuthorizedCaptureBody.serializer(),
                 route = PayInRoutes.CAPTURE_AUTHORIZED,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
+                isOpenOutcome = ::isOpenOutcome,
             )
         return read(PayInRoutes.CAPTURE_AUTHORIZED, transport.execute(payabliRequest))
     }
@@ -152,6 +153,7 @@ internal class MoneyInClient(
                 path = PayInRoutes.void(transId.trim()),
                 route = PayInRoutes.VOID,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
+                isOpenOutcome = ::isOpenOutcome,
             )
         return read(PayInRoutes.VOID, transport.execute(payabliRequest))
     }
@@ -263,6 +265,7 @@ internal class MoneyInClient(
                         headers = request.options.headers(idempotencyKey),
                         body = body,
                         isCallerRefusal = ::isFraudBlock,
+                        isOpenOutcome = ::isOpenOutcome,
                     ),
                 )
             } finally {
@@ -573,6 +576,17 @@ private fun legacyCode(response: PayabliResponse): Int? =
 private fun isFraudBlock(response: PayabliResponse): Boolean =
     response.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED &&
         AnswerFields.of(response.bodyAsText()).code in FRAUD_BLOCK_CODES
+
+/**
+ * Whether a 401 was written after the processor answered, so the payment may have gone through and a token refresh
+ * would only send it again.
+ *
+ * @param response the answered request.
+ * @return true for a 401 whose body names a code that leaves the outcome open; false otherwise.
+ */
+private fun isOpenOutcome(response: PayabliResponse): Boolean =
+    response.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED &&
+        AnswerFields.of(response.bodyAsText()).code in OPEN_OUTCOME_CODES
 
 /**
  * Whether a read was refused because this caller may not read the transaction.
