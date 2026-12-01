@@ -261,6 +261,7 @@ internal object TapToPayErrorCodes {
             is TTPTransactionException.ServiceRejected -> PayabliErrorType.PAYMENT_NOT_OPENED
             is TTPTransactionException.CardRefused -> PayabliErrorType.CARD_DECLINED
             is TTPTransactionException.OutcomeUnknown -> PayabliErrorType.PAYMENT_OUTCOME_UNKNOWN
+            is TTPTransactionException.OpenOutcome -> failure.type
             is TTPTransactionException.Undecodable -> PayabliErrorType.DECODING_ERROR
         }
 

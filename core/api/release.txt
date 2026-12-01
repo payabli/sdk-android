@@ -533,7 +533,7 @@ package com.payabli.sdk.core.network {
   }
 
   @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public final class PayabliRequest {
-    ctor public PayabliRequest(com.payabli.sdk.core.network.HttpMethod method, String path, optional String? route, optional java.util.List<kotlin.Pair<java.lang.String,java.lang.String>> query, optional java.util.Map<java.lang.String,java.lang.String> headers, optional byte[]? body, optional boolean isCredentialPinned, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal, optional boolean sendsOnHeldCredentialOnly);
+    ctor public PayabliRequest(com.payabli.sdk.core.network.HttpMethod method, String path, optional String? route, optional java.util.List<kotlin.Pair<java.lang.String,java.lang.String>> query, optional java.util.Map<java.lang.String,java.lang.String> headers, optional byte[]? body, optional boolean isCredentialPinned, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal, optional boolean sendsOnHeldCredentialOnly, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isOpenOutcome);
     method @InaccessibleFromKotlin public byte[]? getBody();
     method @InaccessibleFromKotlin public java.util.Map<java.lang.String,java.lang.String> getHeaders();
     method @InaccessibleFromKotlin public com.payabli.sdk.core.network.HttpMethod getMethod();
@@ -543,10 +543,12 @@ package com.payabli.sdk.core.network {
     method @InaccessibleFromKotlin public boolean getSendsOnHeldCredentialOnly();
     method @InaccessibleFromKotlin public kotlin.jvm.functions.Function1<com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal();
     method @InaccessibleFromKotlin public boolean isCredentialPinned();
+    method @InaccessibleFromKotlin public kotlin.jvm.functions.Function1<com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isOpenOutcome();
     property public byte[]? body;
     property public java.util.Map<java.lang.String,java.lang.String> headers;
     property public kotlin.jvm.functions.Function1<com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal;
     property public boolean isCredentialPinned;
+    property public kotlin.jvm.functions.Function1<com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isOpenOutcome;
     property public com.payabli.sdk.core.network.HttpMethod method;
     property public String path;
     property public java.util.List<kotlin.Pair<java.lang.String,java.lang.String>> query;
@@ -559,7 +561,7 @@ package com.payabli.sdk.core.network {
   }
 
   public static final class PayabliRequest.Companion {
-    method public <T> com.payabli.sdk.core.network.PayabliRequest json(com.payabli.sdk.core.network.HttpMethod method, String path, T body, kotlinx.serialization.KSerializer<T> bodySerializer, optional String? route, optional java.util.Map<java.lang.String,java.lang.String> headers, optional boolean isCredentialPinned, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal, optional boolean sendsOnHeldCredentialOnly);
+    method public <T> com.payabli.sdk.core.network.PayabliRequest json(com.payabli.sdk.core.network.HttpMethod method, String path, T body, kotlinx.serialization.KSerializer<T> bodySerializer, optional String? route, optional java.util.Map<java.lang.String,java.lang.String> headers, optional boolean isCredentialPinned, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal, optional boolean sendsOnHeldCredentialOnly, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isOpenOutcome);
     property public static String APPLICATION_JSON;
     property public static String CONTENT_TYPE_HEADER;
     property public static String IDEMPOTENCY_KEY_HEADER;

@@ -327,6 +327,8 @@ internal class TapToPayChargeRunner(
                 if (!askedForCard && openedAs == null && (failure is ChargeKeyRefusal || !sendMark.mayHaveLeft)) {
                     arrivedAt = null
                 }
+                // The processor may have answered the opening, so the sale may have been taken and its key stays held.
+                if (failure is TTPTransactionException.OpenOutcome) capture = TapToPayCapture.UNKNOWN
                 // Before the read. After it, only the reader's or the processor's answer that nothing was taken
                 // releases the key, below and in the close.
                 if (!askedForCard) {
@@ -367,7 +369,8 @@ internal class TapToPayChargeRunner(
                 // A JVM Error that is no linkage failure passes through unwrapped, as the facade promises.
                 val thrown =
                     if (failure is Exception || failure is LinkageError) {
-                        failed(failure, type, openedAs, capture)
+                        val named = openedAs ?: (failure as? TTPTransactionException.OpenOutcome)?.paymentTransId
+                        failed(failure, type, named, capture)
                     } else {
                         failure
                     }

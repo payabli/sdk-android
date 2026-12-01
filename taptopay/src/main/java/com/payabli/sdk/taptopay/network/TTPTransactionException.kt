@@ -1,5 +1,6 @@
 package com.payabli.sdk.taptopay.network
 
+import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.taptopay.attestation.device.RedactedCause
 import java.net.HttpURLConnection.HTTP_NOT_FOUND
 
@@ -70,6 +71,22 @@ internal sealed class TTPTransactionException(
     class OutcomeUnknown(
         state: String?,
     ) : TTPTransactionException("the payment outcome is not known", code = state, reason = null)
+
+    /**
+     * The service answered after the processor did, without saying whether the payment went through.
+     *
+     * No card has been read, but the sale may have been taken, so the attempt keeps its idempotency key.
+     *
+     * @property type what a host is told: the code's own landing.
+     * @property paymentTransId the transaction the answer names, or null when it names none.
+     */
+    class OpenOutcome(
+        code: String,
+        reason: String?,
+        httpStatus: Int?,
+        val type: PayabliErrorType,
+        val paymentTransId: String?,
+    ) : TTPTransactionException("the payment outcome is not known", code, reason, httpStatus = httpStatus)
 
     /** An approval carrying none of the fields it is an approval for. */
     class Undecodable(
