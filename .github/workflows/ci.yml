@@ -41,7 +41,7 @@ jobs:
           # classes and coverage it reads have to come from the tree it analyses.
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
@@ -50,7 +50,7 @@ jobs:
       # current: a tag runs whatever its owner points it at on the day, and a commit names one snapshot.
       # A job-level secret is readable by everything that runs in the job, so in card-present one tag
       # among the pins would be the whole exposure back.
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           # v6 moved caching into `gradle-actions-caching`, which is proprietary and not covered by the
           # MIT licence: its release note says upgrading to the default `enhanced` provider accepts a
@@ -62,12 +62,15 @@ jobs:
           # a licensing decision rather than a build one.
           cache-provider: basic
 
-      # :taptopay needs a credential fork PRs cannot have; see the card-present job. :example is there
-      # too, and not here, because it links :taptopay for the Tap to pay screen and so resolves the card
-      # reader as well. :payabli-android re-exports :taptopay, so it resolves the reader too.
+      # :taptopay needs a credential fork PRs cannot have; see the card-present job. :example's `cardPresent`
+      # variant is there too, because it links :taptopay for the Tap to pay screen and so resolves the card
+      # reader as well. Its `cardNotPresent` variant links no reader, so it builds here with the walkthrough's
+      # test APK, proving the live run's build needs no credential. :payabli-android re-exports :taptopay, so
+      # it resolves the reader too.
       - name: Build
         run: ./gradlew :core:assembleDebug :payin:assembleDebug :telemetry:assembleDebug
-          :testutils:assembleDebug
+          :testutils:assembleDebug :example:assembleCardNotPresentDebug
+          :example:assembleCardNotPresentDebugAndroidTest
 
       # The public-surface gate runs in its own workflow, on the pull request: a release names a
       # commit that passed this workflow on its release branch, so a gate inside it is one a release
@@ -75,6 +78,7 @@ jobs:
 
       - name: Unit tests
         run: ./gradlew :core:test :payin:test :telemetry:test :testutils:test
+          :example:testCardNotPresentDebugUnitTest
 
       # build-logic is an included build, so no task in the main build reaches its tests.
       - name: Convention plugin tests
@@ -82,10 +86,11 @@ jobs:
 
       - name: Format
         run: ./gradlew :core:ktlintCheck :payin:ktlintCheck :telemetry:ktlintCheck
-          :payabli-bom:ktlintCheck :testutils:ktlintCheck
+          :payabli-bom:ktlintCheck :testutils:ktlintCheck :example:ktlintCheck
 
       - name: Android Lint
         run: ./gradlew :core:lint :payin:lint :telemetry:lint :testutils:lint
+          :example:lintCardNotPresentDebug
 
       # The aggregate module has no tests, so no coverage task.
       #
@@ -138,7 +143,7 @@ jobs:
       # `sonar-project.properties` looks.
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reports
           path: |
@@ -178,12 +183,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           # See the note on the first setup-gradle in this file.
           cache-provider: basic
@@ -263,7 +268,7 @@ jobs:
       # pointed at separately.
       - name: Upload instrumented coverage
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: instrumented-coverage
           path: '*/build/reports/coverage/androidTest/**'
@@ -274,7 +279,7 @@ jobs:
 
       - name: Upload instrumented results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: instrumented-results
           path: '*/build/reports/androidTests/**'
@@ -312,12 +317,12 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           # See the note on the first setup-gradle in this file.
           cache-provider: basic
@@ -340,19 +345,19 @@ jobs:
         run: ./gradlew :taptopay:assembleAndroidTest :example:assembleAndroidTest
 
       - name: Format
-        run: ./gradlew :taptopay:ktlintCheck :payabli-android:ktlintCheck :example:ktlintCheck
+        run: ./gradlew :taptopay:ktlintCheck :payabli-android:ktlintCheck
 
       - name: Android Lint
-        run: ./gradlew :taptopay:lint :payabli-android:lint :example:lint
+        run: ./gradlew :taptopay:lint :payabli-android:lint :example:lintCardPresentDebug
 
       - name: Coverage
         run: ./gradlew --max-workers=1 :taptopay:createDebugUnitTestCoverageReport
-          :example:createDebugUnitTestCoverageReport
+          :example:createCardPresentDebugUnitTestCoverageReport
 
       # The card-present modules' reports and classes, for `sonar.yml`, as the build job uploads its own.
       - name: Upload card-present reports
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: card-present-reports
           path: |
