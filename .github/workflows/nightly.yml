@@ -111,12 +111,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           # `basic` keeps caching on the open-source implementation; ci.yml carries why.
           cache-provider: basic
@@ -125,8 +125,8 @@ jobs:
       #
       # The coverage task rather than the plain test task, because it depends on it: this writes both the
       # JUnit results and the JaCoCo report, and the Slack summary reports coverage as well as failures.
-      # :example is not here: it links :taptopay, so its build needs the credential and it runs in the
-      # `card-present` job.
+      # :example is not here: its `cardPresent` variant links :taptopay, so its build needs the credential and
+      # it runs in the `card-present` job.
       #
       # continue-on-error throughout, so a failure still reaches Slack with its detail instead of aborting
       # the job at the first red suite. The final step turns any failure back into a red run.
@@ -294,12 +294,12 @@ jobs:
       # step leaves behind.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
 
-      - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-provider: basic
 
@@ -314,7 +314,7 @@ jobs:
           PAYABLI_MAVEN_USER: ${{ secrets.PAYABLI_MAVEN_US_PROD }}
           PAYABLI_MAVEN_PASSWORD: ${{ secrets.PAYABLI_MAVEN_PW_PROD }}
         run: ./gradlew --no-daemon --max-workers=1 :taptopay:createDebugUnitTestCoverageReport
-          :example:createDebugUnitTestCoverageReport
+          :example:createCardPresentDebugUnitTestCoverageReport
 
       - name: Pack the results
         if: always()
