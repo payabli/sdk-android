@@ -11,7 +11,6 @@ import com.payabli.sdk.core.model.PayabliAttempt
 import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
-import com.payabli.sdk.core.model.PayabliValidationException
 import com.payabli.sdk.core.model.leavesOutcomeUnknown
 import com.payabli.sdk.core.network.PayabliSendMark
 import com.payabli.sdk.core.telemetry.TelemetryProperties
@@ -47,8 +46,12 @@ import java.util.concurrent.ConcurrentHashMap
 /** Enough that unrelated paypoints rarely share one, small enough to be a fixed cost. */
 private const val REGION_STRIPES = 16
 
-/** The service's wording when a close names a transaction the processor has no record of. */
-private const val PROCESSOR_HAS_NO_RECORD = "Unable to locate the transaction with the payment processor"
+/** The codes a close is refused with when the processor has no record of the payment, and what each lands as. */
+private val NO_RECORD_CODES: Map<String, PayabliErrorType> =
+    mapOf(
+        "E9070" to PayabliErrorType.PAYMENT_NOT_TAKEN,
+        "E9071" to PayabliErrorType.MERCHANT_CREDENTIALS_REFUSED,
+    )
 
 /**
  * The charge regions, striped rather than one per entry point.
@@ -363,9 +366,9 @@ internal class TapToPayChargeRunner(
                     )
                 // Before wrapping: the report classifies by the failure's own type.
                 TapToPayReports.chargeFailed(failure, startedAt, cardWasAsked = askedForCard, type = type)
-                // The code that says the payment was not taken is the one answer whose capture is known: the
-                // card was not charged, so a retry cannot take the money twice.
-                if (type == PayabliErrorType.PAYMENT_NOT_TAKEN) capture = TapToPayCapture.NOT_CHARGED
+                // A no-record close is the one answer whose capture is known: the card was not charged, so a
+                // retry cannot take the money twice.
+                if (type in NO_RECORD_CODES.values) capture = TapToPayCapture.NOT_CHARGED
                 // A JVM Error that is no linkage failure passes through unwrapped, as the facade promises.
                 val thrown =
                     if (failure is Exception || failure is LinkageError) {
@@ -666,13 +669,8 @@ internal class TapToPayChargeRunner(
         // A refusal saying the processor has no record of the payment is about the close of a failed
         // read: a run that minted its key, asked for the card and never saw the sale charged. A completed
         // read's close is the payment not being closed, and a resent key names an earlier attempt.
-        if (!resentKey &&
-            cardWasAsked &&
-            !unclosed &&
-            failure.saysTheProcessorHasNoRecord()
-        ) {
-            return PayabliErrorType.PAYMENT_NOT_TAKEN
-        }
+        val noRecord = failure.noRecordType()
+        if (!resentKey && cardWasAsked && !unclosed && noRecord != null) return noRecord
         if (unclosed) return PayabliErrorType.PAYMENT_NOT_CLOSED
         // An opening refused as a repeat of this SDK's own resent key: an earlier charge has not finished.
         if (!cardWasAsked && resentKey && failure is ChargeKeyRefusal) return PayabliErrorType.CHARGE_NOT_FINISHED
@@ -803,6 +801,13 @@ internal class TapToPayChargeRunner(
                 else -> false
             }
 
-    private fun Throwable.saysTheProcessorHasNoRecord(): Boolean =
-        this is PayabliValidationException && detail == PROCESSOR_HAS_NO_RECORD
+    /**
+     * What a refusal saying the processor has no record of the payment lands as, read from its code alone.
+     *
+     * @return the entry for a no-record code, or null for any other failure.
+     */
+    private fun Throwable.noRecordType(): PayabliErrorType? =
+        (this as? PayabliException)?.rawCode?.let(NO_RECORD_CODES::get)
+
+    private fun Throwable.saysTheProcessorHasNoRecord(): Boolean = noRecordType() != null
 }
