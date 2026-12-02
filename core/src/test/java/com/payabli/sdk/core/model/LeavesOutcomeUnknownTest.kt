@@ -79,6 +79,7 @@ class LeavesOutcomeUnknownTest {
             PayabliErrorType.DEVICE_IDENTITY_UNAVAILABLE,
             PayabliErrorType.PAYMENT_NOT_TAKEN,
             PayabliErrorType.CONTACTLESS_DISABLED,
+            PayabliErrorType.MERCHANT_CREDENTIALS_REFUSED,
         )
 
     @Test

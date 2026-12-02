@@ -389,6 +389,20 @@ public enum class PayabliErrorType(
         PayabliErrorCategory.CONFIGURATION,
         "Contactless (NFC) is turned off on this device. Turn it on in Settings.",
     ),
+
+    // 3037 is reserved, and no member takes it.
+
+    /**
+     * The processor refused the merchant's account for a tap that did not complete, so the card was not charged.
+     * Charging again is refused the same way until the merchant's processor setup is fixed, which only Payabli
+     * support can do.
+     */
+    MERCHANT_CREDENTIALS_REFUSED(
+        3038,
+        "MERCHANT_CREDENTIALS_REFUSED",
+        PayabliErrorCategory.CONFIGURATION,
+        "The processor refused this merchant's account. Contact Payabli support to check the merchant's processor setup.",
+    ),
 }
 
 /**

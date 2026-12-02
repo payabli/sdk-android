@@ -329,6 +329,7 @@ package com.payabli.sdk.core.model {
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType ENTRY_POINT_REFUSED;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType INVALID_CONFIGURATION;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType INVALID_SIGNATURE;
+    enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType MERCHANT_CREDENTIALS_REFUSED;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType MISSING_TOKEN;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType NETWORK_ERROR;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType PAYMENT_DECLINED;
