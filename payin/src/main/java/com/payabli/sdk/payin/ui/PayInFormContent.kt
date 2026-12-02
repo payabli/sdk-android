@@ -70,7 +70,6 @@ import java.math.BigDecimal
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change.
- * @param inert draws the form disabled, for a form waiting for its flow.
  * @param submitter this form, recorded on a submission it makes so that only it is handed the outcome while drawn.
  */
 @Composable
@@ -89,7 +88,6 @@ internal fun PayInFormContent(
     onCompleted: (PayInFormSuccess) -> Unit = {},
     onFailed: (PayabliException) -> Unit = {},
     onMethodChanged: (PayInMethodType) -> Unit = {},
-    inert: Boolean = false,
     formMethod: PayInFormMethod = remember { PayInFormMethod() },
     submitter: PayInFormSubmitter? = null,
 ) {
@@ -182,7 +180,7 @@ internal fun PayInFormContent(
             labels = labels,
             style = rememberResolvedStyle(style),
             today = today,
-            enabled = !isSubmitting && !inert,
+            enabled = !isSubmitting,
             rejectedFields = draft.rejectedFields,
             refreshClock = { today = ExpiryValue.today() },
             amounts = amounts,
@@ -204,7 +202,7 @@ internal fun PayInFormContent(
         }
 
         if (configuration.methodsOffered.size > 1) {
-            MethodSelector(configuration.methodsOffered, method, isSubmitting || inert) { chosen ->
+            MethodSelector(configuration.methodsOffered, method, isSubmitting) { chosen ->
                 draft.switchTo(chosen, configuration, formMethod)
             }
         }
@@ -224,7 +222,7 @@ internal fun PayInFormContent(
         PayInSubmitButton(
             text = labels.submitButtonOrNull() ?: stringResource(submitText.idle),
             busyText = stringResource(submitText.busy),
-            enabled = complete && !isSubmitting && !inert,
+            enabled = complete && !isSubmitting,
             isSubmitting = isSubmitting,
             style = context.style,
             onClick = {
@@ -238,11 +236,13 @@ internal fun PayInFormContent(
                         configuration.isComplete(typed, chosen, today)
                 if (readyToSend) {
                     justSubmitted = true
-                    draft.sentSavesMethod = savesMethod
-                    // Only once it was accepted. Refused, nothing was sent, so nothing is pending.
-                    val accepted = onSubmit(configuration.valuesFor(chosen, typed))
-                    if (accepted) draft.submitter = submitter
-                    draft.submissionPending = accepted
+                    // Only once it was accepted. A refused tap writes nothing: the draft may be drawn by another
+                    // form too, whose submission is the one pending.
+                    if (onSubmit(configuration.valuesFor(chosen, typed))) {
+                        draft.sentSavesMethod = savesMethod
+                        draft.submitter = submitter
+                        draft.submissionPending = true
+                    }
                 }
             },
         )

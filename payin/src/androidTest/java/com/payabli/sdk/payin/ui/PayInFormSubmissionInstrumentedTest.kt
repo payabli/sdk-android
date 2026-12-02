@@ -26,6 +26,7 @@ import com.payabli.sdk.payin.form.PayInFieldError
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInFormDraft
 import com.payabli.sdk.payin.form.PayInFormSection
+import com.payabli.sdk.payin.form.PayInFormSubmitter
 import com.payabli.sdk.payin.form.PayInLabelLayout
 import com.payabli.sdk.payin.form.PayInMethodType
 import com.payabli.sdk.payin.form.TEST_EXPIRY
@@ -36,6 +37,8 @@ import com.payabli.sdk.payin.payment.PayInSubmissionState
 import com.payabli.sdk.payin.telemetry.PayInFormReports
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,6 +67,11 @@ class PayInFormSubmissionInstrumentedTest {
     private val draft = PayInFormDraft()
 
     private var submission by mutableStateOf<PayInSubmissionState>(PayInSubmissionState.Idle)
+
+    /** What the flow answers a tap: whether it took the submission. */
+    private var accepts = true
+
+    private var taps = 0
 
     /** The outcomes that followed a send, as the submission marks them; any other is a refusal before sending. */
     private val sentOutcomes = mutableSetOf<PayInSubmissionState>()
@@ -114,6 +122,33 @@ class PayInFormSubmissionInstrumentedTest {
         rule.onNodeWithText("22039").assertExists()
         // The instrument is gone, so the form has nothing to send until the payer enters one.
         rule.onNodeWithText(string(R.string.payabli_payin_submit_capture)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun aRefusedTapLeavesTheSubmissionAnotherFormHasPending() {
+        // A form whose success gave the flow back is drawn beside the form now holding it, over one draft.
+        val holding =
+            object : PayInFormSubmitter {
+                override val onScreen = true
+            }
+        showBankForm()
+        fillBank()
+        type(R.string.payabli_payin_field_first_name, "Ada")
+        rule.runOnIdle {
+            accepts = false
+            draft.submitter = holding
+            draft.submissionPending = true
+            draft.sentSavesMethod = true
+        }
+
+        submit()
+
+        rule.runOnIdle {
+            assertEquals("taps the flow was asked to take", 1, taps)
+            assertTrue("the refused tap cleared the pending submission", draft.submissionPending)
+            assertSame(holding, draft.submitter)
+            assertTrue("the refused tap rewrote what the pending submission saves", draft.sentSavesMethod)
+        }
     }
 
     @Test
@@ -372,7 +407,10 @@ class PayInFormSubmissionInstrumentedTest {
                     configuration = configuration,
                     reports = PayInFormReports.None,
                     submitText = PayInSubmitText.Capture,
-                    onSubmit = { true },
+                    onSubmit = {
+                        taps++
+                        accepts
+                    },
                 )
             }
         }

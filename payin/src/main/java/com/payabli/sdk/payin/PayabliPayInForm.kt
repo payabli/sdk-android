@@ -11,7 +11,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.payin.form.PayInFormConfiguration
-import com.payabli.sdk.payin.form.PayInFormDraft
 import com.payabli.sdk.payin.form.PayInFormLabels
 import com.payabli.sdk.payin.form.PayInFormStyle
 import com.payabli.sdk.payin.form.PayInFormSubmitter
@@ -22,11 +21,11 @@ import com.payabli.sdk.payin.payment.narrowingKey
 import com.payabli.sdk.payin.payment.offering
 import com.payabli.sdk.payin.payment.paymentDetails
 import com.payabli.sdk.payin.payment.step
-import com.payabli.sdk.payin.telemetry.PayInFormReports
 import com.payabli.sdk.payin.ui.PayInFormContent
+import com.payabli.sdk.payin.ui.PayInFormSeat
 import com.payabli.sdk.payin.ui.PayInSubmitText
 import com.payabli.sdk.payin.ui.deliver
-import com.payabli.sdk.payin.ui.rememberPayInFormLease
+import com.payabli.sdk.payin.ui.rememberPayInFormSeat
 import com.payabli.sdk.payin.ui.rememberPayInFormShownDraft
 import kotlinx.coroutines.flow.first
 
@@ -63,10 +62,13 @@ import kotlinx.coroutines.flow.first
  * the interrupted payment's key died with the process: find that payment before charging again. Within one
  * process, a retry is a submission with `attempt` set to `PayabliAttempt.Retry` and the payment's `paymentReference`.
  *
- * **One form per [payIn].** A second form given one already drawn throws `IllegalStateException` in a debuggable
- * app; otherwise it draws empty and disabled, with no callbacks, until the first leaves. A second form on a screen
- * takes a second one. Forms drawn in a list each take a `key`, and forms in separate `ComposeView`s
- * each take a view id. Handing a form another [payIn] empties what was typed for the one before, so the previous one
+ * **One form per [payIn].** When another form already draws [payIn] as this one appears, a navigation's incoming
+ * screen included, this form throws `IllegalStateException` in a debuggable app. In any other app it draws nothing and
+ * fires no callback, even after the first form leaves. A form gives its [payIn] up when it leaves or when a submission
+ * succeeds, and stays drawn after a success, even beside a form that takes the [payIn] next. Its next submission takes
+ * the [payIn] back; if another form has taken it, that submission sends nothing and the form draws nothing from then
+ * on. A second form on a screen takes a second one. Forms drawn in a list each take a `key`, and forms in separate
+ * `ComposeView`s each take a view id. Handing a form another [payIn] empties what was typed for the one before, so the previous one
  * handed back opens empty. A submission still in flight when that happens reaches [onCompleted] or [onFailed] once
  * it lands while the form is drawn, and marks nothing on the form now drawn.
  *
@@ -101,29 +103,28 @@ public fun PayabliPayInForm(
         when (payIn) {
             is PayInPaymentFlow -> payIn
         }
-    if (rememberPayInFormLease(impl.lease)) {
-        LeasedPayInForm(impl, operation, configuration, modifier, labels, style, onCompleted, onFailed, onMethodChanged)
-    } else {
-        // Another form draws this flow: this one waits with a draft of its own, so nothing typed is drawn twice.
-        PayInFormContent(
-            submission = PayInSubmissionState.Idle,
-            draft = remember { PayInFormDraft() },
-            sent = { false },
-            configuration = operation.offering(configuration),
-            reports = PayInFormReports.None,
-            submitText = PayInSubmitText.of(operation),
-            modifier = modifier,
-            labels = labels,
-            style = style,
-            inert = true,
+    val seat = rememberPayInFormSeat(impl.lease)
+    if (seat.draws) {
+        LeasedPayInForm(
+            impl,
+            seat,
+            operation,
+            configuration,
+            modifier,
+            labels,
+            style,
+            onCompleted,
+            onFailed,
+            onMethodChanged,
         )
     }
 }
 
 /**
- * The form drawing [impl], which holds its lease.
+ * The form drawing [impl], from its [seat] at the flow's lease.
  *
  * @param impl the flow the form draws.
+ * @param seat the form's place at [impl]'s lease, given back on a success and taken back to submit.
  * @param operation what the tap does.
  * @param configuration what to collect and how to arrange it.
  * @param modifier the layout modifier.
@@ -136,6 +137,7 @@ public fun PayabliPayInForm(
 @Composable
 private fun LeasedPayInForm(
     impl: PayInPaymentFlow,
+    seat: PayInFormSeat,
     operation: PayabliPayInOperation,
     configuration: PayInFormConfiguration,
     modifier: Modifier,
@@ -187,7 +189,8 @@ private fun LeasedPayInForm(
         modifier = modifier,
         labels = labels,
         style = style,
-        onSubmit = { values ->
+        onSubmit = submit@{ values ->
+            if (!seat.takeToSubmit()) return@submit false
             // Before the send, so a submit that never reaches the service is still counted.
             impl.reports.submitted(operation.step)
             impl.start(operation, values, offered.accountHolderType).also { started ->
@@ -195,6 +198,8 @@ private fun LeasedPayInForm(
             }
         },
         onCompleted = { outcome ->
+            // Before the host hears of it, so a form the host brings in from here finds the flow free.
+            seat.complete()
             try {
                 onCompleted(outcome)
             } finally {

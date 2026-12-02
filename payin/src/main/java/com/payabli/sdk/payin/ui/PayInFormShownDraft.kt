@@ -96,7 +96,7 @@ internal class PayInFormShownDraft : ViewModel() {
             val left = unclaimed + listOfNotNull(shown)
             unclaimed = emptyList()
             shown = Drawn(draft, lease)
-            left.filter { it.lease.holder == null }.forEach { it.draft.clearEntries() }
+            left.filter { !it.lease.drawn }.forEach { it.draft.clearEntries() }
             if (guessed) {
                 guessed = false
                 awaited.forEach { if (it.draft.submitter === this) it.draft.submitter = null }

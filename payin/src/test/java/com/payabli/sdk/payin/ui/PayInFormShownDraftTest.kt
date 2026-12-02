@@ -207,7 +207,12 @@ class PayInFormShownDraftTest {
     /** What a form drawing [draft] does: takes its flow's lease when free, gives back the one before, shows it. */
     private fun PayInFormShownDraft.Slot.draw(draft: PayInFormDraft) {
         drawn?.let { leaseOf(it).giveBack(this) }
-        leaseOf(draft).apply { if (holder == null) holder = this@draw }
+        leaseOf(draft).apply {
+            if (holder == null) {
+                holder = this@draw
+                drawers += this@draw
+            }
+        }
         show(draft, leaseOf(draft))
     }
 
@@ -219,6 +224,7 @@ class PayInFormShownDraftTest {
 
     private fun PayInFormLease.giveBack(form: Any) {
         if (holder === form) holder = null
+        drawers -= form
     }
 
     private fun leaseOf(draft: PayInFormDraft): PayInFormLease = leases.getOrPut(draft) { PayInFormLease() }
