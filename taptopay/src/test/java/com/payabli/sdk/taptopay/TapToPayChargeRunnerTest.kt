@@ -71,6 +71,9 @@ private val TEST_TIMEOUT = 5.seconds
 
 private const val TRANS_ID = "12-abc"
 
+/** The codes that leave a processor's outcome open, and what each lands as. */
+private val OPEN_OUTCOMES = mapOf("E9060" to PayabliErrorType.UNKNOWN, "E9999" to PayabliErrorType.SERVER_ERROR)
+
 private const val INITIATE = "/api/v2/MoneyIn/initiate"
 private const val OLDER_SALE = "50.00"
 
@@ -4483,6 +4486,50 @@ class TapToPayChargeRunnerTest {
                     )
                     assertNotEquals("$code $status: the key was released", fixture.keySent(0), fixture.keySent(1))
                 }
+            }
+        }
+
+    @Test
+    fun `an opening answered 401 with a code that leaves the outcome open asks for no card and keeps the key`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                var openings = 0
+                val fixture =
+                    SessionFixture(
+                        RouteScript(
+                            RouteScript.CHALLENGE to listOf(challengeBody()),
+                            RouteScript.REGISTER to listOf(registerBody(status = "active")),
+                            RouteScript.ATTEST to listOf(attestBody()),
+                            RouteScript.CONFIG to listOf(configBody()),
+                            INITIATE to
+                                listOf(
+                                    """{"code":"$code","reason":"Processor","data":{"paymentTransId":"$TRANS_ID"}}""",
+                                    rejected(),
+                                ),
+                            statusFor = { path -> if (path == INITIATE && ++openings == 1) 401 else 200 },
+                        ),
+                    ).also { it.coordinator.initialize() }
+                val seen = statesOf(fixture)
+
+                val failure =
+                    runCatching {
+                        runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                    }.exceptionOrNull() as? TapToPayException
+                runCatching {
+                    runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
+                }
+
+                assertEquals(code, type, failure?.type)
+                assertEquals(code, TapToPayCapture.UNKNOWN, failure?.capture)
+                assertEquals(code, TRANS_ID, failure?.paymentTransId)
+                assertEquals(code, 401, failure?.httpStatus)
+                assertEquals(code, code, failure?.rawCode)
+                assertEquals(
+                    "$code: no card asked for",
+                    listOf(TapToPaySessionState.Ready, opening, TapToPaySessionState.Ready),
+                    seen.take(3),
+                )
+                assertEquals("$code: the retry resent the held key", fixture.keySent(0), fixture.keySent(1))
             }
         }
 

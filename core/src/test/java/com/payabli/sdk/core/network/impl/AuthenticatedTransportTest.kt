@@ -62,6 +62,7 @@ private const val WIDENED = 419
 /** Distinctive so a log assertion can tell a resolved path apart from the route template. */
 private const val ID_SENTINEL = "PAY-9f3c1d-SENTINEL"
 private const val ROUTE = "/api/pay/{id}"
+private const val OPEN_BODY = """{"code":"OPEN"}"""
 private const val BODY_SENTINEL = """{"amount":"1.00","pan":"SENTINEL-NEVER-LOG"}"""
 
 /**
@@ -140,6 +141,15 @@ class AuthenticatedTransportTest {
             path = "/api/pay/$ID_SENTINEL",
             route = ROUTE,
             isCallerRefusal = isCallerRefusal,
+        )
+
+    /** A payment-shaped request that reads a 401 carrying [OPEN_BODY] as an open outcome, and no other answer. */
+    private fun openOutcomeRequest(): PayabliRequest =
+        PayabliRequest(
+            method = HttpMethod.POST,
+            path = "/api/pay/$ID_SENTINEL",
+            route = ROUTE,
+            isOpenOutcome = { it.statusCode == UNAUTHORIZED && it.bodyAsText() == OPEN_BODY },
         )
 
     /**
@@ -811,6 +821,62 @@ class AuthenticatedTransportTest {
                 }
 
                 assertFalse(mark.mayHaveLeft)
+            }
+        }
+
+    /** A 401 the route reads as an open outcome was written after the service acted, so it may have taken effect. */
+    @Test
+    fun `a 401 the route reads as an open outcome keeps the send mark and is not recovered`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to OPEN_BODY)
+                val refreshes = AtomicInteger()
+                val auth = authWithCountingRefresh(refreshes)
+                val mark = PayabliSendMark()
+
+                val answer = withContext(mark) { stack(server, auth).execute(openOutcomeRequest()) }
+
+                assertEquals(UNAUTHORIZED, answer.statusCode)
+                assertEquals(OPEN_BODY, answer.bodyAsText())
+                assertTrue("the send may have taken effect", mark.mayHaveLeft)
+                assertEquals("no replay", 1, server.recorded.size)
+                assertEquals("no refresh", 0, refreshes.get())
+                assertNull("the session is untouched", auth.terminalFailure)
+            }
+        }
+
+    /** The same answer on the replay keeps the mark the replay raised, and ends nothing. */
+    @Test
+    fun `an open outcome on the replay keeps the send mark and leaves the session running`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to "", UNAUTHORIZED to OPEN_BODY)
+                val refreshes = AtomicInteger()
+                val auth = authWithCountingRefresh(refreshes)
+                val mark = PayabliSendMark()
+
+                val answer = withContext(mark) { stack(server, auth).execute(openOutcomeRequest()) }
+
+                assertEquals(OPEN_BODY, answer.bodyAsText())
+                assertTrue("the replay may have taken effect", mark.mayHaveLeft)
+                assertEquals("one replay", 2, server.recorded.size)
+                assertEquals("the first 401 alone was refreshed", 1, refreshes.get())
+                assertNull("the session is untouched", auth.terminalFailure)
+            }
+        }
+
+    /** The declaration reads each answer: a 401 it does not name is the credential's, and recovers. */
+    @Test
+    fun `a 401 the open-outcome declaration does not name still recovers`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to "", OK to "{}")
+                val refreshes = AtomicInteger()
+
+                val answer = stack(server, authWithCountingRefresh(refreshes)).execute(openOutcomeRequest())
+
+                assertEquals(OK, answer.statusCode)
+                assertEquals(1, refreshes.get())
             }
         }
 

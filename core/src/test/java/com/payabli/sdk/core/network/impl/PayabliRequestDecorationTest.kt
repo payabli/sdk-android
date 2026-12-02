@@ -126,6 +126,7 @@ class PayabliRequestDecorationTest {
                     isCredentialPinned = true,
                     isCallerRefusal = { true },
                     sendsOnHeldCredentialOnly = true,
+                    isOpenOutcome = { true },
                 )
 
             val decorated = listOf(stamping("X-Added", "1")).applyTo(original)
@@ -144,6 +145,10 @@ class PayabliRequestDecorationTest {
             )
             // The bearer step reads this one inside the chain, so a step copied before it must keep it.
             assertTrue("the held-credential declaration was dropped by the copy", decorated.sendsOnHeldCredentialOnly)
+            assertTrue(
+                "the open-outcome declaration was dropped by the copy",
+                decorated.isOpenOutcome(PayabliResponse(statusCode = 401, headers = emptyMap(), body = ByteArray(0))),
+            )
         }
 
     @Test

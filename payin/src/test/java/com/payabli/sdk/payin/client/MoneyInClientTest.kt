@@ -666,6 +666,42 @@ class MoneyInClientTest {
             }
         }
 
+    @Test
+    fun `every money route declares a 401 open-outcome code as an open outcome, and no other 401`() =
+        runTest(timeout = timeout) {
+            routes.forEach { (name, call) ->
+                val transport = FakePayInTransport.answering(approved)
+                MoneyInClient(transport, RecordingSdkLogger()).call()
+                val isOpenOutcome = transport.request!!.isOpenOutcome
+
+                listOf("E9060", "E9999").forEach { code ->
+                    assertTrue("$name $code", isOpenOutcome(response(401, """{"code":"$code"}""")))
+                    assertFalse("$name $code on 400", isOpenOutcome(response(400, """{"code":"$code"}""")))
+                }
+                assertFalse("$name: a 401 with no body is the credential's", isOpenOutcome(response(401, "")))
+                assertFalse("$name: a fraud block is a refusal", isOpenOutcome(response(401, """{"code":"E9005"}""")))
+                assertFalse("$name: another code", isOpenOutcome(response(401, """{"code":"E9001"}""")))
+            }
+        }
+
+    @Test
+    fun `a 401 carrying a code that leaves the outcome open lands open on every route, naming the transaction`() =
+        runTest(timeout = timeout) {
+            mapOf(
+                PROCESSOR_TIMEOUT to (PayabliErrorType.UNKNOWN to "101-tmo"),
+                PROCESSOR_UNRECOGNISED to (PayabliErrorType.SERVER_ERROR to "101-unk"),
+            ).forEach { (body, expected) ->
+                val (type, transId) = expected
+                routes.forEach { (name, call) ->
+                    val failure = failureOf(body, 401, call) as? PayInException.ServiceError
+
+                    assertEquals("$name $type", type, failure?.type)
+                    assertEquals("$name $type", 401, failure?.failure?.httpStatus)
+                    assertEquals("$name $type", transId, failure?.failure?.paymentTransId)
+                }
+            }
+        }
+
     private fun response(
         status: Int,
         body: String,

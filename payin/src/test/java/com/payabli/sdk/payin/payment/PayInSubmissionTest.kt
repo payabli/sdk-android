@@ -927,6 +927,41 @@ class PayInSubmissionTest {
             }
         }
 
+    /** The processor answered behind that 401, so the payment may have gone through and its key is kept. */
+    @Test
+    fun `a 401 carrying a code that leaves the outcome open keeps the held key for the repeat`() =
+        runTest(timeout = timeout) {
+            listOf(PROCESSOR_TIMEOUT, PROCESSOR_UNRECOGNISED).forEach { body ->
+                val transport = FakePayInTransport.answering(body, statusCode = 401)
+                val submission = submissionOver(LowersTheMarkOn401(transport))
+                val request = PayInAuthorizedRequest("101-abc", testDetails())
+
+                submission.captureAuthorized(TEST_ENTRY_POINT, request)
+                val held = transport.request?.headers?.get("idempotencyKey")
+                submission.captureAuthorized(TEST_ENTRY_POINT, request)
+                assertEquals("captureAuthorized", held, transport.request?.headers?.get("idempotencyKey"))
+
+                submission.void(TEST_ENTRY_POINT, "101-abc")
+                val voidKey = transport.request?.headers?.get("idempotencyKey")
+                submission.void(TEST_ENTRY_POINT, "101-abc")
+                assertEquals("void", voidKey, transport.request?.headers?.get("idempotencyKey"))
+            }
+        }
+
+    /** A form payment answered so is reported as one that may have gone through, so the form keeps its outcome. */
+    @Test
+    fun `a payment answered 401 with a code that leaves the outcome open is marked sent`() =
+        runTest(timeout = timeout) {
+            listOf(PROCESSOR_TIMEOUT, PROCESSOR_UNRECOGNISED).forEach { body ->
+                val transport = FakePayInTransport.answering(body, statusCode = 401)
+                val submission = submissionOver(LowersTheMarkOn401(transport))
+
+                val outcome = requireNotNull(submission.submit(TEST_ENTRY_POINT, captureOf(), cardForm()))
+
+                assertTrue(body, submission.sent(outcome))
+            }
+        }
+
     /** Two form submissions of equal value are two payments, so nothing is held across them. */
     @Test
     fun `a form submission holds no key for the next one`() =
@@ -2428,13 +2463,18 @@ class PayInSubmissionTest {
         ): PayabliV2Envelope<T> = throw UnsupportedOperationException("the PayIn clients decode their own envelopes")
     }
 
-    /** Takes the hand-off back on a 401, as the authenticated transport does, around [base]. */
+    /**
+     * Takes the hand-off back on a 401 the request does not read as an open outcome, as the authenticated transport
+     * does, around [base].
+     */
     private class LowersTheMarkOn401(
         private val base: PayabliTransport,
     ) : PayabliTransport {
         override suspend fun execute(request: PayabliRequest): PayabliResponse =
             base.execute(request).also {
-                if (it.statusCode == 401) currentCoroutineContext()[PayabliSendMark]?.lower()
+                if (it.statusCode == 401 && !request.isOpenOutcome(it)) {
+                    currentCoroutineContext()[PayabliSendMark]?.lower()
+                }
             }
 
         override suspend fun <T> execute(

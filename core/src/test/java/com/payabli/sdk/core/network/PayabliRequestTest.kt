@@ -28,6 +28,19 @@ class PayabliRequestTest {
     }
 
     @Test
+    fun `no answer is an open outcome unless the request says so, and json carries the declaration`() {
+        val unauthorized = PayabliResponse(statusCode = 401, headers = emptyMap(), body = ByteArray(0))
+
+        assertFalse(PayabliRequest(HttpMethod.POST, "/pay").isOpenOutcome(unauthorized))
+        assertFalse(jsonRequest(Body(amount = 1)).isOpenOutcome(unauthorized))
+        assertTrue(
+            PayabliRequest
+                .json(HttpMethod.POST, "/pay", Body(amount = 1), Body.serializer(), isOpenOutcome = { true })
+                .isOpenOutcome(unauthorized),
+        )
+    }
+
+    @Test
     fun `json adds the content type header and encodes the body`() {
         val request = jsonRequest(Body(amount = 500))
         assertEquals("application/json", request.headers["Content-Type"])

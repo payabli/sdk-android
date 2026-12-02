@@ -108,6 +108,7 @@ internal class TTPTransactionClient(
                 route = TTPRoutes.INITIATE,
                 headers = mapOf(PayabliRequest.IDEMPOTENCY_KEY_HEADER to idempotencyKey),
                 isCallerRefusal = ::isFraudBlock,
+                isOpenOutcome = ::isOpenOutcome,
             )
         val response = transport.execute(request)
         fraudBlockCode(response)?.let { code ->
@@ -118,6 +119,15 @@ internal class TTPTransactionClient(
                 LogField.safe("errorCode", code),
             ) { "fraud control blocked the payer" }
             throw TTPTransactionException.Refused(code, stringField(response, "reason"), response.statusCode)
+        }
+        openOutcomeOf(response)?.let { failure ->
+            logger.warn(
+                LogField.safe("event", "ttp_transaction_not_approved"),
+                LogField.safe("route", TTPRoutes.INITIATE),
+                LogField.safe("statusCode", response.statusCode),
+                LogField.safe("errorCode", failure.code),
+            ) { "the service left the payment's outcome open" }
+            throw failure
         }
         return read(TTPRoutes.INITIATE, response).paymentTransId
     }
@@ -457,6 +467,61 @@ private fun fraudBlockCode(response: PayabliResponse): String? =
  */
 private fun isFraudBlock(response: PayabliResponse): Boolean =
     response.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED && fraudBlockCode(response) != null
+
+/** The codes a processor's answer can carry when the payment may have gone through, and what each lands as. */
+private val OPEN_OUTCOME_CODES: Map<String, PayabliErrorType> =
+    mapOf(
+        "E9060" to PayabliErrorType.UNKNOWN,
+        "E9999" to PayabliErrorType.SERVER_ERROR,
+    )
+
+/**
+ * Whether a 401 was written after the processor answered, so the payment may have gone through and a token refresh
+ * would only send it again.
+ *
+ * @param response the answered request.
+ * @return true for a 401 whose body names a code that leaves the outcome open; false otherwise.
+ */
+private fun isOpenOutcome(response: PayabliResponse): Boolean =
+    response.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED && stringField(response, "code") in OPEN_OUTCOME_CODES
+
+/**
+ * The open outcome [response] is.
+ *
+ * @param response the opening's answer.
+ * @return the failure, naming the transaction where the body names one, or null when [response] is not an open
+ *   outcome.
+ */
+private fun openOutcomeOf(response: PayabliResponse): TTPTransactionException.OpenOutcome? {
+    if (!isOpenOutcome(response)) return null
+    val code = stringField(response, "code") ?: return null
+    val type = OPEN_OUTCOME_CODES[code] ?: return null
+    return TTPTransactionException.OpenOutcome(
+        code = code,
+        reason = stringField(response, "reason"),
+        httpStatus = response.statusCode,
+        type = type,
+        paymentTransId = namedTransId(response),
+    )
+}
+
+/**
+ * The transaction a failed answer names under `data`.
+ *
+ * @param response the answered request.
+ * @return the identifier trimmed, or null when absent or unusable.
+ */
+private fun namedTransId(response: PayabliResponse): String? =
+    try {
+        val data = (PayabliJson.format.parseToJsonElement(response.bodyAsText()) as? JsonObject)?.get("data")
+        ((data as? JsonObject)?.get("paymentTransId") as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.trim()
+            ?.takeIf { it.isUsableTransId() }
+    } catch (_: SerializationException) {
+        null
+    }
 
 /**
  * The refusal of a caller that may not act on the transaction, which a token refresh cannot fix.

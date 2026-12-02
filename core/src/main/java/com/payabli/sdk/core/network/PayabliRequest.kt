@@ -22,6 +22,9 @@ import kotlinx.serialization.KSerializer
  * @property sendsOnHeldCredentialOnly whether this request is sent only on a credential already held. It never
  *   starts a call to the host's token provider: with nothing held, a refresh in flight or the session finished, it
  *   is refused with `MISSING_TOKEN` and nothing is sent.
+ * @property isOpenOutcome whether a response was written after the service acted on this request, so the request
+ *   may have taken effect. Such a response reaches the caller as it arrived, never ends the session, and leaves
+ *   the [PayabliSendMark] raised, a 401 included.
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public class PayabliRequest(
@@ -34,6 +37,7 @@ public class PayabliRequest(
     public val isCredentialPinned: Boolean = false,
     public val isCallerRefusal: (PayabliResponse) -> Boolean = { false },
     public val sendsOnHeldCredentialOnly: Boolean = false,
+    public val isOpenOutcome: (PayabliResponse) -> Boolean = { false },
 ) {
     /**
      * Never includes headers, body, or the resolved [path] — a path may embed an identifier, which is why
@@ -79,6 +83,8 @@ public class PayabliRequest(
          *   change, so such a rejection is returned as it arrived rather than recovered from.
          * @param sendsOnHeldCredentialOnly whether the request is sent only on a credential already held, never
          *   starting a call to the host's token provider.
+         * @param isOpenOutcome whether a response was written after the service acted on the request, so it is
+         *   returned as it arrived and the send stays marked as having left.
          * @return the request carrying [body] encoded as JSON, with the content type set.
          */
         @SuppressWarnings("kotlin:S107")
@@ -92,6 +98,7 @@ public class PayabliRequest(
             isCredentialPinned: Boolean = false,
             isCallerRefusal: (PayabliResponse) -> Boolean = { false },
             sendsOnHeldCredentialOnly: Boolean = false,
+            isOpenOutcome: (PayabliResponse) -> Boolean = { false },
         ): PayabliRequest =
             PayabliRequest(
                 method = method,
@@ -102,6 +109,7 @@ public class PayabliRequest(
                 isCredentialPinned = isCredentialPinned,
                 isCallerRefusal = isCallerRefusal,
                 sendsOnHeldCredentialOnly = sendsOnHeldCredentialOnly,
+                isOpenOutcome = isOpenOutcome,
             )
     }
 }
