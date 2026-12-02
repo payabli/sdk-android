@@ -4452,7 +4452,7 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
-    fun `a fraud block on the opening is the payment not opened, asks for no card, and releases the key`() =
+    fun `a refusal of the payer at the opening is the payment not opened, asks for no card, and releases the key`() =
         runTest(timeout = TEST_TIMEOUT) {
             listOf("E9005", "E9051").forEach { code ->
                 listOf(400, 401).forEach { status ->

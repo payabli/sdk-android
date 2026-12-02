@@ -115,7 +115,7 @@ class TTPTransactionClientTest {
         }
 
     @Test
-    fun `a fraud block on the opening is the payment being refused, whatever the status`() =
+    fun `a refusal of the payer at the opening is the payment being refused, whatever the status`() =
         runTest(timeout = timeout) {
             listOf("E9005", "E9051").forEach { code ->
                 listOf(400, 401, 403).forEach { status ->
@@ -130,7 +130,7 @@ class TTPTransactionClientTest {
         }
 
     @Test
-    fun `the opening declares a 401 fraud block as its caller's refusal, and no other 401`() =
+    fun `the opening declares a 401 payer refusal as its caller's refusal, and no other 401`() =
         runTest(timeout = timeout) {
             val (transport, client) = client(answer(approved("""{"paymentTransId":"101-abc"}""")))
             client.open()
@@ -158,7 +158,7 @@ class TTPTransactionClientTest {
                 assertFalse("$code is no caller refusal", refused)
             }
             assertFalse("a 401 with no body is the credential's", request.isOpenOutcome(answer("", 401)))
-            assertFalse("a fraud block", request.isOpenOutcome(answer("""{"code":"E9005"}""", 401)))
+            assertFalse("a refusal of the payer", request.isOpenOutcome(answer("""{"code":"E9005"}""", 401)))
             assertFalse("another code", request.isOpenOutcome(answer("""{"code":"E9001"}""", 401)))
         }
 

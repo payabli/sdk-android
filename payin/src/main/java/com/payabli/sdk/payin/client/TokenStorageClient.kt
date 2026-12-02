@@ -89,7 +89,7 @@ internal class TokenStorageClient(
             }
 
         PayabliHttpErrors.from(response)?.let { mapped ->
-            val failure = blockedByFraudControl(response, mapped) ?: withRouteText(response, mapped)
+            val failure = payerRefused(response, mapped) ?: withRouteText(response, mapped)
             logger.warn(
                 LogField.safe("event", "payin_store_failed"),
                 LogField.safe("route", PayInRoutes.STORE_METHOD),
@@ -156,17 +156,17 @@ internal class TokenStorageClient(
     }
 
     /**
-     * Reads [mapped] as a refusal of the payer when it is the store's fraud block.
+     * Reads [mapped] as a refusal of the payer when it carries [PAYER_REFUSED].
      *
      * @param response the store's answer.
      * @param mapped what the shared status mapping read from [response].
      * @return the refusal, carrying the 400 and its code, or null for any other failure.
      */
-    private fun blockedByFraudControl(
+    private fun payerRefused(
         response: PayabliResponse,
         mapped: PayabliException,
     ): PayInException.Refused? {
-        if (mapped !is PayabliValidationException || mapped.rawCode != BLOCKED_BY_FRAUD_CONTROL) return null
+        if (mapped !is PayabliValidationException || mapped.rawCode != PAYER_REFUSED) return null
         val said =
             try {
                 PayabliJson.format.decodeFromString(StoredMethodEnvelope.serializer(), response.bodyAsText())
@@ -231,8 +231,8 @@ internal class TokenStorageClient(
         /** The older envelope's own approval number, which is not an HTTP status. */
         const val RESULT_CODE_APPROVED = 1
 
-        /** The older envelope's `responseCode` for a fraud block, so it carries no `E` prefix. */
-        const val BLOCKED_BY_FRAUD_CONTROL = "9005"
+        /** The older envelope's `responseCode` for a refusal of the payer, so it carries no `E` prefix. */
+        const val PAYER_REFUSED = "9005"
     }
 }
 

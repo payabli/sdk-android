@@ -11,6 +11,7 @@ import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.model.PayabliValidationException
 import com.payabli.sdk.core.network.HttpMethod
+import com.payabli.sdk.core.network.PayabliAnswerCodes
 import com.payabli.sdk.core.network.PayabliHttpErrors
 import com.payabli.sdk.core.network.PayabliJson
 import com.payabli.sdk.core.network.PayabliRequest
@@ -107,17 +108,17 @@ internal class TTPTransactionClient(
                 bodySerializer = InitiateBody.serializer(),
                 route = TTPRoutes.INITIATE,
                 headers = mapOf(PayabliRequest.IDEMPOTENCY_KEY_HEADER to idempotencyKey),
-                isCallerRefusal = ::isFraudBlock,
-                isOpenOutcome = ::isOpenOutcome,
+                isCallerRefusal = PayabliAnswerCodes::isPayerRefusal,
+                isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
             )
         val response = transport.execute(request)
-        fraudBlockCode(response)?.let { code ->
+        PayabliAnswerCodes.payerRefusalCode(response)?.let { code ->
             logger.warn(
                 LogField.safe("event", "ttp_transaction_not_approved"),
                 LogField.safe("route", TTPRoutes.INITIATE),
                 LogField.safe("statusCode", response.statusCode),
                 LogField.safe("errorCode", code),
-            ) { "fraud control blocked the payer" }
+            ) { "the service refused the payer" }
             throw TTPTransactionException.Refused(code, stringField(response, "reason"), response.statusCode)
         }
         openOutcomeOf(response)?.let { failure ->
@@ -448,43 +449,6 @@ internal class CustomerDataRefusal(
 
 private fun Throwable.isConflict(): Boolean = this is PayabliException && type == PayabliErrorType.CONFLICT
 
-private val FRAUD_BLOCK_CODES = setOf("E9005", "E9051")
-
-/**
- * The fraud block [response] names, whatever its status.
- *
- * @param response the opening's answer.
- * @return the standard code, or null when the body names no fraud block.
- */
-private fun fraudBlockCode(response: PayabliResponse): String? =
-    stringField(response, "code")?.takeIf { it in FRAUD_BLOCK_CODES }
-
-/**
- * Whether a 401 refuses the payer, which a token refresh cannot fix and a replay would send again.
- *
- * @param response the answered request.
- * @return true for a 401 whose body names a fraud block; false otherwise.
- */
-private fun isFraudBlock(response: PayabliResponse): Boolean =
-    response.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED && fraudBlockCode(response) != null
-
-/** The codes a processor's answer can carry when the payment may have gone through, and what each lands as. */
-private val OPEN_OUTCOME_CODES: Map<String, PayabliErrorType> =
-    mapOf(
-        "E9060" to PayabliErrorType.UNKNOWN,
-        "E9999" to PayabliErrorType.SERVER_ERROR,
-    )
-
-/**
- * Whether a 401 was written after the processor answered, so the payment may have gone through and a token refresh
- * would only send it again.
- *
- * @param response the answered request.
- * @return true for a 401 whose body names a code that leaves the outcome open; false otherwise.
- */
-private fun isOpenOutcome(response: PayabliResponse): Boolean =
-    response.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED && stringField(response, "code") in OPEN_OUTCOME_CODES
-
 /**
  * The open outcome [response] is.
  *
@@ -493,9 +457,9 @@ private fun isOpenOutcome(response: PayabliResponse): Boolean =
  *   outcome.
  */
 private fun openOutcomeOf(response: PayabliResponse): TTPTransactionException.OpenOutcome? {
-    if (!isOpenOutcome(response)) return null
+    if (!PayabliAnswerCodes.isOpenOutcome(response)) return null
+    val type = PayabliAnswerCodes.openOutcomeType(response) ?: return null
     val code = stringField(response, "code") ?: return null
-    val type = OPEN_OUTCOME_CODES[code] ?: return null
     return TTPTransactionException.OpenOutcome(
         code = code,
         reason = stringField(response, "reason"),
