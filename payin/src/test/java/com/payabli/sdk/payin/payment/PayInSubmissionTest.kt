@@ -901,7 +901,7 @@ class PayInSubmissionTest {
         }
 
     @Test
-    fun `a fraud block on the held key's repeat settles the payment, at 400 and at 401`() =
+    fun `a refusal of the payer on the held key's repeat settles the payment, at 400 and at 401`() =
         runTest(timeout = timeout) {
             listOf("E9005", "E9051").forEach { code ->
                 listOf(400, 401).forEach { status ->

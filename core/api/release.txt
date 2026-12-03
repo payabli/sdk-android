@@ -471,6 +471,14 @@ package com.payabli.sdk.core.network {
     property @RestrictTo({androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP}) public static kotlin.time.Duration IDEMPOTENCY_KEY_MAX_AGE;
   }
 
+  @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public final class PayabliAnswerCodes {
+    method public boolean isOpenOutcome(com.payabli.sdk.core.network.PayabliResponse response);
+    method public boolean isPayerRefusal(com.payabli.sdk.core.network.PayabliResponse response);
+    method public com.payabli.sdk.core.model.PayabliErrorType? openOutcomeType(com.payabli.sdk.core.network.PayabliResponse response);
+    method public String? payerRefusalCode(com.payabli.sdk.core.network.PayabliResponse response);
+    field public static final com.payabli.sdk.core.network.PayabliAnswerCodes INSTANCE;
+  }
+
   @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public final class PayabliEnvelope {
     method public com.payabli.sdk.core.network.PayabliEnvelope.DeclineOutcome? declineOutcome(byte[] body);
     method public com.payabli.sdk.core.network.PayabliEnvelope.DeclineOutcome? declineOutcome(String body);

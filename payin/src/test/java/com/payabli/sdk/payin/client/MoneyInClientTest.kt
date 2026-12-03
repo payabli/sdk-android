@@ -592,7 +592,7 @@ class MoneyInClientTest {
         }
 
     @Test
-    fun `a fraud block is a decline on every route, carrying the status and code it was answered with`() =
+    fun `a refusal of the payer is a decline on every route, carrying the status and code it was answered with`() =
         runTest(timeout = timeout) {
             listOf("E9005", "E9051").forEach { code ->
                 listOf(400, 401, 403).forEach { status ->
@@ -647,7 +647,7 @@ class MoneyInClientTest {
         }
 
     @Test
-    fun `a payment and an authorization declare a 401 fraud block as their caller's refusal, and no other 401`() =
+    fun `a payment and an authorization declare a 401 payer refusal as their caller's refusal, and no other 401`() =
         runTest(timeout = timeout) {
             listOf<Pair<String, suspend MoneyInClient.() -> Unit>>(
                 "capture" to { capture("e", cardRequest()) },
@@ -679,7 +679,10 @@ class MoneyInClientTest {
                     assertFalse("$name $code on 400", isOpenOutcome(response(400, """{"code":"$code"}""")))
                 }
                 assertFalse("$name: a 401 with no body is the credential's", isOpenOutcome(response(401, "")))
-                assertFalse("$name: a fraud block is a refusal", isOpenOutcome(response(401, """{"code":"E9005"}""")))
+                assertFalse(
+                    "$name: a refusal of the payer is not an open outcome",
+                    isOpenOutcome(response(401, """{"code":"E9005"}""")),
+                )
                 assertFalse("$name: another code", isOpenOutcome(response(401, """{"code":"E9001"}""")))
             }
         }

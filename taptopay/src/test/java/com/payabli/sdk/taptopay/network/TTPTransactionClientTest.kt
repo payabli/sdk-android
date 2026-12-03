@@ -115,7 +115,7 @@ class TTPTransactionClientTest {
         }
 
     @Test
-    fun `a fraud block on the opening is the payment being refused, whatever the status`() =
+    fun `a refusal of the payer at the opening is the payment being refused, whatever the status`() =
         runTest(timeout = timeout) {
             listOf("E9005", "E9051").forEach { code ->
                 listOf(400, 401, 403).forEach { status ->
@@ -130,7 +130,7 @@ class TTPTransactionClientTest {
         }
 
     @Test
-    fun `the opening declares a 401 fraud block as its caller's refusal, and no other 401`() =
+    fun `the opening declares a 401 payer refusal as its caller's refusal, and no other 401`() =
         runTest(timeout = timeout) {
             val (transport, client) = client(answer(approved("""{"paymentTransId":"101-abc"}""")))
             client.open()
@@ -158,7 +158,7 @@ class TTPTransactionClientTest {
                 assertFalse("$code is no caller refusal", refused)
             }
             assertFalse("a 401 with no body is the credential's", request.isOpenOutcome(answer("", 401)))
-            assertFalse("a fraud block", request.isOpenOutcome(answer("""{"code":"E9005"}""", 401)))
+            assertFalse("a refusal of the payer", request.isOpenOutcome(answer("""{"code":"E9005"}""", 401)))
             assertFalse("another code", request.isOpenOutcome(answer("""{"code":"E9001"}""", 401)))
         }
 
@@ -180,6 +180,25 @@ class TTPTransactionClientTest {
             val failure = runCatching { unnamed.open() }.exceptionOrNull() as? TTPTransactionException.OpenOutcome
             assertNull("a body naming no transaction names none", failure?.paymentTransId)
             assertEquals(PayabliErrorType.UNKNOWN, failure?.type)
+        }
+
+    @Test
+    fun `a 400 or a 500 carrying a code that leaves the outcome open is an open outcome, naming the transaction`() =
+        runTest(timeout = timeout) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                listOf(400, 500).forEach { status ->
+                    val body = """{"code":"$code","reason":"Processor","data":{"paymentTransId":"$TRANS_ID"}}"""
+                    val (_, client) = client(answer(body, status))
+
+                    val failure = runCatching { client.open() }.exceptionOrNull()
+
+                    val open = failure as? TTPTransactionException.OpenOutcome
+                    assertTrue("$code $status: $failure", open != null)
+                    assertEquals("$code $status", type, open?.type)
+                    assertEquals("$code $status", status, open?.httpStatus)
+                    assertEquals("$code $status", TRANS_ID, open?.paymentTransId)
+                }
+            }
         }
 
     @Test

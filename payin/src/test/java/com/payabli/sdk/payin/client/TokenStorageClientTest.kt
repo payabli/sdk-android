@@ -245,7 +245,7 @@ class TokenStorageClientTest {
         }
 
     @Test
-    fun `a payer blocked by fraud control is a decline carrying the 400 and its code`() =
+    fun `a payer the store refuses is a decline carrying the 400 and its code`() =
         runTest(timeout = timeout) {
             val transport =
                 FakePayInTransport.answering(

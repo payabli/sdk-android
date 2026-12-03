@@ -10,6 +10,7 @@ import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.network.HttpMethod
+import com.payabli.sdk.core.network.PayabliAnswerCodes
 import com.payabli.sdk.core.network.PayabliHttpErrors
 import com.payabli.sdk.core.network.PayabliJson
 import com.payabli.sdk.core.network.PayabliRequest
@@ -125,7 +126,7 @@ internal class MoneyInClient(
                 bodySerializer = AuthorizedCaptureBody.serializer(),
                 route = PayInRoutes.CAPTURE_AUTHORIZED,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
-                isOpenOutcome = ::isOpenOutcome,
+                isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
             )
         return read(PayInRoutes.CAPTURE_AUTHORIZED, transport.execute(payabliRequest))
     }
@@ -153,7 +154,7 @@ internal class MoneyInClient(
                 path = PayInRoutes.void(transId.trim()),
                 route = PayInRoutes.VOID,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
-                isOpenOutcome = ::isOpenOutcome,
+                isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
             )
         return read(PayInRoutes.VOID, transport.execute(payabliRequest))
     }
@@ -264,8 +265,8 @@ internal class MoneyInClient(
                         query = request.options.query(allowsAchValidation),
                         headers = request.options.headers(idempotencyKey),
                         body = body,
-                        isCallerRefusal = ::isFraudBlock,
-                        isOpenOutcome = ::isOpenOutcome,
+                        isCallerRefusal = PayabliAnswerCodes::isPayerRefusal,
+                        isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
                     ),
                 )
             } finally {
@@ -275,9 +276,9 @@ internal class MoneyInClient(
     }
 
     /**
-     * Reads the outcome: a code that leaves it open, or a fraud block, whatever the status; then a 402, a decline
-     * whatever its code; then the status; then the envelope, because a decline behind a 2xx otherwise reads as an
-     * approval; then the payload. A success is a 201 as often as a 200.
+     * Reads the outcome: a code that leaves it open, or a refusal of the payer, whatever the status; then a 402, a
+     * decline whatever its code; then the status; then the envelope, because a decline behind a 2xx otherwise reads as
+     * an approval; then the payload. A success is a 201 as often as a 200.
      *
      * @param route the route template a log may carry.
      * @param response the answered request.
@@ -289,7 +290,7 @@ internal class MoneyInClient(
     ): PayInResult {
         val text = response.bodyAsText()
         val said = AnswerFields.of(text)
-        OPEN_OUTCOME_CODES[said.code]?.let { type ->
+        PayabliAnswerCodes.openOutcomeType(response)?.let { type ->
             logger.warn(
                 LogField.safe("event", "payin_transaction_not_approved"),
                 LogField.safe("route", route),
@@ -298,13 +299,13 @@ internal class MoneyInClient(
             ) { "the service left the transaction's outcome open" }
             throw PayInException.ServiceError(said.failure(response.statusCode), type)
         }
-        if (said.code in FRAUD_BLOCK_CODES) {
+        if (PayabliAnswerCodes.payerRefusalCode(response) != null) {
             logger.warn(
                 LogField.safe("event", "payin_transaction_not_approved"),
                 LogField.safe("route", route),
                 LogField.safe("statusCode", response.statusCode),
                 LogField.safe("errorCode", said.code),
-            ) { "fraud control blocked the payer" }
+            ) { "the service refused the payer" }
             throw PayInException.Refused(said.failure(response.statusCode))
         }
         if (response.statusCode == HttpURLConnection.HTTP_PAYMENT_REQUIRED) {
@@ -404,18 +405,6 @@ internal class MoneyInClient(
         return PayInException.Undecodable(cause, paymentTransId, statusCode)
     }
 }
-
-/**
- * The codes that leave a payment's outcome open whatever status carries them, and the type each lands as.
- * The status carrying them differs between environments, so it cannot decide these.
- */
-private val OPEN_OUTCOME_CODES: Map<String?, PayabliErrorType> =
-    mapOf(
-        "E9060" to PayabliErrorType.UNKNOWN,
-        "E9999" to PayabliErrorType.SERVER_ERROR,
-    )
-
-private val FRAUD_BLOCK_CODES: Set<String?> = setOf("E9005", "E9051")
 
 /**
  * The v2 envelope's fields, each read on its own, so a missing or malformed field costs only itself.
@@ -566,27 +555,6 @@ private fun legacyCode(response: PayabliResponse): Int? =
     } catch (_: SerializationException) {
         null
     }
-
-/**
- * Whether a 401 refuses the payer, which a token refresh cannot fix and a replay would send again.
- *
- * @param response the answered request.
- * @return true for a 401 whose body names a fraud block; false otherwise.
- */
-private fun isFraudBlock(response: PayabliResponse): Boolean =
-    response.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED &&
-        AnswerFields.of(response.bodyAsText()).code in FRAUD_BLOCK_CODES
-
-/**
- * Whether a 401 was written after the processor answered, so the payment may have gone through and a token refresh
- * would only send it again.
- *
- * @param response the answered request.
- * @return true for a 401 whose body names a code that leaves the outcome open; false otherwise.
- */
-private fun isOpenOutcome(response: PayabliResponse): Boolean =
-    response.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED &&
-        AnswerFields.of(response.bodyAsText()).code in OPEN_OUTCOME_CODES
 
 /**
  * Whether a read was refused because this caller may not read the transaction.
