@@ -71,8 +71,7 @@ import java.math.BigDecimal
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change.
  * @param submitter this form, recorded on a submission it makes so that only it is handed the outcome while drawn.
- * @param drops whether the form may drop what its method has no box for. False for a completed form that no longer
- * holds the flow: another form drawing the same draft on another method has its fields on screen.
+ * @param drops whether the form may drop what its method has no box for; only the form holding the flow may.
  */
 @Composable
 internal fun PayInFormContent(
