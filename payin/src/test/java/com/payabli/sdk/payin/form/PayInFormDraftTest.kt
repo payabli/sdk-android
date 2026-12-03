@@ -38,6 +38,29 @@ class PayInFormDraftTest {
     }
 
     @Test
+    fun aFormThatMayNotDropLeavesWhatAnotherFormOnAnotherMethodHolds() {
+        draft.seed(configuration, method)
+        draft.enter(PayInField.CardNumber, "4111111111111111")
+        val other = PayInFormMethod()
+
+        draft.seed(configuration.copy(defaultMethod = PayInMethodType.BankAccount), other, drops = false)
+
+        assertEquals(PayInMethodType.BankAccount, other.current)
+        assertEquals("4111111111111111", draft.typed[PayInField.CardNumber])
+    }
+
+    @Test
+    fun aSwitchInAFormThatMayNotDropMovesTheMethodAndKeepsWhatWasTyped() {
+        draft.seed(configuration, method)
+        draft.enter(PayInField.CardNumber, "4111111111111111")
+
+        draft.switchTo(PayInMethodType.BankAccount, configuration, method, drops = false)
+
+        assertEquals(PayInMethodType.BankAccount, method.current)
+        assertEquals("4111111111111111", draft.typed[PayInField.CardNumber])
+    }
+
+    @Test
     fun aSwitchOnceTheOutcomeArrivedMovesTheMethod() {
         draft.seed(configuration, method)
         draft.submissionPending = false

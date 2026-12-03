@@ -218,6 +218,7 @@ private fun LeasedPayInForm(
         onMethodChanged = onMethodChanged,
         formMethod = shown.method,
         submitter = shown,
+        drops = seat.holds,
     )
 }
 

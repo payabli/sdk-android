@@ -29,8 +29,11 @@ import com.payabli.sdk.payin.PayabliPayInForm
 import com.payabli.sdk.payin.R
 import com.payabli.sdk.payin.client.FakePayInTransport
 import com.payabli.sdk.payin.client.TEST_ACCOUNT
+import com.payabli.sdk.payin.client.TEST_PAN
 import com.payabli.sdk.payin.client.TEST_ROUTING
 import com.payabli.sdk.payin.form.BANK_INSTRUMENT_FIELDS
+import com.payabli.sdk.payin.form.CARD_INSTRUMENT_FIELDS
+import com.payabli.sdk.payin.form.PayInField
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInFormSection
 import com.payabli.sdk.payin.form.PayInLabelLayout
@@ -72,6 +75,8 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     private var firstOnScreen by mutableStateOf(true)
 
     private var secondOnScreen by mutableStateOf(true)
+
+    private var secondTakesCards = false
 
     private val told = mutableListOf<Any>()
 
@@ -130,7 +135,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         var wide by mutableStateOf(true)
         show {
             CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides true) {
-                if (wide) Column { BankForm() } else BankForm()
+                if (wide) Column { PaymentForm() } else PaymentForm()
             }
         }
         rule.onNodeWithText(holderLabel()).performTextInput(HOLDER)
@@ -250,6 +255,23 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         assertEquals("forms showing the holder", 1, rule.onAllNodesWithText(HOLDER).fetchSemanticsNodes().size)
     }
 
+    @Test
+    fun aCompletedFormOnAnotherMethodLeavesWhatThePayerTypesInTheFormHoldingTheFlow() {
+        secondTakesCards = true
+        secondOnScreen = false
+        show { TwoForms(stops = true) }
+        submitBank(onForm = 0)
+        rule.runOnIdle { secondOnScreen = true }
+        rule.waitForIdle()
+
+        type(string(R.string.payabli_payin_field_cardholder_name), HOLDER, onForm = 0)
+        type(string(R.string.payabli_payin_field_card_number), TEST_PAN, onForm = 0)
+
+        val typed = rule.runOnIdle { flow.draft.typed }
+        assertEquals("the card number", TEST_PAN, typed[PayInField.CardNumber])
+        assertEquals("the name on the card", HOLDER, typed[PayInField.CardholderName])
+    }
+
     private fun newFlow() =
         PayInPaymentFlow.over(
             transport = transport,
@@ -301,8 +323,8 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     private fun TwoForms(stops: Boolean) {
         CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides stops) {
             Column {
-                if (firstOnScreen) BankForm()
-                if (secondOnScreen) BankForm(secondFormsFlow ?: flow)
+                if (firstOnScreen) PaymentForm()
+                if (secondOnScreen) PaymentForm(secondFormsFlow ?: flow, if (secondTakesCards) cardForm else bankForm)
             }
         }
     }
@@ -313,19 +335,22 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         val navigator = rememberNavController()
         CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides false) {
             NavHost(navigator, startDestination = FIRST_SCREEN) {
-                composable(FIRST_SCREEN) { BankForm() }
-                composable(SECOND_SCREEN) { BankForm() }
+                composable(FIRST_SCREEN) { PaymentForm() }
+                composable(SECOND_SCREEN) { PaymentForm() }
             }
         }
         return navigator
     }
 
     @Composable
-    private fun BankForm(payIn: PayInPaymentFlow = flow) {
+    private fun PaymentForm(
+        payIn: PayInPaymentFlow = flow,
+        configuration: PayInFormConfiguration = bankForm,
+    ) {
         PayabliPayInForm(
             payIn = payIn,
             operation = PayabliPayInOperation.Capture(testOptions()),
-            configuration = bankForm,
+            configuration = configuration,
             onCompleted = { success: PayInFormSuccess -> told += success },
             onFailed = { failure: PayabliException -> told += failure },
             onMethodChanged = { told += it },
@@ -337,6 +362,14 @@ class PayInFormOneFormPerFlowInstrumentedTest {
             allowedMethods = listOf(PayInMethodType.BankAccount),
             defaultMethod = PayInMethodType.BankAccount,
             bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)),
+            labelLayout = PayInLabelLayout.Placeholder,
+        )
+
+    private val cardForm =
+        PayInFormConfiguration(
+            allowedMethods = listOf(PayInMethodType.Card),
+            defaultMethod = PayInMethodType.Card,
+            cardSections = listOf(PayInFormSection(fields = CARD_INSTRUMENT_FIELDS)),
             labelLayout = PayInLabelLayout.Placeholder,
         )
 

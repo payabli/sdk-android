@@ -76,12 +76,15 @@ internal class PayInFormDraft {
      *
      * @param configuration the configuration this composition draws the form from.
      * @param method the form's method.
+     * @param drops whether this form may drop values; a form that may not opens its method and leaves the draft alone.
      */
     fun seed(
         configuration: PayInFormConfiguration,
         method: PayInFormMethod,
+        drops: Boolean = true,
     ) {
         method.open(configuration)
+        if (!drops) return
         val previous = seededFrom.getAndSet(configuration)
         if (previous == configuration) {
             // A form that comes back on another method, as one with nowhere to keep it does, drops what it hides.
@@ -119,14 +122,17 @@ internal class PayInFormDraft {
      * @param chosen the instrument switched to.
      * @param configuration the configuration the new instrument's form comes from.
      * @param method the form's method, which moves to [chosen].
+     * @param drops whether this form may drop values; a form that may not moves its method and leaves the draft alone.
      */
     fun switchTo(
         chosen: PayInMethodType,
         configuration: PayInFormConfiguration,
         method: PayInFormMethod,
+        drops: Boolean = true,
     ) {
         if (submissionPending) return
         method.switchTo(chosen)
+        if (!drops) return
         // A card number typed under the card tab is not sent with a bank payment, and is not kept out of sight
         // either.
         keepOnlyWhatHasABox(configuration, chosen)

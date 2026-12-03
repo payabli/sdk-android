@@ -30,6 +30,9 @@ internal interface PayInFormSeat {
     /** Whether the form draws the flow: it took it, and has not been skipped since. */
     val draws: Boolean
 
+    /** Whether the form holds the flow, which is when it may drop what its method has no box for. */
+    val holds: Boolean
+
     /** The form's submission succeeded: it gives the flow back and stays drawn. */
     fun complete()
 
@@ -57,6 +60,9 @@ private class LeaseHold(
 
     override val draws: Boolean
         get() = held && !skipped
+
+    override val holds: Boolean
+        get() = lease.holder === this
 
     init {
         takeIfFree()

@@ -71,6 +71,8 @@ import java.math.BigDecimal
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change.
  * @param submitter this form, recorded on a submission it makes so that only it is handed the outcome while drawn.
+ * @param drops whether the form may drop what its method has no box for. False for a completed form that no longer
+ * holds the flow: another form drawing the same draft on another method has its fields on screen.
  */
 @Composable
 internal fun PayInFormContent(
@@ -90,6 +92,7 @@ internal fun PayInFormContent(
     onMethodChanged: (PayInMethodType) -> Unit = {},
     formMethod: PayInFormMethod = remember { PayInFormMethod() },
     submitter: PayInFormSubmitter? = null,
+    drops: Boolean = true,
 ) {
     // The newest lambdas without re-registering anything. A host that writes them inline passes new objects
     // on every recomposition, and the effects below are keyed on the submission and the method rather than
@@ -108,7 +111,7 @@ internal fun PayInFormContent(
 
     // Before anything below reads the draft, and on every composition: a caller replacing the configuration
     // restyles the form and keeps what the payer typed wherever the new one still has a box for it.
-    draft.seed(configuration, formMethod)
+    draft.seed(configuration, formMethod, drops)
 
     val method = formMethod.current
     val typed = draft.typed
@@ -203,7 +206,7 @@ internal fun PayInFormContent(
 
         if (configuration.methodsOffered.size > 1) {
             MethodSelector(configuration.methodsOffered, method, isSubmitting) { chosen ->
-                draft.switchTo(chosen, configuration, formMethod)
+                draft.switchTo(chosen, configuration, formMethod, drops)
             }
         }
 
