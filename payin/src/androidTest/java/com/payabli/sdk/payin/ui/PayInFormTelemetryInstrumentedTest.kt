@@ -279,6 +279,25 @@ class PayInFormTelemetryInstrumentedTest {
         assertEquals(setOf("account_number", "routing_number"), fields.toSet())
     }
 
+    /** The amount is the host app's, so the service refusing it is not a field the payer could get past. */
+    @Test
+    fun aRefusedAmountIsNotReportedAsAField() {
+        listen()
+
+        showForm(refusing(PayInRoutes.FIELD_ACH_ACCOUNT, PayInRoutes.FIELD_TOTAL_AMOUNT))
+        fillBank()
+        recorded.clear()
+        submit()
+        rule.waitForIdle()
+
+        val fields =
+            recorded
+                .filter { it.first == TelemetryEvents.FORM_VALIDATION_ERROR }
+                .mapNotNull { it.second[TelemetryProperty.FIELD.key] }
+
+        assertEquals(listOf("account_number"), fields)
+    }
+
     /** What the payer typed is never in the report, whatever the service said about it. */
     @Test
     fun theRefusedValueIsNotReported() {

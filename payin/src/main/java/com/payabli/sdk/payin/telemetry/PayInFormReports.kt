@@ -6,6 +6,7 @@ import com.payabli.sdk.core.telemetry.TelemetryRecorders
 import com.payabli.sdk.core.telemetry.TelemetrySessionContext
 import com.payabli.sdk.payin.form.PayInField
 import com.payabli.sdk.payin.form.PayInFieldError
+import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.reason
 import com.payabli.sdk.payin.form.telemetryName
 
@@ -42,13 +43,16 @@ internal class PayInFormReports(
     }
 
     /**
-     * One report per field the service refused. Not from the field boxes: a rule there answers on
+     * One report per refused field the payer types. Not from the field boxes: a rule there answers on
      * every keystroke and calls a half-typed number too short.
      *
-     * @param refused the fields the service refused, with what it said.
+     * The amount and the fees are set by the host app, so their refusal is reported on the operation's own
+     * event and not here.
+     *
+     * @param refused the fields the submission was refused for, with what was said of each.
      */
     fun refusedFields(refused: Map<PayInField, PayInFieldError>) {
-        refused.forEach { (field, rejection) ->
+        refused.filterKeys { it !in PayInFormConfiguration.AMOUNT_FIELDS }.forEach { (field, rejection) ->
             record(TelemetryEvents.FORM_VALIDATION_ERROR) {
                 mapOf(
                     TelemetryProperty.FIELD.key to field.telemetryName,
