@@ -450,14 +450,13 @@ internal class CustomerDataRefusal(
 private fun Throwable.isConflict(): Boolean = this is PayabliException && type == PayabliErrorType.CONFLICT
 
 /**
- * The open outcome [response] is.
+ * The open outcome [response] is, whatever its status.
  *
  * @param response the opening's answer.
  * @return the failure, naming the transaction where the body names one, or null when [response] is not an open
  *   outcome.
  */
 private fun openOutcomeOf(response: PayabliResponse): TTPTransactionException.OpenOutcome? {
-    if (!PayabliAnswerCodes.isOpenOutcome(response)) return null
     val type = PayabliAnswerCodes.openOutcomeType(response) ?: return null
     val code = stringField(response, "code") ?: return null
     return TTPTransactionException.OpenOutcome(

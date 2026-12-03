@@ -4534,6 +4534,52 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
+    fun `an opening answered 400 or 500 with a code that leaves the outcome open asks for no card and keeps the key`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                listOf(400, 500).forEach { status ->
+                    var openings = 0
+                    val fixture =
+                        SessionFixture(
+                            RouteScript(
+                                RouteScript.CHALLENGE to listOf(challengeBody()),
+                                RouteScript.REGISTER to listOf(registerBody(status = "active")),
+                                RouteScript.ATTEST to listOf(attestBody()),
+                                RouteScript.CONFIG to listOf(configBody()),
+                                INITIATE to
+                                    listOf(
+                                        """{"code":"$code","reason":"Processor","data":{"paymentTransId":"$TRANS_ID"}}""",
+                                        rejected(),
+                                    ),
+                                statusFor = { path -> if (path == INITIATE && ++openings == 1) status else 200 },
+                            ),
+                        ).also { it.coordinator.initialize() }
+                    val seen = statesOf(fixture)
+
+                    val failure =
+                        runCatching {
+                            runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                        }.exceptionOrNull() as? TapToPayException
+                    runCatching {
+                        runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
+                    }
+
+                    assertEquals("$code $status", type, failure?.type)
+                    assertEquals("$code $status", TapToPayCapture.UNKNOWN, failure?.capture)
+                    assertEquals("$code $status", TRANS_ID, failure?.paymentTransId)
+                    assertEquals("$code $status", status, failure?.httpStatus)
+                    assertEquals("$code $status", code, failure?.rawCode)
+                    assertEquals(
+                        "$code $status: no card asked for",
+                        listOf(TapToPaySessionState.Ready, opening, TapToPaySessionState.Ready),
+                        seen.take(3),
+                    )
+                    assertEquals("$code $status: the retry resent the held key", fixture.keySent(0), fixture.keySent(1))
+                }
+            }
+        }
+
+    @Test
     fun `a tap that failed closes and ends the charge on ready`() =
         runTest(timeout = TEST_TIMEOUT) {
             val fixture = readyFixture()

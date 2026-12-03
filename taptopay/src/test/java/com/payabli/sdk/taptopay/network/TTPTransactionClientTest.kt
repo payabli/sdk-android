@@ -183,6 +183,25 @@ class TTPTransactionClientTest {
         }
 
     @Test
+    fun `a 400 or a 500 carrying a code that leaves the outcome open is an open outcome, naming the transaction`() =
+        runTest(timeout = timeout) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                listOf(400, 500).forEach { status ->
+                    val body = """{"code":"$code","reason":"Processor","data":{"paymentTransId":"$TRANS_ID"}}"""
+                    val (_, client) = client(answer(body, status))
+
+                    val failure = runCatching { client.open() }.exceptionOrNull()
+
+                    val open = failure as? TTPTransactionException.OpenOutcome
+                    assertTrue("$code $status: $failure", open != null)
+                    assertEquals("$code $status", type, open?.type)
+                    assertEquals("$code $status", status, open?.httpStatus)
+                    assertEquals("$code $status", TRANS_ID, open?.paymentTransId)
+                }
+            }
+        }
+
+    @Test
     fun `an opening the service neither approved nor declined is the service's problem`() =
         runTest(timeout = timeout) {
             val (_, client) = client(answer("""{"code":"E7018","reason":"Device not found"}"""))
