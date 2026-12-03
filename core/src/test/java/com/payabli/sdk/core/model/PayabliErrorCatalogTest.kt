@@ -260,6 +260,12 @@ class PayabliErrorCatalogTest {
                 PayabliErrorCategory.CONFIGURATION,
                 "Contactless (NFC) is turned off on this device. Turn it on in Settings.",
             ),
+            Row(
+                "MERCHANT_CREDENTIALS_REFUSED",
+                3038,
+                PayabliErrorCategory.CONFIGURATION,
+                "The processor refused this merchant's account. Contact Payabli support to check the merchant's processor setup.",
+            ),
         )
 
     @Test
@@ -305,8 +311,8 @@ class PayabliErrorCatalogTest {
     }
 
     private companion object {
-        /** Numbers no member takes: 3031 and 3032 are reserved. */
-        val reserved = setOf(3031, 3032)
+        /** Numbers no member takes: 3031, 3032 and 3037 are reserved. */
+        val reserved = setOf(3031, 3032, 3037)
     }
 
     @Test
