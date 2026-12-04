@@ -21,12 +21,8 @@ internal class PayInFormLease {
 }
 
 /**
- * Holds [lease] for one form from the composition that takes it until the form leaves or is abandoned. A form that
- * replaces another over the flow in one composition takes it when that composition is applied, after the other has
- * given it back, so only a form still facing a holder then is a second form, and it is skipped for good.
- *
- * [skipped] outlives a recreation, which forgets every hold and frees the flow: without it, the form composed first
- * would take the flow whichever form held it.
+ * Holds [lease] for one form until it leaves. A form replacing another in one composition takes it when that
+ * composition is applied; one still facing a holder then is skipped for good, and [skipped] survives a recreation.
  */
 internal class LeaseHold(
     private val lease: PayInFormLease,
