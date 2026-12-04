@@ -2109,7 +2109,7 @@ class TapToPayChargeRunnerTest {
             val runner = runnerOver(fixture)
 
             runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
-            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry) }
 
             assertEquals("$MINTED_KEY-1", fixture.keySent(0))
             assertEquals("the next charge resent a settled attempt", "$MINTED_KEY-2", fixture.keySent(1))
@@ -2291,7 +2291,7 @@ class TapToPayChargeRunnerTest {
                 closeFailuresDuring {
                     runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
                 }.single()
-            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry) }
 
             assertEquals("not_charged", close[TelemetryProperty.CAPTURE.key])
             assertEquals("processor_no_record", close[TelemetryProperty.REASON.key])
