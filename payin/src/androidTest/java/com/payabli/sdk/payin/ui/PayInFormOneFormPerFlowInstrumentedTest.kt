@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -83,6 +84,8 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     private var secondOnCompleted = false
 
     private var withEmail = false
+
+    private var secondDrawnFirst by mutableStateOf(false)
 
     private val told = mutableListOf<Any>()
 
@@ -334,6 +337,46 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         )
     }
 
+    @Test
+    fun aRecreationLeavesTheFlowWithTheFormThatTookItFromACompletedForm() {
+        secondOnScreen = false
+        secondOnCompleted = true
+        val restorer = showRestorable()
+        submitBank(onForm = 0)
+        assertFormsDrawn(2)
+
+        restorer.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+
+        assertFormsDrawn(2)
+        submitBank(onForm = 1)
+        assertEquals("requests sent", 2, transport.count)
+    }
+
+    @Test
+    fun aRecreationKeepsASkippedFormSkippedWhateverOrderTheFormsComeBackIn() {
+        secondTakesCards = true
+        secondOnScreen = false
+        secondDrawnFirst = true
+        val restorer = showRestorable()
+        rule.runOnIdle { secondOnScreen = true }
+        rule.waitForIdle()
+        rule.onNodeWithText(string(R.string.payabli_payin_field_card_number)).assertDoesNotExist()
+
+        restorer.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+
+        rule.onNodeWithText(routingLabel()).assertExists()
+        rule.onNodeWithText(string(R.string.payabli_payin_field_card_number)).assertDoesNotExist()
+    }
+
+    private fun showRestorable(): StateRestorationTester {
+        val restorer = StateRestorationTester(rule)
+        restorer.setContent { MaterialTheme { TwoForms(stops = false) } }
+        rule.waitForIdle()
+        return restorer
+    }
+
     private fun newFlow() =
         PayInPaymentFlow.over(
             transport = transport,
@@ -385,10 +428,16 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     private fun TwoForms(stops: Boolean) {
         CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides stops) {
             Column {
+                if (secondDrawnFirst) Second()
                 if (firstOnScreen) PaymentForm(flow, if (firstTakesBoth) bothForm else bankOn())
-                if (secondOnScreen) PaymentForm(secondFormsFlow ?: flow, if (secondTakesCards) cardForm else bankOn())
+                if (!secondDrawnFirst) Second()
             }
         }
+    }
+
+    @Composable
+    private fun Second() {
+        if (secondOnScreen) PaymentForm(secondFormsFlow ?: flow, if (secondTakesCards) cardForm else bankOn())
     }
 
     /** Two destinations that each draw a form over the one flow, as a host's checkout and its edit screen might. */

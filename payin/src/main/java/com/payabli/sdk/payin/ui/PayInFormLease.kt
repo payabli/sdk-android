@@ -2,11 +2,13 @@ package com.payabli.sdk.payin.ui
 
 import android.content.pm.ApplicationInfo
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +26,21 @@ internal class PayInFormLease {
 
     /** Whether any form draws the flow. */
     internal val drawn: Boolean get() = drawers.isNotEmpty()
+}
+
+/**
+ * What a form's place at its flow has become, kept across a recreation. A recreation forgets every seat, which frees
+ * the flow, so without it the form composed first would take the flow whichever form held it.
+ */
+internal enum class PayInFormSeatRole {
+    /** Takes the flow when it is free, and holds it once taken. */
+    Open,
+
+    /** Gave the flow back on a success and still draws it. */
+    Completed,
+
+    /** Skipped for good. */
+    Skipped,
 }
 
 /** One form's place at the lease of the flow it is handed. */
@@ -54,10 +71,11 @@ internal interface PayInFormSeat {
 internal class LeaseHold(
     private val lease: PayInFormLease,
     private val stops: Boolean,
+    private val role: MutableState<PayInFormSeatRole> = mutableStateOf(PayInFormSeatRole.Open),
 ) : PayInFormSeat,
     RememberObserver {
     private var held by mutableStateOf(false)
-    private var skipped by mutableStateOf(false)
+    private val skipped: Boolean get() = role.value == PayInFormSeatRole.Skipped
 
     override val draws: Boolean
         get() = held && !skipped
@@ -66,33 +84,45 @@ internal class LeaseHold(
         get() = lease.holder === this || (lease.holder == null && lease.drawers.singleOrNull() === this)
 
     init {
-        takeIfFree()
+        when (role.value) {
+            PayInFormSeatRole.Open -> takeIfFree()
+            PayInFormSeatRole.Completed -> draw()
+            PayInFormSeatRole.Skipped -> Unit
+        }
+    }
+
+    private fun draw() {
+        held = true
+        lease.drawers += this
     }
 
     private fun takeIfFree(): Boolean {
         if (lease.holder == null) lease.holder = this
         val holds = lease.holder === this
-        if (holds) {
-            held = true
-            lease.drawers += this
-        }
+        if (holds) draw()
         return holds
     }
 
     override fun onRemembered() {
-        if (takeIfFree()) return
-        skipped = true
+        if (role.value != PayInFormSeatRole.Open || takeIfFree()) return
+        role.value = PayInFormSeatRole.Skipped
         check(!stops) {
             "One PayabliPayIn is drawn by two PayabliPayInForms. A flow is drawn by one form at a time; give each form its own."
         }
     }
 
-    override fun complete() = giveBack()
+    override fun complete() {
+        giveBack()
+        role.value = PayInFormSeatRole.Completed
+    }
 
     override fun takeToSubmit(): Boolean {
         if (skipped) return false
-        if (takeIfFree()) return true
-        skipped = true
+        if (takeIfFree()) {
+            role.value = PayInFormSeatRole.Open
+            return true
+        }
+        role.value = PayInFormSeatRole.Skipped
         lease.drawers -= this
         return false
     }
@@ -124,5 +154,6 @@ internal fun rememberPayInFormSeat(lease: PayInFormLease): PayInFormSeat {
     val stops =
         LocalPayInFormStopsOnASecondForm.current
             ?: (LocalContext.current.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
-    return remember(lease) { LeaseHold(lease, stops) }
+    val role = rememberSaveable(lease) { mutableStateOf(PayInFormSeatRole.Open) }
+    return remember(lease) { LeaseHold(lease, stops, role) }
 }
