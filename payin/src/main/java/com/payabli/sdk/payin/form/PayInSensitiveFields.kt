@@ -1,21 +1,13 @@
 package com.payabli.sdk.payin.form
 
 /**
- * Which fields a form empties once a submission is refused. A success empties every field.
- *
- * A value, so a test pins the list and a field added to the form has to be classified before that test passes
- * again.
- *
- * The instrument was submitted, and a security code is authentication data with no reason to outlive the attempt
- * it authenticated. A payer whose card is declined enters it again.
+ * Which fields a form empties once a sent submission is refused; a success empties every field. A value, so a test
+ * pins the list and a field added to the form has to be classified first.
  */
 internal object PayInSensitiveFields {
     /**
-     * The instrument, and nothing that identifies the payer.
-     *
-     * The routing number is here although it identifies a bank and is published: it is half of what charges the
-     * account, and the payer entered the pair together. The cardholder name, both postal codes and every billing
-     * field stay, so a payer retrying the payment does not type them again.
+     * The instrument, and nothing that identifies the payer, who retries without typing that again. The routing
+     * number is here although it is published: it is half of what charges the account.
      */
     val CLEARED_ON_OUTCOME: Set<PayInField> =
         setOf(

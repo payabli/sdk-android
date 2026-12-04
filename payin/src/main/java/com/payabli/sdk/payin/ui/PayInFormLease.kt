@@ -33,7 +33,7 @@ internal class PayInFormLease {
  * the flow, so without it the form composed first would take the flow whichever form held it.
  */
 internal enum class PayInFormSeatRole {
-    /** Takes the flow when it is free, and holds it once taken. */
+    /** Takes the flow when it is free. */
     Open,
 
     /** Gave the flow back on a success and still draws it. */
