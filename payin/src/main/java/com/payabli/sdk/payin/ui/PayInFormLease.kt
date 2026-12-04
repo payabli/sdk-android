@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.RememberObserver
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -19,7 +20,7 @@ internal class PayInFormLease {
     internal var holder: Any? by mutableStateOf(null)
 
     /** The holder, and any form whose success gave the flow back and that still draws it. */
-    internal val drawers = mutableSetOf<Any>()
+    internal val drawers = mutableStateSetOf<Any>()
 
     /** Whether any form draws the flow. */
     internal val drawn: Boolean get() = drawers.isNotEmpty()
@@ -30,8 +31,8 @@ internal interface PayInFormSeat {
     /** Whether the form draws the flow: it took it, and has not been skipped since. */
     val draws: Boolean
 
-    /** Whether the form holds the flow, which is when it may drop what its method has no box for. */
-    val holds: Boolean
+    /** Whether the form may drop what its method has no box for: it holds the flow, or no other form draws it. */
+    val drops: Boolean
 
     /** The form's submission succeeded: it gives the flow back and stays drawn. */
     fun complete()
@@ -50,7 +51,7 @@ internal interface PayInFormSeat {
  * form that replaces another over the flow in one composition takes it when that composition is applied, after the
  * other has given it back, so only a form still facing a holder then is a second form.
  */
-private class LeaseHold(
+internal class LeaseHold(
     private val lease: PayInFormLease,
     private val stops: Boolean,
 ) : PayInFormSeat,
@@ -61,8 +62,8 @@ private class LeaseHold(
     override val draws: Boolean
         get() = held && !skipped
 
-    override val holds: Boolean
-        get() = lease.holder === this
+    override val drops: Boolean
+        get() = lease.holder === this || (lease.holder == null && lease.drawers.singleOrNull() === this)
 
     init {
         takeIfFree()

@@ -78,6 +78,8 @@ class PayInFormOneFormPerFlowInstrumentedTest {
 
     private var secondTakesCards = false
 
+    private var firstTakesBoth = false
+
     private var secondOnCompleted = false
 
     private var withEmail = false
@@ -312,6 +314,26 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         assertEquals("the name on the card", HOLDER, typed[PayInField.CardholderName])
     }
 
+    @Test
+    fun aCompletedFormAloneOnScreenDropsTheCardItHidesOnASwitch() {
+        secondOnScreen = false
+        firstTakesBoth = true
+        show { TwoForms(stops = true) }
+        submitBank(onForm = 0)
+
+        rule.onNodeWithText(string(R.string.payabli_payin_method_card)).performClick()
+        rule.waitForIdle()
+        type(string(R.string.payabli_payin_field_card_number), TEST_PAN, onForm = 0)
+        rule.onNodeWithText(string(R.string.payabli_payin_method_bank_account)).performClick()
+        rule.waitForIdle()
+
+        assertEquals(
+            "the card number left out of sight",
+            null,
+            rule.runOnIdle { flow.draft.typed[PayInField.CardNumber] },
+        )
+    }
+
     private fun newFlow() =
         PayInPaymentFlow.over(
             transport = transport,
@@ -363,7 +385,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     private fun TwoForms(stops: Boolean) {
         CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides stops) {
             Column {
-                if (firstOnScreen) PaymentForm(flow, bankOn())
+                if (firstOnScreen) PaymentForm(flow, if (firstTakesBoth) bothForm else bankOn())
                 if (secondOnScreen) PaymentForm(secondFormsFlow ?: flow, if (secondTakesCards) cardForm else bankOn())
             }
         }
@@ -411,6 +433,15 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     private val bankWithEmailForm =
         bankForm.copy(
             bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS + PayInField.BillingEmail)),
+        )
+
+    private val bothForm =
+        PayInFormConfiguration(
+            allowedMethods = listOf(PayInMethodType.BankAccount, PayInMethodType.Card),
+            defaultMethod = PayInMethodType.BankAccount,
+            bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)),
+            cardSections = listOf(PayInFormSection(fields = CARD_INSTRUMENT_FIELDS)),
+            labelLayout = PayInLabelLayout.Placeholder,
         )
 
     private val cardForm =
