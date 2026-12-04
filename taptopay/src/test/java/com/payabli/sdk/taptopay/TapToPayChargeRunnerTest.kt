@@ -93,8 +93,14 @@ private const val NO_OUTCOME = "{}"
 private const val NOT_PERMITTED =
     """{"title":"Bad Request","status":400,"detail":"Invalid Authorization Token","code":"E9001"}"""
 
-/** The service's wording when a close names a transaction the processor has no record of. */
+/** The service's wording beside its no-record codes, carried to the host and deciding nothing. */
 private const val NOT_AT_PROCESSOR = "Unable to locate the transaction with the payment processor"
+
+/** The standard code for a close the processor has no record of. */
+private const val DEVICE_TIMEOUT = "E9070"
+
+/** The standard code for a close the processor has no record of because it refused the merchant's account. */
+private const val MERCHANT_REFUSED = "E9071"
 
 /** The reader's mark in the shared trace, which is how a second tap is counted. */
 private const val READ = "reader:read"
@@ -1694,7 +1700,16 @@ class TapToPayChargeRunnerTest {
                 RouteScript.ATTEST to List(builds) { attestBody() },
                 RouteScript.CONFIG to List(builds) { configBody() },
                 INITIATE to List(opens) { approved("""{"paymentTransId":"$TRANS_ID"}""") },
-                UPDATE to List(opens) { index -> if (index < noRecordFrom) "{}" else problemBody(NOT_AT_PROCESSOR) },
+                UPDATE to
+                    List(opens) { index ->
+                        if (index <
+                            noRecordFrom
+                        ) {
+                            "{}"
+                        } else {
+                            problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT)
+                        }
+                    },
                 statusFor = { if (it == UPDATE && closes++ >= noRecordFrom) 400 else 200 },
             ),
         ).also { it.coordinator.initialize() }
@@ -1958,7 +1973,10 @@ class TapToPayChargeRunnerTest {
      * processor. A close that lands releases nothing, so the first charge's key stays held: the setup
      * a resent run needs.
      */
-    private suspend fun firstCloseLandsThenNoRecord(opens: Int = 3): SessionFixture {
+    private suspend fun firstCloseLandsThenNoRecord(
+        opens: Int = 3,
+        code: String = DEVICE_TIMEOUT,
+    ): SessionFixture {
         var closes = 0
         return SessionFixture(
             RouteScript(
@@ -1967,14 +1985,17 @@ class TapToPayChargeRunnerTest {
                 RouteScript.ATTEST to listOf(attestBody()),
                 RouteScript.CONFIG to listOf(configBody()),
                 INITIATE to List(opens) { approved("""{"paymentTransId":"$TRANS_ID"}""") },
-                UPDATE to List(opens) { index -> if (index == 0) "{}" else problemBody(NOT_AT_PROCESSOR) },
+                UPDATE to List(opens) { index -> if (index == 0) "{}" else problemBody(NOT_AT_PROCESSOR, code) },
                 statusFor = { if (it == UPDATE && ++closes > 1) 400 else 200 },
             ),
         ).also { it.coordinator.initialize() }
     }
 
-    private fun problemBody(detail: String) =
-        """{"type":"https://docs.payabli.com/","title":"Bad Request","status":400,"detail":"$detail","code":"400","errors":{}}"""
+    private fun problemBody(
+        detail: String,
+        code: String = "400",
+    ) =
+        """{"type":"https://docs.payabli.com/","title":"Bad Request","status":400,"detail":"$detail","code":"$code","errors":{}}"""
 
     /** Every `ttp.close.failed` a run reports, with its properties, while [block] runs. */
     private suspend fun closeFailuresDuring(block: suspend () -> Unit): List<Map<String, String>> {
@@ -1991,7 +2012,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `an approved read whose close the processor has no record of reports what the host was told`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
 
             val closes =
                 closeFailuresDuring {
@@ -2030,7 +2051,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `a failed tap's close the processor has no record of reports the payment not charged`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
 
             var failure: Throwable? = null
@@ -2083,12 +2104,12 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `a failed tap the processor never saw settles its attempt`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
             val runner = runnerOver(fixture)
 
             runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
-            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry) }
 
             assertEquals("$MINTED_KEY-1", fixture.keySent(0))
             assertEquals("the next charge resent a settled attempt", "$MINTED_KEY-2", fixture.keySent(1))
@@ -2097,7 +2118,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `an indeterminate tap the processor has no record of keeps its attempt held`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.answerReadWith(cardRead(outcome = CardReadOutcome.INDETERMINATE, providerState = "WAITING"))
             val runner = runnerOver(fixture)
 
@@ -2143,7 +2164,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `a failed tap the processor has no record of says the payment was not taken`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
 
             val failure =
@@ -2176,9 +2197,111 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
+    fun `a close refused with a no-record code lands by that code and the read, never by its text`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // A null read is one that failed before the reader answered. Each code carries wording of its own, so a
+            // match that still needs the old wording fails. A close nothing recognises is swallowed, so the read's
+            // own failure reaches the host without the close's detail.
+            data class Case(
+                val code: String,
+                val read: CardReadOutcome?,
+                val type: PayabliErrorType,
+                val capture: TapToPayCapture,
+                val wording: String = "Reworded for $code",
+                val detail: String? = wording,
+            )
+            val indeterminate = CardReadOutcome.INDETERMINATE
+            val approved = CardReadOutcome.APPROVED
+            val notClosed = PayabliErrorType.PAYMENT_NOT_CLOSED
+            val cases =
+                listOf(
+                    Case(DEVICE_TIMEOUT, null, PayabliErrorType.PAYMENT_NOT_TAKEN, TapToPayCapture.NOT_CHARGED),
+                    Case(
+                        MERCHANT_REFUSED,
+                        null,
+                        PayabliErrorType.MERCHANT_CREDENTIALS_REFUSED,
+                        TapToPayCapture.NOT_CHARGED,
+                    ),
+                    Case(
+                        "400",
+                        null,
+                        PayabliErrorType.TAP_NOT_COMPLETED,
+                        TapToPayCapture.UNKNOWN,
+                        wording = NOT_AT_PROCESSOR,
+                        detail = null,
+                    ),
+                    Case(DEVICE_TIMEOUT, indeterminate, notClosed, TapToPayCapture.UNKNOWN),
+                    Case(MERCHANT_REFUSED, indeterminate, notClosed, TapToPayCapture.UNKNOWN),
+                    Case(DEVICE_TIMEOUT, approved, notClosed, TapToPayCapture.CHARGED),
+                    Case(MERCHANT_REFUSED, approved, notClosed, TapToPayCapture.CHARGED),
+                )
+            cases.forEach { case ->
+                val fixture = failedTapClosedWith(400, problemBody(case.wording, case.code))
+                when (case.read) {
+                    null -> fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+                    approved -> fixture.reader.answerReadWith(cardRead())
+                    else -> fixture.reader.answerReadWith(cardRead(outcome = case.read, providerState = "WAITING"))
+                }
+
+                val failure =
+                    runCatching {
+                        runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                    }.exceptionOrNull() as? TapToPayException
+
+                val label = "${case.code} closing a ${case.read ?: "failed"} read"
+                assertEquals(label, case.type, failure?.type)
+                assertEquals(label, case.capture, failure?.capture)
+                assertEquals(label, TRANS_ID, failure?.paymentTransId)
+                assertEquals(label, case.detail, failure?.detail)
+            }
+        }
+
+    @Test
+    fun `a failed tap on a key this SDK resent keeps tap not completed whatever no-record code the close carries`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            listOf(DEVICE_TIMEOUT, MERCHANT_REFUSED).forEach { code ->
+                val fixture = firstCloseLandsThenNoRecord(opens = 3, code = code)
+                fixture.reader.answerReadWith(
+                    cardRead(outcome = CardReadOutcome.INDETERMINATE, providerState = "WAITING"),
+                )
+                runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+
+                val failure =
+                    runCatching {
+                        runnerOver(
+                            fixture,
+                        ).charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry)
+                    }.exceptionOrNull() as? TapToPayException
+
+                assertEquals(code, "$MINTED_KEY-1", fixture.keySent(1))
+                assertEquals(code, PayabliErrorType.TAP_NOT_COMPLETED, failure?.type)
+                assertEquals(code, TapToPayCapture.UNKNOWN, failure?.capture)
+            }
+        }
+
+    @Test
+    fun `a failed tap the processor refused the merchant for settles its attempt and reports it not charged`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, MERCHANT_REFUSED))
+            fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+            val runner = runnerOver(fixture)
+
+            val close =
+                closeFailuresDuring {
+                    runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                }.single()
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry) }
+
+            assertEquals("not_charged", close[TelemetryProperty.CAPTURE.key])
+            assertEquals("processor_no_record", close[TelemetryProperty.REASON.key])
+            assertEquals("the next charge resent a settled attempt", "$MINTED_KEY-2", fixture.keySent(1))
+        }
+
+    @Test
     fun `an indeterminate tap whose close the processor has no record of says the payment was not closed`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.answerReadWith(cardRead(outcome = CardReadOutcome.INDETERMINATE, providerState = "WAITING"))
 
             val failure =
@@ -2197,7 +2320,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `an approved tap whose close the processor has no record of is still charged`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.answerReadWith(cardRead())
 
             val failure =
@@ -2359,7 +2482,7 @@ class TapToPayChargeRunnerTest {
             // The vendor loads native code, so a LinkageError from the reader is the reachable shape here. It
             // converts like any unclassified failure, so the close's no-record refusal answers for the charge:
             // the payment was not taken, as the key's release and the close's report already say.
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.failNextRead(LinkageError("libmc3.so"))
 
             var failure: Throwable? = null
@@ -2387,7 +2510,7 @@ class TapToPayChargeRunnerTest {
     fun `an error that is no linkage failure keeps its place when the close says the processor has no record`() =
         runTest(timeout = TEST_TIMEOUT) {
             // Not converted, so the error is what the caller gets; the close's refusal rides suppressed on it.
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             val raised = OutOfMemoryError("the heap is gone")
             fixture.reader.failNextRead(raised)
 
