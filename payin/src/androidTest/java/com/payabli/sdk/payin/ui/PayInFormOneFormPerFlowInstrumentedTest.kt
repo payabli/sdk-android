@@ -2,18 +2,22 @@ package com.payabli.sdk.payin.ui
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.navigation.NavHostController
@@ -350,7 +354,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
 
         assertFormsDrawn(2)
         submitBank(onForm = 1)
-        assertEquals("requests sent; told: $told; typed: ${flow.draft.typed.keys}", 2, transport.count)
+        assertEquals("requests sent", 2, transport.count)
     }
 
     @Test
@@ -418,7 +422,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         type(holderLabel(), HOLDER, onForm)
         type(routingLabel(), TEST_ROUTING, onForm)
         type(accountLabel(), TEST_ACCOUNT, onForm)
-        rule.onAllNodesWithText(submitLabel())[onForm].performClick()
+        rule.onAllNodesWithText(submitLabel())[onForm].performScrollTo().performClick()
         rule.waitForIdle()
     }
 
@@ -445,7 +449,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     @Composable
     private fun TwoForms(stops: Boolean) {
         CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides stops) {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (secondDrawnFirst) Second()
                 if (firstOnScreen) PaymentForm(flow, if (firstTakesBoth) bothForm else bankOn())
                 if (!secondDrawnFirst) Second()
