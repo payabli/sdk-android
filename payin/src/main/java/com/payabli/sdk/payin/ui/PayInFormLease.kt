@@ -75,13 +75,17 @@ internal class LeaseHold(
 ) : PayInFormSeat,
     RememberObserver {
     private var held by mutableStateOf(false)
+
+    // A seat restored as completed draws from its constructor, before the forms composed after it have registered,
+    // so it may not count as the only drawer until the composition that brought it in is applied.
+    private var remembered by mutableStateOf(false)
     private val skipped: Boolean get() = role.value == PayInFormSeatRole.Skipped
 
     override val draws: Boolean
         get() = held && !skipped
 
     override val drops: Boolean
-        get() = lease.holder === this || (lease.holder == null && lease.drawers.singleOrNull() === this)
+        get() = lease.holder === this || (remembered && lease.holder == null && lease.drawers.singleOrNull() === this)
 
     init {
         when (role.value) {
@@ -104,6 +108,7 @@ internal class LeaseHold(
     }
 
     override fun onRemembered() {
+        remembered = true
         if (role.value != PayInFormSeatRole.Open || takeIfFree()) return
         role.value = PayInFormSeatRole.Skipped
         check(!stops) {

@@ -350,7 +350,25 @@ class PayInFormOneFormPerFlowInstrumentedTest {
 
         assertFormsDrawn(2)
         submitBank(onForm = 1)
-        assertEquals("requests sent", 2, transport.count)
+        assertEquals("requests sent; told: $told; typed: ${flow.draft.typed.keys}", 2, transport.count)
+    }
+
+    @Test
+    fun aRecreationKeepsTheCardTypedInTheFormThatTookTheFlowFromACompletedBankForm() {
+        secondTakesCards = true
+        secondOnScreen = false
+        secondOnCompleted = true
+        val restorer = showRestorable()
+        submitBank(onForm = 0)
+        type(string(R.string.payabli_payin_field_cardholder_name), HOLDER, onForm = 0)
+        type(string(R.string.payabli_payin_field_card_number), TEST_PAN, onForm = 0)
+
+        restorer.emulateSavedInstanceStateRestore()
+        rule.waitForIdle()
+
+        val typed = rule.runOnIdle { flow.draft.typed }
+        assertEquals("the card number", TEST_PAN, typed[PayInField.CardNumber])
+        assertEquals("the name on the card", HOLDER, typed[PayInField.CardholderName])
     }
 
     @Test
