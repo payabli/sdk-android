@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Which fields an outcome empties, pinned as a list.
+ * Which fields a refusal empties, pinned as a list.
  *
  * Both halves are written out, so a field added to [PayInField] fails here until somebody has decided whether a
  * payer should have to type it again. Asserting only the cleared half passes on a new card field being kept.
@@ -29,7 +29,7 @@ class PayInSensitiveFieldsTest {
         )
 
     @Test
-    fun `the instrument is what an outcome empties`() {
+    fun `the instrument is what a refusal empties`() {
         assertEquals(
             setOf(
                 PayInField.CardNumber,

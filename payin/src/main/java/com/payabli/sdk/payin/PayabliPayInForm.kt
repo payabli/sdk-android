@@ -56,7 +56,8 @@ import kotlinx.coroutines.flow.first
  *
  * **Retention is [payIn]'s, not this composable's.** Hold it in something that survives a configuration
  * change, and a rotation keeps both the outcome of a submission in flight and everything the payer has typed.
- * Held anywhere else, the form empties whenever it leaves the composition.
+ * Held anywhere else, the form empties whenever it leaves the composition. A success empties every value the payer
+ * typed, on this form and on any form drawn over [payIn] afterwards; a refusal empties only the card and bank fields.
  *
  * **Nothing typed reaches saved instance state**, so a form reopened after process death is an empty form, and
  * the interrupted payment's key died with the process: find that payment before charging again. Within one
@@ -242,7 +243,7 @@ private suspend fun PayInPaymentFlow.deliverWhenItLands(
     reports.refusedFields((outcome as? PayInSubmissionState.Failed)?.fieldErrors.orEmpty())
     try {
         draft.submissionPending =
-            outcome.deliver({ if (sent(outcome)) draft.clearInstrument() }, onCompleted, onFailed)
+            outcome.deliver({ if (sent(outcome)) draft.clearAfter(it) }, onCompleted, onFailed)
         if (!draft.submissionPending) draft.submitter = null
     } finally {
         consume()

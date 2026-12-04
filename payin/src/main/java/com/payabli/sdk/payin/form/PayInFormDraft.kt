@@ -146,8 +146,21 @@ internal class PayInFormDraft {
         entered.keys.retainAll(configuration.inputFieldsFor(method).toSet())
     }
 
-    /** The instrument goes once the service may have acted on a submission, approved or refused. */
-    fun clearInstrument() = PayInSensitiveFields.CLEARED_ON_OUTCOME.forEach { entered.remove(it) }
+    /**
+     * Empties what a submission the service may have acted on leaves behind. A success ends the payment, so every
+     * value goes and the next payer starts from an empty form; a refusal takes only the instrument, so the payer
+     * retrying does not type the rest again.
+     *
+     * @param succeeded true when the service accepted it.
+     */
+    fun clearAfter(succeeded: Boolean) {
+        if (succeeded) {
+            entered.clear()
+            rejectedFields = emptyMap()
+        } else {
+            PayInSensitiveFields.CLEARED_ON_OUTCOME.forEach { entered.remove(it) }
+        }
+    }
 
     /** Everything the payer entered goes, and the next composition starts the draft again. */
     fun clear() {

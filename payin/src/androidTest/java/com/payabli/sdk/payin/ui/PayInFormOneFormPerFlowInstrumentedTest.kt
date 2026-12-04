@@ -78,6 +78,10 @@ class PayInFormOneFormPerFlowInstrumentedTest {
 
     private var secondTakesCards = false
 
+    private var secondOnCompleted = false
+
+    private var withEmail = false
+
     private val told = mutableListOf<Any>()
 
     private val recorded = mutableListOf<String>()
@@ -231,13 +235,48 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     }
 
     @Test
-    fun aCompletedFormKeepsWhatWasTypedApartFromTheInstrument() {
+    fun aSuccessEmptiesEveryFieldOfTheCompletedForm() {
         secondOnScreen = false
+        withEmail = true
         show { TwoForms(stops = true) }
+        type(emailLabel(), EMAIL, onForm = 0)
         submitBank(onForm = 0)
+        assertEquals("the success did not reach the host: $told", 1, told.count { it is PayInFormSuccess })
+
+        assertEquals("left in the draft", emptyMap<PayInField, String>(), rule.runOnIdle { flow.draft.typed })
+        rule.onNodeWithText(HOLDER).assertDoesNotExist()
+        rule.onNodeWithText(EMAIL).assertDoesNotExist()
+        rule.onNodeWithText(TEST_ROUTING).assertDoesNotExist()
+    }
+
+    @Test
+    fun aRefusalKeepsTheCustomerFieldsAndEmptiesTheInstrument() {
+        transport = FakePayInTransport.answering(DECLINED_TRANSACTION)
+        secondOnScreen = false
+        withEmail = true
+        show { TwoForms(stops = true) }
+        type(emailLabel(), EMAIL, onForm = 0)
+        submitBank(onForm = 0)
+        assertEquals("the refusal did not reach the host: $told", 1, told.count { it is PayabliException })
 
         rule.onNodeWithText(HOLDER).assertExists()
+        rule.onNodeWithText(EMAIL).assertExists()
         rule.onNodeWithText(TEST_ROUTING).assertDoesNotExist()
+    }
+
+    @Test
+    fun aFormShownFromOnCompletedOnTheSameFlowOpensWithNothingTyped() {
+        secondOnScreen = false
+        secondOnCompleted = true
+        withEmail = true
+        show { TwoForms(stops = true) }
+        type(emailLabel(), EMAIL, onForm = 0)
+        submitBank(onForm = 0)
+
+        assertFormsDrawn(2)
+        rule.onNodeWithText(HOLDER).assertDoesNotExist()
+        rule.onNodeWithText(EMAIL).assertDoesNotExist()
+        assertEquals("left in the draft", emptyMap<PayInField, String>(), rule.runOnIdle { flow.draft.typed })
     }
 
     @Test
@@ -245,6 +284,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         secondOnScreen = false
         show { TwoForms(stops = true) }
         submitBank(onForm = 0)
+        type(holderLabel(), HOLDER, onForm = 0)
         rule.runOnIdle { secondOnScreen = true }
         rule.waitForIdle()
 
@@ -323,8 +363,8 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     private fun TwoForms(stops: Boolean) {
         CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides stops) {
             Column {
-                if (firstOnScreen) PaymentForm()
-                if (secondOnScreen) PaymentForm(secondFormsFlow ?: flow, if (secondTakesCards) cardForm else bankForm)
+                if (firstOnScreen) PaymentForm(flow, bankOn())
+                if (secondOnScreen) PaymentForm(secondFormsFlow ?: flow, if (secondTakesCards) cardForm else bankOn())
             }
         }
     }
@@ -351,7 +391,10 @@ class PayInFormOneFormPerFlowInstrumentedTest {
             payIn = payIn,
             operation = PayabliPayInOperation.Capture(testOptions()),
             configuration = configuration,
-            onCompleted = { success: PayInFormSuccess -> told += success },
+            onCompleted = { success: PayInFormSuccess ->
+                told += success
+                if (secondOnCompleted) secondOnScreen = true
+            },
             onFailed = { failure: PayabliException -> told += failure },
             onMethodChanged = { told += it },
         )
@@ -363,6 +406,11 @@ class PayInFormOneFormPerFlowInstrumentedTest {
             defaultMethod = PayInMethodType.BankAccount,
             bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)),
             labelLayout = PayInLabelLayout.Placeholder,
+        )
+
+    private val bankWithEmailForm =
+        bankForm.copy(
+            bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS + PayInField.BillingEmail)),
         )
 
     private val cardForm =
@@ -379,12 +427,17 @@ class PayInFormOneFormPerFlowInstrumentedTest {
 
     private fun accountLabel() = string(R.string.payabli_payin_field_account_number)
 
+    private fun bankOn() = if (withEmail) bankWithEmailForm else bankForm
+
+    private fun emailLabel() = string(R.string.payabli_payin_field_billing_email)
+
     private fun submitLabel() = string(R.string.payabli_payin_submit_capture)
 
     private fun string(resource: Int) = rule.activity.getString(resource)
 
     private companion object {
         const val HOLDER = "Ada Lovelace"
+        const val EMAIL = "ada@example.com"
         const val FIRST_SCREEN = "checkout"
         const val SECOND_SCREEN = "edit"
         const val MID_ANIMATION = 150L
