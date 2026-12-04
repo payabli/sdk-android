@@ -2199,14 +2199,16 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `a close refused with a no-record code lands by that code and the read, never by its text`() =
         runTest(timeout = TEST_TIMEOUT) {
-            // A null read is one that failed before the reader answered. A close nothing recognises is swallowed,
-            // so the read's own failure reaches the host without the close's detail.
+            // A null read is one that failed before the reader answered. Each code carries wording of its own, so a
+            // match that still needs the old wording fails. A close nothing recognises is swallowed, so the read's
+            // own failure reaches the host without the close's detail.
             data class Case(
                 val code: String,
                 val read: CardReadOutcome?,
                 val type: PayabliErrorType,
                 val capture: TapToPayCapture,
-                val detail: String? = NOT_AT_PROCESSOR,
+                val wording: String = "Reworded for $code",
+                val detail: String? = wording,
             )
             val indeterminate = CardReadOutcome.INDETERMINATE
             val approved = CardReadOutcome.APPROVED
@@ -2220,14 +2222,21 @@ class TapToPayChargeRunnerTest {
                         PayabliErrorType.MERCHANT_CREDENTIALS_REFUSED,
                         TapToPayCapture.NOT_CHARGED,
                     ),
-                    Case("400", null, PayabliErrorType.TAP_NOT_COMPLETED, TapToPayCapture.UNKNOWN, detail = null),
+                    Case(
+                        "400",
+                        null,
+                        PayabliErrorType.TAP_NOT_COMPLETED,
+                        TapToPayCapture.UNKNOWN,
+                        wording = NOT_AT_PROCESSOR,
+                        detail = null,
+                    ),
                     Case(DEVICE_TIMEOUT, indeterminate, notClosed, TapToPayCapture.UNKNOWN),
                     Case(MERCHANT_REFUSED, indeterminate, notClosed, TapToPayCapture.UNKNOWN),
                     Case(DEVICE_TIMEOUT, approved, notClosed, TapToPayCapture.CHARGED),
                     Case(MERCHANT_REFUSED, approved, notClosed, TapToPayCapture.CHARGED),
                 )
             cases.forEach { case ->
-                val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, case.code))
+                val fixture = failedTapClosedWith(400, problemBody(case.wording, case.code))
                 when (case.read) {
                     null -> fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
                     approved -> fixture.reader.answerReadWith(cardRead())
