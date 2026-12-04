@@ -34,7 +34,6 @@ import com.payabli.sdk.payin.PayabliPayInForm
 import com.payabli.sdk.payin.R
 import com.payabli.sdk.payin.client.FakePayInTransport
 import com.payabli.sdk.payin.client.TEST_ACCOUNT
-import com.payabli.sdk.payin.client.TEST_PAN
 import com.payabli.sdk.payin.client.TEST_ROUTING
 import com.payabli.sdk.payin.form.BANK_INSTRUMENT_FIELDS
 import com.payabli.sdk.payin.form.CARD_INSTRUMENT_FIELDS
@@ -63,8 +62,8 @@ import org.junit.runner.RunWith
 
 /**
  * A flow is drawn by one form at a time, decided as each form appears. A form arriving over a drawn flow is a second
- * form: a debuggable app stops, and a release app skips it for good. A success gives the flow back while the form
- * stays drawn, and that form's next submission takes it back only if no other form has.
+ * form: a debuggable app stops, and a release app skips it for good. A form keeps the flow until it leaves, a success
+ * included.
  */
 @RunWith(AndroidJUnit4::class)
 class PayInFormOneFormPerFlowInstrumentedTest {
@@ -75,15 +74,11 @@ class PayInFormOneFormPerFlowInstrumentedTest {
 
     private val flow by lazy { newFlow() }
 
-    private var secondFormsFlow by mutableStateOf<PayInPaymentFlow?>(null)
-
     private var firstOnScreen by mutableStateOf(true)
 
     private var secondOnScreen by mutableStateOf(true)
 
     private var secondTakesCards = false
-
-    private var firstTakesBoth = false
 
     private var secondOnCompleted = false
 
@@ -181,17 +176,30 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     }
 
     @Test
-    fun aFormAppearingAfterASuccessDrawsTheFlowBesideTheCompletedForm() {
+    fun aFormAppearingAfterASuccessDrawsNothing() {
         secondOnScreen = false
-        show { TwoForms(stops = true) }
+        show { TwoForms(stops = false) }
         submitBank(onForm = 0)
         assertEquals("the success did not reach the host: $told", 1, told.count { it is PayInFormSuccess })
 
         rule.runOnIdle { secondOnScreen = true }
         rule.waitForIdle()
 
-        assertFormsDrawn(2)
-        assertEquals(2, recorded.count { it == TelemetryEvents.FORM_PRESENTED })
+        assertFormsDrawn(1)
+        assertEquals(1, recorded.count { it == TelemetryEvents.FORM_PRESENTED })
+    }
+
+    @Test
+    fun aFormShownFromOnCompletedOverTheSameFlowDrawsNothing() {
+        secondOnScreen = false
+        secondOnCompleted = true
+        show { TwoForms(stops = false) }
+
+        submitBank(onForm = 0)
+
+        assertEquals("the success did not reach the host: $told", 1, told.count { it is PayInFormSuccess })
+        assertFormsDrawn(1)
+        assertEquals(1, recorded.count { it == TelemetryEvents.FORM_PRESENTED })
     }
 
     @Test
@@ -210,10 +218,12 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     }
 
     @Test
-    fun aCompletedFormAloneOnScreenSubmitsANewPayment() {
+    fun theFormKeepsTheFlowAfterASuccessAndSubmitsTheNextPayment() {
         secondOnScreen = false
-        show { TwoForms(stops = true) }
+        show { TwoForms(stops = false) }
         submitBank(onForm = 0)
+        rule.runOnIdle { secondOnScreen = true }
+        rule.waitForIdle()
 
         submitBank(onForm = 0)
 
@@ -223,28 +233,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     }
 
     @Test
-    fun aCompletedFormWhoseFlowAnotherTookSendsNothingAndDrawsNothing() {
-        secondOnScreen = false
-        show { TwoForms(stops = true) }
-        submitBank(onForm = 0)
-        rule.runOnIdle { secondOnScreen = true }
-        rule.waitForIdle()
-        assertFormsDrawn(2)
-
-        submitBank(onForm = 0)
-
-        assertEquals("requests sent", 1, transport.count)
-        assertEquals("successes told: $told", 1, told.count { it is PayInFormSuccess })
-        assertFormsDrawn(1)
-        assertEquals(
-            "a skipped submit reported one",
-            1,
-            recorded.count { it == TelemetryEvents.FORM_SUBMITTED },
-        )
-    }
-
-    @Test
-    fun aSuccessEmptiesEveryFieldOfTheCompletedForm() {
+    fun aSuccessEmptiesEveryField() {
         secondOnScreen = false
         withEmail = true
         show { TwoForms(stops = true) }
@@ -271,108 +260,6 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         rule.onNodeWithText(HOLDER).assertExists()
         rule.onNodeWithText(EMAIL).assertExists()
         rule.onNodeWithText(TEST_ROUTING).assertDoesNotExist()
-    }
-
-    @Test
-    fun aFormShownFromOnCompletedOnTheSameFlowOpensWithNothingTyped() {
-        secondOnScreen = false
-        secondOnCompleted = true
-        withEmail = true
-        show { TwoForms(stops = true) }
-        type(emailLabel(), EMAIL, onForm = 0)
-        submitBank(onForm = 0)
-
-        assertFormsDrawn(2)
-        rule.onNodeWithText(HOLDER).assertDoesNotExist()
-        rule.onNodeWithText(EMAIL).assertDoesNotExist()
-        assertEquals("left in the draft", emptyMap<PayInField, String>(), rule.runOnIdle { flow.draft.typed })
-    }
-
-    @Test
-    fun aFormHandedAnotherFlowLeavesWhatACompletedFormStillDraws() {
-        secondOnScreen = false
-        show { TwoForms(stops = true) }
-        submitBank(onForm = 0)
-        type(holderLabel(), HOLDER, onForm = 0)
-        rule.runOnIdle { secondOnScreen = true }
-        rule.waitForIdle()
-
-        rule.runOnIdle { secondFormsFlow = newFlow() }
-        rule.waitForIdle()
-
-        assertFormsDrawn(2)
-        assertEquals("forms showing the holder", 1, rule.onAllNodesWithText(HOLDER).fetchSemanticsNodes().size)
-    }
-
-    @Test
-    fun aCompletedFormOnAnotherMethodLeavesWhatThePayerTypesInTheFormHoldingTheFlow() {
-        secondTakesCards = true
-        secondOnScreen = false
-        show { TwoForms(stops = true) }
-        submitBank(onForm = 0)
-        rule.runOnIdle { secondOnScreen = true }
-        rule.waitForIdle()
-
-        type(string(R.string.payabli_payin_field_cardholder_name), HOLDER, onForm = 0)
-        type(string(R.string.payabli_payin_field_card_number), TEST_PAN, onForm = 0)
-
-        val typed = rule.runOnIdle { flow.draft.typed }
-        assertEquals("the card number", TEST_PAN, typed[PayInField.CardNumber])
-        assertEquals("the name on the card", HOLDER, typed[PayInField.CardholderName])
-    }
-
-    @Test
-    fun aCompletedFormAloneOnScreenDropsTheCardItHidesOnASwitch() {
-        secondOnScreen = false
-        firstTakesBoth = true
-        show { TwoForms(stops = true) }
-        submitBank(onForm = 0)
-
-        rule.onNodeWithText(string(R.string.payabli_payin_method_card)).performClick()
-        rule.waitForIdle()
-        type(string(R.string.payabli_payin_field_card_number), TEST_PAN, onForm = 0)
-        rule.onNodeWithText(string(R.string.payabli_payin_method_bank_account)).performClick()
-        rule.waitForIdle()
-
-        assertEquals(
-            "the card number left out of sight",
-            null,
-            rule.runOnIdle { flow.draft.typed[PayInField.CardNumber] },
-        )
-    }
-
-    @Test
-    fun aRecreationLeavesTheFlowWithTheFormThatTookItFromACompletedForm() {
-        secondOnScreen = false
-        secondOnCompleted = true
-        val restorer = showRestorable()
-        submitBank(onForm = 0)
-        assertFormsDrawn(2)
-
-        restorer.emulateSavedInstanceStateRestore()
-        rule.waitForIdle()
-
-        assertFormsDrawn(2)
-        submitBank(onForm = 1)
-        assertEquals("requests sent", 2, transport.count)
-    }
-
-    @Test
-    fun aRecreationKeepsTheCardTypedInTheFormThatTookTheFlowFromACompletedBankForm() {
-        secondTakesCards = true
-        secondOnScreen = false
-        secondOnCompleted = true
-        val restorer = showRestorable()
-        submitBank(onForm = 0)
-        type(string(R.string.payabli_payin_field_cardholder_name), HOLDER, onForm = 0)
-        type(string(R.string.payabli_payin_field_card_number), TEST_PAN, onForm = 0)
-
-        restorer.emulateSavedInstanceStateRestore()
-        rule.waitForIdle()
-
-        val typed = rule.runOnIdle { flow.draft.typed }
-        assertEquals("the card number", TEST_PAN, typed[PayInField.CardNumber])
-        assertEquals("the name on the card", HOLDER, typed[PayInField.CardholderName])
     }
 
     @Test
@@ -451,7 +338,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
         CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides stops) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (secondDrawnFirst) Second()
-                if (firstOnScreen) PaymentForm(flow, if (firstTakesBoth) bothForm else bankOn())
+                if (firstOnScreen) PaymentForm(flow, bankOn())
                 if (!secondDrawnFirst) Second()
             }
         }
@@ -459,7 +346,7 @@ class PayInFormOneFormPerFlowInstrumentedTest {
 
     @Composable
     private fun Second() {
-        if (secondOnScreen) PaymentForm(secondFormsFlow ?: flow, if (secondTakesCards) cardForm else bankOn())
+        if (secondOnScreen) PaymentForm(flow, if (secondTakesCards) cardForm else bankOn())
     }
 
     /** Two destinations that each draw a form over the one flow, as a host's checkout and its edit screen might. */
@@ -504,15 +391,6 @@ class PayInFormOneFormPerFlowInstrumentedTest {
     private val bankWithEmailForm =
         bankForm.copy(
             bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS + PayInField.BillingEmail)),
-        )
-
-    private val bothForm =
-        PayInFormConfiguration(
-            allowedMethods = listOf(PayInMethodType.BankAccount, PayInMethodType.Card),
-            defaultMethod = PayInMethodType.BankAccount,
-            bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)),
-            cardSections = listOf(PayInFormSection(fields = CARD_INSTRUMENT_FIELDS)),
-            labelLayout = PayInLabelLayout.Placeholder,
         )
 
     private val cardForm =
