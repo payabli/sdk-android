@@ -146,6 +146,8 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     // runTest, as the unit tests use it: the holder's submit suspends.
     androidTestImplementation(libs.kotlinx.coroutines.test)
+    // A real NavHost, for the one-form test across an animated navigation.
+    androidTestImplementation(libs.androidx.navigation.compose)
 
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)

@@ -70,7 +70,6 @@ import java.math.BigDecimal
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change.
- * @param inert draws the form disabled, for a form waiting for its flow.
  * @param submitter this form, recorded on a submission it makes so that only it is handed the outcome while drawn.
  */
 @Composable
@@ -89,7 +88,6 @@ internal fun PayInFormContent(
     onCompleted: (PayInFormSuccess) -> Unit = {},
     onFailed: (PayabliException) -> Unit = {},
     onMethodChanged: (PayInMethodType) -> Unit = {},
-    inert: Boolean = false,
     formMethod: PayInFormMethod = remember { PayInFormMethod() },
     submitter: PayInFormSubmitter? = null,
 ) {
@@ -171,8 +169,8 @@ internal fun PayInFormContent(
                 ?.let { PayInFailureNotice(PayInFailureMessage.categoryOf(it), draft.sentSavesMethod) }
         // On the composition's dispatcher; moving either call to the flow's coroutine needs withContext(Main).
         // Only once the service may have acted on it: a refusal before that, of any kind, leaves what the payer typed.
-        val clearInstrument = { if (wasSent(outcome)) draft.clearInstrument() }
-        draft.submissionPending = outcome.deliver(clearInstrument, completed, failed)
+        val clearAfter = { succeeded: Boolean -> if (wasSent(outcome)) draft.clearAfter(succeeded) }
+        draft.submissionPending = outcome.deliver(clearAfter, completed, failed)
         if (!draft.submissionPending) draft.submitter = null
     }
 
@@ -182,7 +180,7 @@ internal fun PayInFormContent(
             labels = labels,
             style = rememberResolvedStyle(style),
             today = today,
-            enabled = !isSubmitting && !inert,
+            enabled = !isSubmitting,
             rejectedFields = draft.rejectedFields,
             refreshClock = { today = ExpiryValue.today() },
             amounts = amounts,
@@ -204,7 +202,7 @@ internal fun PayInFormContent(
         }
 
         if (configuration.methodsOffered.size > 1) {
-            MethodSelector(configuration.methodsOffered, method, isSubmitting || inert) { chosen ->
+            MethodSelector(configuration.methodsOffered, method, isSubmitting) { chosen ->
                 draft.switchTo(chosen, configuration, formMethod)
             }
         }
@@ -224,7 +222,7 @@ internal fun PayInFormContent(
         PayInSubmitButton(
             text = labels.submitButtonOrNull() ?: stringResource(submitText.idle),
             busyText = stringResource(submitText.busy),
-            enabled = complete && !isSubmitting && !inert,
+            enabled = complete && !isSubmitting,
             isSubmitting = isSubmitting,
             style = context.style,
             onClick = {
@@ -254,25 +252,25 @@ internal fun PayInFormContent(
  * wait for. Idle says the flow holds nothing of this form's, so the flag goes: a form keeping it
  * would take the next outcome on that flow as its own.
  *
- * @param clearInstrument clears the instrument's buffers where the service may have acted on the request.
+ * @param clearAfter empties the draft where the service may have acted on the request, given whether it succeeded.
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
  * @return true when a submission is still this form's to wait for; false otherwise.
  */
 internal fun PayInSubmissionState.deliver(
-    clearInstrument: () -> Unit,
+    clearAfter: (succeeded: Boolean) -> Unit,
     onCompleted: (PayInFormSuccess) -> Unit,
     onFailed: (PayabliException) -> Unit,
 ): Boolean =
     when (this) {
         is PayInSubmissionState.Succeeded -> {
-            clearInstrument()
+            clearAfter(true)
             onCompleted(asSuccess())
             false
         }
 
         is PayInSubmissionState.Failed -> {
-            clearInstrument()
+            clearAfter(false)
             onFailed(cause)
             false
         }

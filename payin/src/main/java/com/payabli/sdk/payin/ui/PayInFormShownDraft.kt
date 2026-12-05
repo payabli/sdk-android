@@ -44,6 +44,17 @@ internal class PayInFormShownDraft : ViewModel() {
         return slot
     }
 
+    /**
+     * Empties the draft each free slot last drew, other than [draft], when no form draws it: a form here was handed
+     * [draft] and draws nothing, because another form draws that flow.
+     *
+     * @param draft the draft of the flow the form was handed.
+     */
+    @JvmSynthetic
+    fun handedAway(draft: PayInFormDraft) {
+        slots.filter { !it.held }.forEach { it.leave(draft) }
+    }
+
     /** A draft a form drew, with the lease of its flow, which says whether any form draws it now. */
     internal class Drawn(
         val draft: PayInFormDraft,
@@ -73,6 +84,18 @@ internal class PayInFormShownDraft : ViewModel() {
         }
 
         internal val drawn: PayInFormDraft? get() = shown?.draft
+
+        /**
+         * Forgets and empties the draft this slot drew, unless it is [draft] or a form draws it.
+         *
+         * @param draft the draft of the flow the form was handed.
+         */
+        @JvmSynthetic
+        fun leave(draft: PayInFormDraft) {
+            val left = shown?.takeIf { it.draft !== draft && it.lease.holder == null } ?: return
+            shown = null
+            left.draft.clearEntries()
+        }
 
         /** The method this form shows, kept across the flows it is handed. */
         internal val method = PayInFormMethod()
@@ -121,28 +144,32 @@ private class SlotLease(
 }
 
 /**
- * The slot for the form at this point of the composition. It outlives a configuration change and the form leaving
+ * The drafts the forms at this point of the composition drew. It outlives a configuration change and the form leaving
  * the composition, so a swap made while the form is off screen still empties the previous draft. Without a
  * `ViewModelStoreOwner` it lives only as long as the composition.
  *
- * @param draft the draft of the flow the form is drawn with.
- * @return this form's slot.
+ * @return the drafts kept for this position.
  */
 @Composable
-internal fun rememberPayInFormShownDraft(draft: PayInFormDraft): PayInFormShownDraft.Slot {
+internal fun rememberPayInFormShownDrafts(): PayInFormShownDraft {
     // Keyed on the position, so forms at different positions never meet. A position repeats in every composition
     // root, so the root's view id is in the key too, which is the id Compose saves state under.
     val view = LocalView.current
     val root = (view.parent as? View)?.id ?: view.id
     val key = "payabli.payin.form:$root:$currentCompositeKeyHashCode"
-    val owner = LocalViewModelStoreOwner.current
-    val holder =
-        if (owner ==
-            null
-        ) {
-            remember { PayInFormShownDraft() }
-        } else {
-            viewModel(owner, key = key) { PayInFormShownDraft() }
-        }
-    return remember(holder) { SlotLease(holder, draft) }.slot
+    val owner = LocalViewModelStoreOwner.current ?: return remember { PayInFormShownDraft() }
+    return viewModel(owner, key = key) { PayInFormShownDraft() }
 }
+
+/**
+ * Holds a slot of [drafts] for the form while it is in the composition.
+ *
+ * @param drafts the drafts kept for the form's position.
+ * @param draft the draft of the flow the form is drawn with.
+ * @return this form's slot.
+ */
+@Composable
+internal fun rememberPayInFormSlot(
+    drafts: PayInFormShownDraft,
+    draft: PayInFormDraft,
+): PayInFormShownDraft.Slot = remember(drafts) { SlotLease(drafts, draft) }.slot

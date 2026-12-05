@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -134,6 +135,40 @@ class PayInFormFlowSwapInstrumentedTest {
         rule.waitForIdle()
 
         assertTrue("the previous flow kept ${first.draft.typed.keys.toList()}", first.draft.typed.isEmpty())
+    }
+
+    @Test
+    fun aFlowHandedAwayToAFormThatDrawsNothingIsEmptiedAndHandedBackEmpty() {
+        // A release app hands the form a flow another form already draws: the form draws nothing, and the flow it
+        // drew before is still emptied, so handing it back once the other form leaves opens it empty.
+        var otherOnScreen by mutableStateOf(true)
+        rule.setContent {
+            CompositionLocalProvider(LocalPayInFormStopsOnASecondForm provides false) {
+                MaterialTheme {
+                    Column {
+                        BankForm(payIn)
+                        if (otherOnScreen) BankForm(second)
+                    }
+                }
+            }
+        }
+        rule
+            .onAllNodesWithText(string(R.string.payabli_payin_field_account_holder))[0]
+            .performTextInput(HOLDER)
+        rule.waitForIdle()
+
+        rule.runOnIdle { payIn = second }
+        rule.waitForIdle()
+
+        assertTrue("the previous flow kept ${first.draft.typed.keys.toList()}", first.draft.typed.isEmpty())
+
+        rule.runOnIdle { otherOnScreen = false }
+        rule.waitForIdle()
+        rule.runOnIdle { payIn = first }
+        rule.waitForIdle()
+
+        rule.onNodeWithText(HOLDER).assertDoesNotExist()
+        rule.onNodeWithText(string(R.string.payabli_payin_field_account_holder)).assertExists()
     }
 
     @Test

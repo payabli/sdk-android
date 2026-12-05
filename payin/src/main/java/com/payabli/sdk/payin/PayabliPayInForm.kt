@@ -11,7 +11,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.payin.form.PayInFormConfiguration
-import com.payabli.sdk.payin.form.PayInFormDraft
 import com.payabli.sdk.payin.form.PayInFormLabels
 import com.payabli.sdk.payin.form.PayInFormStyle
 import com.payabli.sdk.payin.form.PayInFormSubmitter
@@ -22,12 +21,13 @@ import com.payabli.sdk.payin.payment.narrowingKey
 import com.payabli.sdk.payin.payment.offering
 import com.payabli.sdk.payin.payment.paymentDetails
 import com.payabli.sdk.payin.payment.step
-import com.payabli.sdk.payin.telemetry.PayInFormReports
 import com.payabli.sdk.payin.ui.PayInFormContent
+import com.payabli.sdk.payin.ui.PayInFormShownDraft
 import com.payabli.sdk.payin.ui.PayInSubmitText
 import com.payabli.sdk.payin.ui.deliver
 import com.payabli.sdk.payin.ui.rememberPayInFormLease
-import com.payabli.sdk.payin.ui.rememberPayInFormShownDraft
+import com.payabli.sdk.payin.ui.rememberPayInFormShownDrafts
+import com.payabli.sdk.payin.ui.rememberPayInFormSlot
 import kotlinx.coroutines.flow.first
 
 /**
@@ -57,18 +57,20 @@ import kotlinx.coroutines.flow.first
  *
  * **Retention is [payIn]'s, not this composable's.** Hold it in something that survives a configuration
  * change, and a rotation keeps both the outcome of a submission in flight and everything the payer has typed.
- * Held anywhere else, the form empties whenever it leaves the composition.
+ * Held anywhere else, the form empties whenever it leaves the composition. A success empties every value the payer
+ * typed; a refusal empties only the card and bank fields.
  *
  * **Nothing typed reaches saved instance state**, so a form reopened after process death is an empty form, and
  * the interrupted payment's key died with the process: find that payment before charging again. Within one
  * process, a retry is a submission with `attempt` set to `PayabliAttempt.Retry` and the payment's `paymentReference`.
  *
- * **One form per [payIn].** A second form given one already drawn throws `IllegalStateException` in a debuggable
- * app; otherwise it draws empty and disabled, with no callbacks, until the first leaves. A second form on a screen
- * takes a second one. Forms drawn in a list each take a `key`, and forms in separate `ComposeView`s
- * each take a view id. Handing a form another [payIn] empties what was typed for the one before, so the previous one
- * handed back opens empty. A submission still in flight when that happens reaches [onCompleted] or [onFailed] once
- * it lands while the form is drawn, and marks nothing on the form now drawn.
+ * **One form per [payIn].** When another form already draws [payIn] as this one appears, a navigation's incoming
+ * screen included, this form throws `IllegalStateException` in a debuggable app. In any other app it draws nothing and
+ * fires no callback, even after the first form leaves. A form keeps its [payIn] until it leaves, a success included.
+ * A second form on a screen takes a second one. Forms drawn in a list each take a `key`, and forms in separate
+ * `ComposeView`s each take a view id. Handing a form another [payIn] empties what was typed for the one before, so
+ * the previous one handed back opens empty. A submission still in flight when that happens reaches [onCompleted] or
+ * [onFailed] once it lands while the form is drawn, and marks nothing on the form now drawn.
  *
  * @param payIn where a submission runs, and whose state this renders.
  * @param operation what the tap does: store the method, capture, or authorize.
@@ -101,22 +103,23 @@ public fun PayabliPayInForm(
         when (payIn) {
             is PayInPaymentFlow -> payIn
         }
+    // Before the branch, so a form drawing and a form skipped find the same drafts.
+    val drafts = rememberPayInFormShownDrafts()
     if (rememberPayInFormLease(impl.lease)) {
-        LeasedPayInForm(impl, operation, configuration, modifier, labels, style, onCompleted, onFailed, onMethodChanged)
-    } else {
-        // Another form draws this flow: this one waits with a draft of its own, so nothing typed is drawn twice.
-        PayInFormContent(
-            submission = PayInSubmissionState.Idle,
-            draft = remember { PayInFormDraft() },
-            sent = { false },
-            configuration = operation.offering(configuration),
-            reports = PayInFormReports.None,
-            submitText = PayInSubmitText.of(operation),
-            modifier = modifier,
-            labels = labels,
-            style = style,
-            inert = true,
+        LeasedPayInForm(
+            impl,
+            drafts,
+            operation,
+            configuration,
+            modifier,
+            labels,
+            style,
+            onCompleted,
+            onFailed,
+            onMethodChanged,
         )
+    } else {
+        SideEffect { drafts.handedAway(impl.draft) }
     }
 }
 
@@ -124,6 +127,7 @@ public fun PayabliPayInForm(
  * The form drawing [impl], which holds its lease.
  *
  * @param impl the flow the form draws.
+ * @param drafts the drafts kept for the form's position.
  * @param operation what the tap does.
  * @param configuration what to collect and how to arrange it.
  * @param modifier the layout modifier.
@@ -136,6 +140,7 @@ public fun PayabliPayInForm(
 @Composable
 private fun LeasedPayInForm(
     impl: PayInPaymentFlow,
+    drafts: PayInFormShownDraft,
     operation: PayabliPayInOperation,
     configuration: PayInFormConfiguration,
     modifier: Modifier,
@@ -145,7 +150,7 @@ private fun LeasedPayInForm(
     onFailed: (PayabliException) -> Unit,
     onMethodChanged: (PayInMethodType) -> Unit,
 ) {
-    val shown = rememberPayInFormShownDraft(impl.draft)
+    val shown = rememberPayInFormSlot(drafts, impl.draft)
     // After the composition is applied, so a discarded one empties nothing.
     SideEffect { shown.show(impl.draft, impl.lease) }
     val submission by impl.submissionState.collectAsState()
@@ -236,7 +241,7 @@ private suspend fun PayInPaymentFlow.deliverWhenItLands(
     reports.refusedFields((outcome as? PayInSubmissionState.Failed)?.fieldErrors.orEmpty())
     try {
         draft.submissionPending =
-            outcome.deliver({ if (sent(outcome)) draft.clearInstrument() }, onCompleted, onFailed)
+            outcome.deliver({ if (sent(outcome)) draft.clearAfter(it) }, onCompleted, onFailed)
         if (!draft.submissionPending) draft.submitter = null
     } finally {
         consume()

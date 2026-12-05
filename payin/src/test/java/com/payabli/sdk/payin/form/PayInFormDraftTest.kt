@@ -182,15 +182,30 @@ class PayInFormDraftTest {
     }
 
     @Test
-    fun anOutcomeEmptiesTheInstrumentAndKeepsTheRest() {
+    fun aRefusalEmptiesTheInstrumentAndKeepsTheRest() {
         draft.seed(configuration, method)
         draft.enter(PayInField.CardNumber, "4111111111111111")
         draft.enter(PayInField.CardholderName, "Ada Lovelace")
+        draft.enter(PayInField.BillingEmail, "ada@example.com")
 
-        draft.clearInstrument()
+        draft.clearAfter(succeeded = false)
 
         assertFalse(PayInField.CardNumber in draft.typed)
         assertEquals("Ada Lovelace", draft.typed[PayInField.CardholderName])
+        assertEquals("ada@example.com", draft.typed[PayInField.BillingEmail])
+    }
+
+    @Test
+    fun aSuccessEmptiesEverythingThePayerTyped() {
+        draft.seed(configuration, method)
+        draft.enter(PayInField.CardNumber, "4111111111111111")
+        draft.enter(PayInField.CardholderName, "Ada Lovelace")
+        draft.enter(PayInField.BillingEmail, "ada@example.com")
+        draft.enter(PayInField.CustomerNumber, "C-1")
+
+        draft.clearAfter(succeeded = true)
+
+        assertEquals("kept after a success", emptyMap<PayInField, String>(), draft.typed)
     }
 
     @Test

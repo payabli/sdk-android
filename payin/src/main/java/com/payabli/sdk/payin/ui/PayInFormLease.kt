@@ -2,11 +2,12 @@ package com.payabli.sdk.payin.ui
 
 import android.content.pm.ApplicationInfo
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.RememberObserver
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
@@ -20,25 +21,31 @@ internal class PayInFormLease {
 }
 
 /**
- * Holds [lease] for one form from the composition that takes it until the form leaves or is abandoned. A form that
- * replaces another over the flow in one composition takes it when that composition is applied, after the other has
- * given it back, so only a form still waiting after that is a second form.
+ * Holds [lease] for one form until it leaves. A form replacing another in one composition takes it when that
+ * composition is applied; one still facing a holder then is skipped for good, and [skipped] survives a recreation.
  */
-private class LeaseHold(
+internal class LeaseHold(
     private val lease: PayInFormLease,
     private val stops: Boolean,
+    private val skipped: MutableState<Boolean> = mutableStateOf(false),
 ) : RememberObserver {
     init {
-        takeIfFree()
+        if (!skipped.value) takeIfFree()
     }
 
-    fun takeIfFree() {
+    /** Whether the form draws the flow. */
+    val draws: Boolean get() = !skipped.value && lease.holder === this
+
+    private fun takeIfFree() {
         if (lease.holder == null) lease.holder = this
     }
 
     override fun onRemembered() {
+        if (skipped.value) return
         takeIfFree()
-        check(lease.holder === this || !stops) {
+        if (lease.holder === this) return
+        skipped.value = true
+        check(!stops) {
             "One PayabliPayIn is drawn by two PayabliPayInForms. A flow is drawn by one form at a time; give each form its own."
         }
     }
@@ -54,19 +61,17 @@ private class LeaseHold(
 
 /**
  * Whether this form draws the flow [lease] belongs to. A second form over a drawn flow is a host's mistake: a
- * debuggable app stops on it, and otherwise the form waits, inert, and takes the flow once the first leaves.
+ * debuggable app stops on it, and otherwise the form is skipped for good, drawing nothing.
  *
  * @param lease the lease of the flow the form is handed.
- * @return true when this form draws the flow; false while another does.
- * @throws IllegalStateException when another form still draws the flow once this one is applied, in a debuggable app.
+ * @return true when this form draws the flow.
+ * @throws IllegalStateException when another form draws the flow as this one appears, in a debuggable app.
  */
 @Composable
 internal fun rememberPayInFormLease(lease: PayInFormLease): Boolean {
     val stops =
         LocalPayInFormStopsOnASecondForm.current
             ?: (LocalContext.current.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
-    val hold = remember(lease) { LeaseHold(lease, stops) }
-    // A waiting form takes the flow on the frame after the first one leaves.
-    SideEffect { hold.takeIfFree() }
-    return lease.holder === hold
+    val skipped = rememberSaveable(lease) { mutableStateOf(false) }
+    return remember(lease) { LeaseHold(lease, stops, skipped) }.draws
 }
