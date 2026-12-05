@@ -22,10 +22,12 @@ import com.payabli.sdk.payin.payment.offering
 import com.payabli.sdk.payin.payment.paymentDetails
 import com.payabli.sdk.payin.payment.step
 import com.payabli.sdk.payin.ui.PayInFormContent
+import com.payabli.sdk.payin.ui.PayInFormShownDraft
 import com.payabli.sdk.payin.ui.PayInSubmitText
 import com.payabli.sdk.payin.ui.deliver
 import com.payabli.sdk.payin.ui.rememberPayInFormLease
-import com.payabli.sdk.payin.ui.rememberPayInFormShownDraft
+import com.payabli.sdk.payin.ui.rememberPayInFormShownDrafts
+import com.payabli.sdk.payin.ui.rememberPayInFormSlot
 import kotlinx.coroutines.flow.first
 
 /**
@@ -101,8 +103,23 @@ public fun PayabliPayInForm(
         when (payIn) {
             is PayInPaymentFlow -> payIn
         }
+    // Before the branch, so a form drawing and a form skipped find the same drafts.
+    val drafts = rememberPayInFormShownDrafts()
     if (rememberPayInFormLease(impl.lease)) {
-        LeasedPayInForm(impl, operation, configuration, modifier, labels, style, onCompleted, onFailed, onMethodChanged)
+        LeasedPayInForm(
+            impl,
+            drafts,
+            operation,
+            configuration,
+            modifier,
+            labels,
+            style,
+            onCompleted,
+            onFailed,
+            onMethodChanged,
+        )
+    } else {
+        SideEffect { drafts.handedAway(impl.draft) }
     }
 }
 
@@ -110,6 +127,7 @@ public fun PayabliPayInForm(
  * The form drawing [impl], which holds its lease.
  *
  * @param impl the flow the form draws.
+ * @param drafts the drafts kept for the form's position.
  * @param operation what the tap does.
  * @param configuration what to collect and how to arrange it.
  * @param modifier the layout modifier.
@@ -122,6 +140,7 @@ public fun PayabliPayInForm(
 @Composable
 private fun LeasedPayInForm(
     impl: PayInPaymentFlow,
+    drafts: PayInFormShownDraft,
     operation: PayabliPayInOperation,
     configuration: PayInFormConfiguration,
     modifier: Modifier,
@@ -131,7 +150,7 @@ private fun LeasedPayInForm(
     onFailed: (PayabliException) -> Unit,
     onMethodChanged: (PayInMethodType) -> Unit,
 ) {
-    val shown = rememberPayInFormShownDraft(impl.draft)
+    val shown = rememberPayInFormSlot(drafts, impl.draft)
     // After the composition is applied, so a discarded one empties nothing.
     SideEffect { shown.show(impl.draft, impl.lease) }
     val submission by impl.submissionState.collectAsState()
