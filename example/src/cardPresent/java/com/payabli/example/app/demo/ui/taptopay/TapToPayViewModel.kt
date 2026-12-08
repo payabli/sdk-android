@@ -3,9 +3,13 @@ package com.payabli.example.app.demo.ui.taptopay
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.payabli.example.app.AppContainer
+import com.payabli.example.app.demo.config.AutomaticActivationSetting
 import com.payabli.example.app.demo.config.DemoConfiguration
 import com.payabli.example.app.demo.config.TokenServerTarget
+import com.payabli.example.app.demo.net.ActivationIdReport
+import com.payabli.example.app.demo.net.TokenServerActivation
 import com.payabli.example.app.demo.net.TokenServerClient
+import com.payabli.example.app.demo.net.TokenServerCodeAnswer
 import com.payabli.example.app.demo.net.TokenServerProbe
 import com.payabli.example.app.demo.net.displayText
 import com.payabli.example.app.demo.preflight.DeviceFacts
@@ -25,6 +29,7 @@ import com.payabli.example.app.demo.terminal.setupAskedAfter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -32,7 +37,8 @@ data class TapToPayUiState(
     val configuration: DemoConfiguration,
     val tokenServer: TokenServerTarget,
     val amountText: String = "1.00",
-    val activationCode: String = "",
+    /** The code in the activation sheet's boxes. */
+    val codeEntry: ActivationCodeEntry = ActivationCodeEntry.of(""),
     val resultText: String = "",
     val tokenProbeText: String = "",
     val events: EventBuffer = EventBuffer(),
@@ -72,6 +78,16 @@ data class TapToPayUiState(
     val activationId: String? = null,
     /** A token check is running. Narrower than [isWorking], which every terminal action also sets. */
     val isProbingToken: Boolean = false,
+    /** How this device is being activated, shown under the activation step. Empty until an activation is under way. */
+    val activationPath: String = "",
+    /** The last report or fetch for the activation code, shown in the activation step. It never fails the step. */
+    val activationNote: String = "",
+    /** The line under the activation sheet's boxes. */
+    val sheetMessage: String = "",
+    /** The sheet's **Get activation code** request is in flight. */
+    val isFetchingCode: Boolean = false,
+    /** The activation ID is being reported to the token server. */
+    val isReportingId: Boolean = false,
     /**
      * Which terminal action is in flight, or null.
      *
@@ -82,7 +98,7 @@ data class TapToPayUiState(
     val workingAction: TerminalAction? = null,
 ) {
     /** Any work at all, which is what disables the controls. */
-    val isWorking: Boolean get() = workingAction != null || isProbingToken
+    val isWorking: Boolean get() = workingAction != null || isProbingToken || isFetchingCode || isReportingId
 
     /**
      * Never [resultText], which carries the payment's identifier once a charge succeeds.
@@ -101,6 +117,9 @@ class TapToPayViewModel(
     private val configuration: DemoConfiguration,
     private val readDeviceFacts: () -> DeviceFacts,
     tokenServer: TokenServerTarget,
+    private val automaticActivation: AutomaticActivationSetting,
+    private val activationPlan: PendingActivationPlan,
+    private val tokenServerActivation: TokenServerActivation,
 ) : ViewModel() {
     private val _uiState =
         MutableStateFlow(TapToPayUiState(configuration = configuration, tokenServer = tokenServer))
@@ -118,6 +137,7 @@ class TapToPayViewModel(
         viewModelScope.launch {
             terminal.sessionState.collect { state ->
                 _uiState.update { it.copy(session = state) }
+                evaluate(PendingActivationPlan.Trigger.SessionChanged)
             }
         }
         viewModelScope.launch {
@@ -135,15 +155,37 @@ class TapToPayViewModel(
                 _uiState.update { it.copy(isReady = ready) }
             }
         }
+        // After the session collector, and without the current value, which is not a change of the switch.
+        viewModelScope.launch {
+            automaticActivation.enabled.drop(1).collect {
+                evaluate(PendingActivationPlan.Trigger.SwitchChanged)
+            }
+        }
     }
 
     fun setAmount(text: String) = _uiState.update { it.copy(amountText = text) }
 
-    fun setActivationCode(text: String) = _uiState.update { it.copy(activationCode = text) }
+    /**
+     * Keeps what the code field holds, as digits only.
+     *
+     * @param text the field's text, typed or pasted.
+     */
+    fun setActivationCode(text: String) = _uiState.update { it.copy(codeEntry = ActivationCodeEntry.of(text)) }
 
-    fun openActivation() = _uiState.update { it.copy(isActivationOpen = true, activationId = terminal.activationId()) }
+    /** Opens the activation sheet, and sends a failed activation ID report again. */
+    fun openActivation() {
+        _uiState.update { it.copy(isActivationOpen = true, activationId = terminal.activationId()) }
+        evaluate(PendingActivationPlan.Trigger.CodeRequested)
+    }
 
-    fun dismissActivation() = _uiState.update { it.copy(isActivationOpen = false) }
+    /** Closes the activation sheet and forgets what it held, so it opens empty next time. */
+    fun dismissActivation() =
+        _uiState.update {
+            it.copy(isActivationOpen = false, sheetMessage = "", codeEntry = ActivationCodeEntry.of(""))
+        }
+
+    /** Acts on a device waiting for activation when the screen is shown. */
+    fun onAppear() = evaluate(PendingActivationPlan.Trigger.Appeared)
 
     /** Closes the approval, leaving the step finished and ready to take another payment. */
     fun dismissApproval() = _uiState.update { it.copy(isApprovalOpen = false) }
@@ -185,11 +227,49 @@ class TapToPayViewModel(
         }
     }
 
+    /**
+     * Sends the six digits in the sheet. A refusal stays in the sheet only while the session takes another code;
+     * otherwise the sheet closes and the activation step shows the refusal.
+     */
     fun activate() {
-        val code = _uiState.value.activationCode
-        _uiState.update { it.copy(isActivationOpen = false) }
-        run(TerminalAction.Activate) {
-            terminal.activateDevice(code).map { "device activated" }
+        val entry = _uiState.value.codeEntry
+        if (!entry.isComplete || !claim(TerminalAction.Activate)) return
+        _uiState.update { it.copy(codeEntry = ActivationCodeEntry.of(""), sheetMessage = "") }
+        viewModelScope.launch {
+            val result = terminal.activateDevice(entry.digits).map { "device activated" }
+            record(TerminalAction.Activate, result)
+            val failure = result.exceptionOrNull()
+            _uiState.update {
+                when {
+                    failure == null -> it.copy(isActivationOpen = false, activationPath = PATH_TYPED)
+                    !it.isActivationOpen -> it
+                    asksForAnotherCode(failure) -> it.copy(sheetMessage = TerminalActionOutcome.failure(failure))
+                    else -> it.copy(isActivationOpen = false)
+                }
+            }
+            evaluate(PendingActivationPlan.Trigger.WorkEnded)
+        }
+    }
+
+    /** Fills the sheet's boxes with this device's code from the local token server. */
+    fun getActivationCode() {
+        if (_uiState.value.isWorking) return
+        val activationId = terminal.activationId() ?: return
+        _uiState.update { it.copy(sheetMessage = "", isFetchingCode = true) }
+        viewModelScope.launch {
+            try {
+                val answer = tokenServerActivation.issueCode(configuration.entryPoint, activationId)
+                val takesAnswer =
+                    PendingActivationPlan.sheetTakesAnswer(
+                        activationId = activationId,
+                        sheetIsOpen = _uiState.value.isActivationOpen,
+                        pendingActivationId = terminal.activationId(),
+                    )
+                if (takesAnswer) fillIn(answer)
+            } finally {
+                _uiState.update { it.copy(isFetchingCode = false) }
+            }
+            evaluate(PendingActivationPlan.Trigger.WorkEnded)
         }
     }
 
@@ -202,6 +282,187 @@ class TapToPayViewModel(
                 it.copy(
                     tokenProbeText = outcome.displayText(TokenServerProbe.TOKEN_LABEL),
                     isProbingToken = false,
+                )
+            }
+            evaluate(PendingActivationPlan.Trigger.WorkEnded)
+        }
+    }
+
+    /**
+     * Runs what [PendingActivationPlan] decides for the session's activation ID: with "Activate automatically" on,
+     * fetches the code and activates; off, reports the ID and opens the sheet. Does nothing while work is running.
+     *
+     * @param trigger why the screen is asking.
+     */
+    private fun evaluate(trigger: PendingActivationPlan.Trigger) {
+        if (_uiState.value.isWorking) return
+        val pendingId = terminal.activationId()
+        when (val step = activationPlan.step(pendingId, automaticActivation.enabled.value, trigger)) {
+            is PendingActivationPlan.Step.ActivateAutomatically -> activateAutomatically(step)
+            is PendingActivationPlan.Step.ReportActivationId -> reportActivationId(step)
+            null -> {
+                val unnamed = _uiState.value.activationPath.isEmpty()
+                if (pendingId != null && unnamed && activationPlan.hasHandled(pendingId)) {
+                    _uiState.update { it.copy(activationPath = PATH_WAITING) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches this device's code from the token server and activates with it, once. The sheet opens when another
+     * code could help: none was issued, the one issued is not six digits, or it was refused.
+     *
+     * @param step the step the plan returned.
+     */
+    private fun activateAutomatically(step: PendingActivationPlan.Step.ActivateAutomatically) {
+        if (!claim(TerminalAction.Activate)) return
+        _uiState.update { it.copy(activationPath = PATH_FETCHING) }
+        viewModelScope.launch {
+            var settled = false
+            try {
+                completeAutomaticActivation(step)
+                settled = true
+            } finally {
+                if (!settled) release(path = "")
+            }
+            evaluate(PendingActivationPlan.Trigger.WorkEnded)
+        }
+    }
+
+    /**
+     * The fetch and the activation that follow [activateAutomatically]'s claim. Every return releases or records it.
+     *
+     * @param step the step the plan returned.
+     */
+    private suspend fun completeAutomaticActivation(step: PendingActivationPlan.Step.ActivateAutomatically) {
+        val answer = tokenServerActivation.issueCode(configuration.entryPoint, step.activationId)
+        if (!PendingActivationPlan.isCurrent(step, terminal.activationId(), automaticActivation.enabled.value)) {
+            release(path = "")
+            return
+        }
+        val code =
+            when (answer) {
+                is TokenServerCodeAnswer.NoCode ->
+                    return askForCode("✗ The token server issued no code: ${answer.line}")
+                is TokenServerCodeAnswer.Code -> answer.code
+            }
+        if (!ActivationCodeEntry.isCode(code)) {
+            return askForCode("✗ The token server's code is not six digits, so it was not sent")
+        }
+        val result = terminal.activateDevice(code).map { "device activated" }
+        record(TerminalAction.Activate, result)
+        val failure = result.exceptionOrNull()
+        _uiState.update {
+            when {
+                failure == null -> it.copy(activationPath = PATH_AUTOMATIC)
+                asksForAnotherCode(failure) ->
+                    it.copy(
+                        activationPath = PATH_WAITING,
+                        sheetMessage = TerminalActionOutcome.failure(failure),
+                        isActivationOpen = true,
+                        activationId = terminal.activationId(),
+                    )
+                else -> it.copy(activationPath = PATH_REFUSED)
+            }
+        }
+    }
+
+    /**
+     * Reports this device's activation ID to the local token server, then opens the sheet with the outcome. A failed
+     * report blocks nothing and is sent again on a later trigger.
+     *
+     * @param step the step the plan returned.
+     */
+    private fun reportActivationId(step: PendingActivationPlan.Step.ReportActivationId) {
+        _uiState.update { it.copy(activationPath = PATH_WAITING, isReportingId = true) }
+        viewModelScope.launch {
+            try {
+                val note =
+                    when (val report = tokenServerActivation.reportId(configuration.entryPoint, step.activationId)) {
+                        ActivationIdReport.Reported -> "✓ Activation ID reported to the token server"
+                        is ActivationIdReport.NotTaken -> {
+                            activationPlan.reportFailed(step.activationId)
+                            "✗ The token server did not take the activation ID: ${report.line}"
+                        }
+                    }
+                val current =
+                    PendingActivationPlan.isCurrent(step, terminal.activationId(), automaticActivation.enabled.value)
+                _uiState.update {
+                    if (current) {
+                        it.copy(
+                            activationNote = note,
+                            sheetMessage = note,
+                            isActivationOpen = true,
+                            activationId = terminal.activationId(),
+                        )
+                    } else {
+                        it.copy(activationNote = note)
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isReportingId = false) }
+            }
+            evaluate(PendingActivationPlan.Trigger.WorkEnded)
+        }
+    }
+
+    /**
+     * Puts the token server's answer in the sheet: a six-digit code in the boxes, anything else as the line under them.
+     *
+     * @param answer what the token server returned.
+     */
+    private fun fillIn(answer: TokenServerCodeAnswer) {
+        val entry = (answer as? TokenServerCodeAnswer.Code)?.let { ActivationCodeEntry.exactly(it.code) }
+        _uiState.update {
+            when {
+                entry != null -> it.copy(codeEntry = entry)
+                answer is TokenServerCodeAnswer.NoCode ->
+                    it.copy(sheetMessage = "✗ The token server issued no code: ${answer.line}")
+                else -> it.copy(sheetMessage = "✗ The token server's code is not six digits, so it was not filled in")
+            }
+        }
+    }
+
+    /**
+     * Whether a refused activation leaves a session that takes another code.
+     *
+     * @param failure the refusal.
+     * @return true when the refusal is about the code and the session still waits for one.
+     */
+    private fun asksForAnotherCode(failure: Throwable): Boolean =
+        PendingActivationPlan.asksForAnotherCode(
+            asksForSetup = (failure as? TerminalFailure)?.asksForSetup == true,
+            session = terminal.sessionState.value,
+        )
+
+    /**
+     * Ends the automatic path's claim with the sheet open on [line], waiting for a code.
+     *
+     * @param line why no code was sent, shown in the sheet and in the activation step.
+     */
+    private fun askForCode(line: String) = release(path = PATH_WAITING, line = line)
+
+    /**
+     * Ends a claim that made no terminal call, so the step is not marked failed and the result line is unchanged.
+     *
+     * @param path the path line to show.
+     * @param line when not null, shown in the activation step and in the sheet, which opens.
+     */
+    private fun release(
+        path: String,
+        line: String? = null,
+    ) {
+        _uiState.update {
+            val released = it.copy(workingAction = null, activationPath = path)
+            if (line == null) {
+                released
+            } else {
+                released.copy(
+                    activationNote = line,
+                    sheetMessage = line,
+                    isActivationOpen = true,
+                    activationId = terminal.activationId(),
                 )
             }
         }
@@ -217,49 +478,84 @@ class TapToPayViewModel(
         action: TerminalAction,
         block: suspend () -> Result<String>,
     ) {
-        // Single flight, decided here. `isWorking` disables the buttons, but only once the state
-        // has recomposed, and a second callback landing before that would run a second action.
-        // Two charges would then be in flight, and whichever finished first would re-enable the
-        // controls while the other was still running.
-        if (_uiState.value.isWorking) return
-        _uiState.update { it.copy(workingAction = action) }
+        if (!claim(action)) return
         viewModelScope.launch {
-            val result = block()
-            val outcome = TerminalActionOutcome.from(action, result)
-            val reason = outcome.takeIf { result.isFailure }
-            _uiState.update {
-                it.copy(
-                    resultText = outcome,
-                    workingAction = null,
-                    // An activation attempt moves this either way, and a setup clears a refusal that asked for one.
-                    // Nothing else does, so a later failure elsewhere is not reported by the activation step.
-                    activationFailure =
-                        when {
-                            action == TerminalAction.Activate -> reason
-                            it.setupAskedAgain && action.setsUp -> null
-                            else -> it.activationFailure
-                        },
-                    setupAskedAgain = setupAskedAfter(it.setupAskedAgain, action, result),
-                    activated =
-                        it.activated || (action == TerminalAction.Activate && result.isSuccess),
-                    chargeFailure =
-                        if (action == TerminalAction.Charge) reason else it.chargeFailure,
-                    chargeWarns =
-                        if (action == TerminalAction.Charge) {
-                            (result.exceptionOrNull() as? TerminalFailure)?.warnsOfCharge == true
-                        } else {
-                            it.chargeWarns
-                        },
-                    charged =
-                        if (action == TerminalAction.Charge) result.isSuccess else it.charged,
-                    isApprovalOpen =
-                        if (action == TerminalAction.Charge) result.isSuccess else it.isApprovalOpen,
-                )
-            }
+            record(action, block())
+            evaluate(PendingActivationPlan.Trigger.WorkEnded)
+        }
+    }
+
+    /**
+     * Marks [action] as running unless other work is, in the same main-thread turn as the check.
+     *
+     * @param action the terminal action about to run.
+     * @return false when other work is running, and nothing was claimed.
+     */
+    private fun claim(action: TerminalAction): Boolean {
+        // Single flight, decided here. `isWorking` disables the buttons only once the state has recomposed, so a
+        // second callback landing before that would start a second action, and whichever finished first would
+        // re-enable the controls while the other was still running.
+        if (_uiState.value.isWorking) return false
+        _uiState.update {
+            it.copy(
+                workingAction = action,
+                activationPath = if (action.setsUp) "" else it.activationPath,
+                activationNote = if (action.setsUp || action == TerminalAction.Activate) "" else it.activationNote,
+            )
+        }
+        return true
+    }
+
+    /**
+     * Records how a claimed action ended, and releases the claim.
+     *
+     * @param action the action that ran.
+     * @param result its outcome, with the detail the result line shows.
+     */
+    private fun record(
+        action: TerminalAction,
+        result: Result<String>,
+    ) {
+        val outcome = TerminalActionOutcome.from(action, result)
+        val reason = outcome.takeIf { result.isFailure }
+        _uiState.update {
+            it.copy(
+                resultText = outcome,
+                workingAction = null,
+                // An activation attempt moves this either way, and a setup clears a refusal that asked for one.
+                // Nothing else does, so a later failure elsewhere is not reported by the activation step.
+                activationFailure =
+                    when {
+                        action == TerminalAction.Activate -> reason
+                        it.setupAskedAgain && action.setsUp -> null
+                        else -> it.activationFailure
+                    },
+                setupAskedAgain = setupAskedAfter(it.setupAskedAgain, action, result),
+                activated =
+                    it.activated || (action == TerminalAction.Activate && result.isSuccess),
+                chargeFailure =
+                    if (action == TerminalAction.Charge) reason else it.chargeFailure,
+                chargeWarns =
+                    if (action == TerminalAction.Charge) {
+                        (result.exceptionOrNull() as? TerminalFailure)?.warnsOfCharge == true
+                    } else {
+                        it.chargeWarns
+                    },
+                charged =
+                    if (action == TerminalAction.Charge) result.isSuccess else it.charged,
+                isApprovalOpen =
+                    if (action == TerminalAction.Charge) result.isSuccess else it.isApprovalOpen,
+            )
         }
     }
 
     companion object {
+        private const val PATH_FETCHING = "Getting the activation code from the token server"
+        private const val PATH_WAITING = "Waiting for the activation code"
+        private const val PATH_AUTOMATIC = "Activated automatically from the token server"
+        private const val PATH_TYPED = "Activated with a code entered in the sheet"
+        private const val PATH_REFUSED = "The token server's code was refused"
+
         fun from(container: AppContainer): TapToPayViewModel =
             TapToPayViewModel(
                 terminal = container.cardPresent.terminal,
@@ -267,6 +563,9 @@ class TapToPayViewModel(
                 configuration = container.configuration,
                 readDeviceFacts = container.readDeviceFacts,
                 tokenServer = container.tokenServer,
+                automaticActivation = container.automaticActivation,
+                activationPlan = container.cardPresent.activationPlan,
+                tokenServerActivation = container.cardPresent.tokenServerActivation,
             )
     }
 }

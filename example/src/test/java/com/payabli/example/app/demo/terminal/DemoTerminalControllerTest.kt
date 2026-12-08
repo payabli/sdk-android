@@ -299,10 +299,10 @@ class DemoTerminalControllerTest {
         }
 
     @Test
-    fun `the sentinel is matched ignoring case and surrounding space`() =
+    fun `the sentinel is matched ignoring surrounding space`() =
         runTest {
             val terminal = controller()
-            assertTrue(terminal.activateDevice("  reject  ").isFailure)
+            assertTrue(terminal.activateDevice("  000000  ").isFailure)
         }
 
     @Test

@@ -1,9 +1,16 @@
 package com.payabli.example.app.demo.ui
 
+import com.payabli.example.app.demo.config.AutomaticActivationSetting
 import com.payabli.example.app.demo.config.DemoConfiguration
 import com.payabli.example.app.demo.config.TokenHostSource
 import com.payabli.example.app.demo.config.TokenServerTarget
+import com.payabli.example.app.demo.flow.StepStatus
+import com.payabli.example.app.demo.flow.TerminalSteps
+import com.payabli.example.app.demo.net.ActivationIdReport
+import com.payabli.example.app.demo.net.JsonPostResult
+import com.payabli.example.app.demo.net.TokenServerActivation
 import com.payabli.example.app.demo.net.TokenServerClient
+import com.payabli.example.app.demo.net.TokenServerCodeAnswer
 import com.payabli.example.app.demo.preflight.DeviceFacts
 import com.payabli.example.app.demo.terminal.ChargeReceipt
 import com.payabli.example.app.demo.terminal.DemoTerminalController
@@ -13,8 +20,11 @@ import com.payabli.example.app.demo.terminal.TerminalFailure
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.terminal.chargeStepFailure
+import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan
+import com.payabli.example.app.demo.ui.taptopay.TapToPayUiState
 import com.payabli.example.app.demo.ui.taptopay.TapToPayViewModel
 import com.payabli.example.app.sdk.DemoEnvironment
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -54,24 +64,36 @@ class TapToPayViewModelTest {
 
     private val target = TokenServerTarget("http://127.0.0.1:1", TokenHostSource.Emulator)
 
-    private fun TestScope.model(terminal: TerminalController = DemoTerminalController(stepDelayMillis = 0)) =
-        TapToPayViewModel(
-            terminal = terminal,
-            // The client's own IO dispatcher, so the probe finishes before the assertion reads the
-            // state. Left on Dispatchers.IO the socket work lands on a real thread and the test sees
-            // "Checking…", which is the line the probe starts with.
-            tokenClient = TokenServerClient(target, ioDispatcher = UnconfinedTestDispatcher(testScheduler)),
-            configuration =
-                DemoConfiguration(
-                    "test6",
-                    "com.payabli.example.app",
-                    "AB:CD",
-                    DemoEnvironment.SANDBOX,
-                    true,
-                ),
-            readDeviceFacts = { facts },
-            tokenServer = target,
-        )
+    /**
+     * A fresh plan per view model by default: the demo device's activation ID is a constant, so a shared plan would
+     * mark it handled for every later test.
+     */
+    private fun TestScope.model(
+        terminal: TerminalController = DemoTerminalController(stepDelayMillis = 0),
+        automatic: Boolean,
+        plan: PendingActivationPlan = PendingActivationPlan(),
+        activation: TokenServerActivation = FakeTokenServerActivation(),
+        setting: AutomaticActivationSetting = AutomaticActivationSetting(initial = automatic),
+    ) = TapToPayViewModel(
+        terminal = terminal,
+        // The client's own IO dispatcher, so the probe finishes before the assertion reads the
+        // state. Left on Dispatchers.IO the socket work lands on a real thread and the test sees
+        // "Checking…", which is the line the probe starts with.
+        tokenClient = TokenServerClient(target, ioDispatcher = UnconfinedTestDispatcher(testScheduler)),
+        configuration =
+            DemoConfiguration(
+                "test6",
+                "com.payabli.example.app",
+                "AB:CD",
+                DemoEnvironment.SANDBOX,
+                true,
+            ),
+        readDeviceFacts = { facts },
+        tokenServer = target,
+        automaticActivation = setting,
+        activationPlan = plan,
+        tokenServerActivation = activation,
+    )
 
     /** A device on which the readiness checks are beside the point; this class is about the rest. */
     private val facts =
@@ -93,7 +115,7 @@ class TapToPayViewModelTest {
     @Test
     fun `an amount that will not parse says so, and charges nothing`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
             viewModel.setAmount("twelve pounds")
             viewModel.charge()
@@ -106,7 +128,7 @@ class TapToPayViewModelTest {
     @Test
     fun `a blank amount is not treated as zero`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
             viewModel.setAmount("   ")
             viewModel.charge()
@@ -119,7 +141,7 @@ class TapToPayViewModelTest {
     @Test
     fun `a failed action's line is the message alone, with no step name`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
             viewModel.setAmount("twelve pounds")
             viewModel.charge()
@@ -130,14 +152,14 @@ class TapToPayViewModelTest {
     /** Started and activated, which is what a charge needs from the demo device. */
     private fun TapToPayViewModel.readyTerminal() {
         enableTerminal()
-        setActivationCode("ANY-CODE")
+        setActivationCode("123456")
         activate()
     }
 
     @Test
     fun `a well-formed amount charges and reports the transaction`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.readyTerminal()
             viewModel.setAmount("12.34")
             viewModel.charge()
@@ -153,7 +175,7 @@ class TapToPayViewModelTest {
             // The button is disabled for this, so the state cannot be reached by tapping. The model
             // still has to answer for it, because nothing here guarantees the button is the only
             // caller.
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.setAmount("1.00")
             viewModel.charge()
             assertTrue(
@@ -167,7 +189,7 @@ class TapToPayViewModelTest {
     @Test
     fun `opening activation shows the id the code is requested under`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
 
             viewModel.openActivation()
@@ -178,7 +200,7 @@ class TapToPayViewModelTest {
     @Test
     fun `opening activation before setup shows no id`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
 
             viewModel.openActivation()
 
@@ -186,27 +208,26 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `a rejected activation code reports the failure and closes the sheet`() =
+    fun `a rejected activation code reports the failure and keeps the sheet open on it`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
             viewModel.openActivation()
             viewModel.setActivationCode(DemoTerminalController.REJECTED_ACTIVATION_CODE)
             viewModel.activate()
 
-            assertFalse("the sheet stayed open", viewModel.uiState.value.isActivationOpen)
-            assertTrue(
-                viewModel.uiState.value.resultText
-                    .startsWith("✗"),
-            )
+            val state = viewModel.uiState.value
+            assertTrue("the sheet closed on a session that takes another code", state.isActivationOpen)
+            assertEquals("✗ That activation code was rejected", state.sheetMessage)
+            assertTrue(state.resultText.startsWith("✗"))
         }
 
     @Test
     fun `an accepted activation code reports the success`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
-            viewModel.setActivationCode("ABC123")
+            viewModel.setActivationCode("123456")
             viewModel.activate()
             assertTrue(
                 viewModel.uiState.value.resultText
@@ -217,7 +238,7 @@ class TapToPayViewModelTest {
     @Test
     fun `a rejected activation is recorded for its own step, and cleared by a retry`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
 
             viewModel.setActivationCode(DemoTerminalController.REJECTED_ACTIVATION_CODE)
@@ -227,7 +248,7 @@ class TapToPayViewModelTest {
             assertTrue("the reason is not the failure", refused.activationFailure!!.startsWith("✗"))
             assertFalse("a refused device counted as activated", refused.activated)
 
-            viewModel.setActivationCode("ANY-CODE")
+            viewModel.setActivationCode("123456")
             viewModel.activate()
             val accepted = viewModel.uiState.value
             assertNull("the old failure outlived the retry", accepted.activationFailure)
@@ -237,7 +258,7 @@ class TapToPayViewModelTest {
     @Test
     fun `a failed charge is recorded for its own step, and cleared by one that works`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.readyTerminal()
 
             // Rejected before the terminal is reached, which is the path that returns early.
@@ -257,7 +278,7 @@ class TapToPayViewModelTest {
     @Test
     fun `a failure on one action does not become another step's failure`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
             viewModel.setActivationCode(DemoTerminalController.REJECTED_ACTIVATION_CODE)
             viewModel.activate()
@@ -276,7 +297,7 @@ class TapToPayViewModelTest {
     @Test
     fun `an ineligible device's line is collected and is the result line`() =
         runTest {
-            val viewModel = model(terminal = RefusedDeviceTerminal())
+            val viewModel = model(terminal = RefusedDeviceTerminal(), automatic = false)
             viewModel.enableTerminal()
 
             val state = viewModel.uiState.value
@@ -293,7 +314,7 @@ class TapToPayViewModelTest {
     @Test
     fun `a failed charge's outcome survives a refused initialize, and the landing outranks it`() =
         runTest {
-            val viewModel = model(terminal = RefusedDeviceTerminal())
+            val viewModel = model(terminal = RefusedDeviceTerminal(), automatic = false)
             viewModel.setAmount("12.34")
             viewModel.charge()
             viewModel.enableTerminal()
@@ -317,7 +338,7 @@ class TapToPayViewModelTest {
         runTest {
             val warning = "This payment may have gone through. Check before charging again."
             val refused = TerminalFailure(warning, RuntimeException("refused"), warnsOfCharge = true)
-            val viewModel = model(terminal = RefusedDeviceTerminal(chargeFailure = refused))
+            val viewModel = model(terminal = RefusedDeviceTerminal(chargeFailure = refused), automatic = false)
             viewModel.setAmount("12.34")
             viewModel.charge()
 
@@ -337,7 +358,7 @@ class TapToPayViewModelTest {
     @Test
     fun `a failure after a refused reader prints the same way`() =
         runTest {
-            val viewModel = model(terminal = RefusedDeviceTerminal())
+            val viewModel = model(terminal = RefusedDeviceTerminal(), automatic = false)
             viewModel.enableTerminal()
             viewModel.setAmount("12.34")
             viewModel.charge()
@@ -348,7 +369,7 @@ class TapToPayViewModelTest {
     @Test
     fun `the buttons are released once an action finishes`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
             assertFalse("left disabled", viewModel.uiState.value.isWorking)
         }
@@ -358,7 +379,7 @@ class TapToPayViewModelTest {
     @Test
     fun `the session and the ready flag follow the terminal`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             assertEquals(TerminalSessionState.Idle, viewModel.uiState.value.session)
             assertFalse(viewModel.uiState.value.isReady)
 
@@ -368,7 +389,7 @@ class TapToPayViewModelTest {
             assertEquals(TerminalSessionState.PendingActivation, viewModel.uiState.value.session)
             assertFalse(viewModel.uiState.value.isReady)
 
-            viewModel.setActivationCode("ANY-CODE")
+            viewModel.setActivationCode("123456")
             viewModel.activate()
             assertEquals(TerminalSessionState.Ready, viewModel.uiState.value.session)
             assertTrue(viewModel.uiState.value.isReady)
@@ -377,7 +398,7 @@ class TapToPayViewModelTest {
     @Test
     fun `events arrive and can be cleared`() =
         runTest {
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.enableTerminal()
             assertFalse("nothing was recorded", viewModel.uiState.value.events.isEmpty)
 
@@ -391,13 +412,366 @@ class TapToPayViewModelTest {
     fun `a probe against nothing listening reports unreachable`() =
         runTest {
             // Port 1 on loopback: privileged, and nothing in this test binds it.
-            val viewModel = model()
+            val viewModel = model(automatic = false)
             viewModel.probeToken()
 
             val text = viewModel.uiState.value.tokenProbeText
             assertTrue("still mid-flight: $text", text.startsWith("✗"))
             assertFalse("left disabled", viewModel.uiState.value.isWorking)
         }
+
+    // --- a device waiting for its activation code ---
+
+    /** The activation step as the screen derives it from [state]. */
+    private fun activationStep(state: TapToPayUiState) =
+        TerminalSteps
+            .forCharging(
+                readiness = state.readiness,
+                session = state.session,
+                activationFailed = state.activationFailure != null,
+                working = state.workingAction,
+                activated = state.activated,
+                setupAskedAgain = state.setupAskedAgain,
+            )[2]
+
+    @Test
+    fun `with the switch on, a waiting device gets its code and is activated with it once`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            val state = viewModel.uiState.value
+            assertEquals(listOf(PENDING_ID), activation.issuedFor)
+            assertEquals(listOf("012345"), terminal.activationCodes)
+            assertEquals("Activated automatically from the token server", state.activationPath)
+            assertFalse("the sheet opened on a device that was activated", state.isActivationOpen)
+            assertTrue(state.activated)
+            assertFalse(state.isWorking)
+        }
+
+    @Test
+    fun `with the switch on, no code opens the sheet with the line and leaves the step unfailed`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation =
+                FakeTokenServerActivation(code = TokenServerCodeAnswer.NoCode("HTTP 404: No pending device."))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            val state = viewModel.uiState.value
+            val line = "✗ The token server issued no code: HTTP 404: No pending device."
+            assertTrue(terminal.activationCodes.isEmpty())
+            assertTrue(state.isActivationOpen)
+            assertEquals(line, state.sheetMessage)
+            assertEquals(line, state.activationNote)
+            assertEquals("Waiting for the activation code", state.activationPath)
+            assertNull("a fetch that sent nothing was recorded as a refusal", state.activationFailure)
+            assertEquals("", state.resultText)
+            assertFalse(state.isWorking)
+            assertTrue(activationStep(state).status != StepStatus.Failed)
+        }
+
+    @Test
+    fun `with the switch on, a code that is not six digits is not sent`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("12345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            val state = viewModel.uiState.value
+            assertTrue(terminal.activationCodes.isEmpty())
+            assertTrue(state.isActivationOpen)
+            assertEquals("✗ The token server's code is not six digits, so it was not sent", state.sheetMessage)
+            assertNull(state.activationFailure)
+            assertEquals("", state.resultText)
+            assertTrue(activationStep(state).status != StepStatus.Failed)
+        }
+
+    @Test
+    fun `with the switch on, a refused code on a still pending session asks for another in the sheet`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("That code was refused", RuntimeException()))
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            val state = viewModel.uiState.value
+            assertTrue(state.isActivationOpen)
+            assertEquals("✗ That code was refused", state.sheetMessage)
+            assertEquals("✗ That code was refused", state.activationFailure)
+            assertEquals("Waiting for the activation code", state.activationPath)
+            assertEquals("fetched again after a refusal", 1, activation.issuedFor.size)
+        }
+
+    @Test
+    fun `with the switch on, a refusal that asks for setup opens no sheet`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            val state = viewModel.uiState.value
+            assertFalse(state.isActivationOpen)
+            assertEquals("The token server's code was refused", state.activationPath)
+            assertEquals(1, activation.issuedFor.size)
+        }
+
+    @Test
+    fun `with the switch off, the sheet opens only once the report has ended`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(report = CompletableDeferred())
+            val viewModel = model(terminal, automatic = false, activation = activation)
+
+            terminal.startPending()
+
+            assertEquals(listOf(PENDING_ID), activation.reportedFor)
+            assertFalse("the sheet opened before the report ended", viewModel.uiState.value.isActivationOpen)
+            assertEquals("Waiting for the activation code", viewModel.uiState.value.activationPath)
+            assertTrue(viewModel.uiState.value.isWorking)
+
+            activation.report.complete(ActivationIdReport.Reported)
+
+            val state = viewModel.uiState.value
+            assertTrue(state.isActivationOpen)
+            assertEquals("✓ Activation ID reported to the token server", state.sheetMessage)
+            assertEquals("✓ Activation ID reported to the token server", state.activationNote)
+            assertFalse(state.isWorking)
+            assertTrue(activation.issuedFor.isEmpty())
+        }
+
+    @Test
+    fun `with the switch off, a failed report still opens the sheet once it has ended`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(report = CompletableDeferred())
+            val viewModel = model(terminal, automatic = false, activation = activation)
+
+            terminal.startPending()
+            assertFalse(viewModel.uiState.value.isActivationOpen)
+
+            activation.report.complete(ActivationIdReport.NotTaken("HTTP 500"))
+
+            val state = viewModel.uiState.value
+            assertTrue(state.isActivationOpen)
+            assertEquals("✗ The token server did not take the activation ID: HTTP 500", state.sheetMessage)
+            assertNull("a failed report failed the step", state.activationFailure)
+        }
+
+    @Test
+    fun `turning the switch off while the code is fetched sends nothing`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = CompletableDeferred())
+            val setting = AutomaticActivationSetting(initial = true)
+            val viewModel = model(terminal, automatic = true, activation = activation, setting = setting)
+
+            terminal.startPending()
+            setting.setEnabled(false)
+            activation.code.complete(TokenServerCodeAnswer.Code("012345"))
+
+            assertTrue("a code was sent after the switch went off", terminal.activationCodes.isEmpty())
+            assertEquals(TerminalSessionState.PendingActivation, viewModel.uiState.value.session)
+            assertEquals("the manual path did not follow", listOf(PENDING_ID), activation.reportedFor)
+        }
+
+    @Test
+    fun `closing the sheet while its code is fetched leaves the boxes empty`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = CompletableDeferred())
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+
+            viewModel.getActivationCode()
+            viewModel.dismissActivation()
+            activation.code.complete(TokenServerCodeAnswer.Code("012345"))
+
+            val state = viewModel.uiState.value
+            assertEquals(listOf(PENDING_ID), activation.issuedFor)
+            assertEquals("", state.codeEntry.digits)
+            assertFalse(state.isActivationOpen)
+            assertFalse(state.isWorking)
+        }
+
+    @Test
+    fun `closing the sheet while a typed code is refused keeps it closed, and the step says why`() =
+        runTest {
+            val terminal =
+                PendingDeviceTerminal(
+                    refusal = TerminalFailure("That code was refused", RuntimeException()),
+                    activationHold = CompletableDeferred(),
+                )
+            val viewModel = model(terminal, automatic = false)
+            terminal.startPending()
+
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+            viewModel.dismissActivation()
+            terminal.activationHold?.complete(Unit)
+
+            val state = viewModel.uiState.value
+            assertFalse("the refusal reopened the sheet", state.isActivationOpen)
+            assertEquals("✗ That code was refused", state.activationFailure)
+            assertEquals(StepStatus.Failed, activationStep(state).status)
+        }
+
+    @Test
+    fun `Get activation code fills the boxes, leading zero kept`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+
+            viewModel.getActivationCode()
+
+            assertEquals("012345", viewModel.uiState.value.codeEntry.digits)
+            assertEquals("", viewModel.uiState.value.sheetMessage)
+        }
+
+    @Test
+    fun `Get activation code answered with a refusal shows the status and the detail`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val refused =
+                TokenServerCodeAnswer.from(
+                    JsonPostResult.Answered(404, """{"detail":"No pending device."}"""),
+                )
+            val activation = FakeTokenServerActivation(code = refused)
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+
+            viewModel.getActivationCode()
+
+            val state = viewModel.uiState.value
+            assertEquals("✗ The token server issued no code: HTTP 404: No pending device.", state.sheetMessage)
+            assertEquals("", state.codeEntry.digits)
+        }
+
+    @Test
+    fun `a trigger while setup is working asks nothing, and the end of setup acts once`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(setupHold = CompletableDeferred())
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val plan = PendingActivationPlan()
+            val viewModel = model(terminal, automatic = true, plan = plan, activation = activation)
+
+            viewModel.enableTerminal()
+            viewModel.onAppear()
+
+            assertEquals(TerminalSessionState.PendingActivation, viewModel.uiState.value.session)
+            assertTrue("fetched while setup was working", activation.issuedFor.isEmpty())
+            assertFalse("recorded as handled while setup was working", plan.hasHandled(PENDING_ID))
+
+            terminal.setupHold?.complete(Unit)
+
+            assertEquals(listOf(PENDING_ID), activation.issuedFor)
+            assertEquals(listOf("012345"), terminal.activationCodes)
+        }
+
+    @Test
+    fun `the same id after setting up again is not fetched again`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation()
+            val viewModel = model(terminal, automatic = true, activation = activation)
+            terminal.startPending()
+            viewModel.dismissActivation()
+
+            viewModel.enableTerminal()
+
+            assertEquals(1, activation.issuedFor.size)
+            assertEquals("Waiting for the activation code", viewModel.uiState.value.activationPath)
+        }
+
+    @Test
+    fun `a second screen sharing the plan does not fetch the same id again`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val shared = PendingActivationPlan()
+            val first = FakeTokenServerActivation()
+            model(terminal, automatic = true, plan = shared, activation = first)
+            terminal.startPending()
+            assertEquals(1, first.issuedFor.size)
+            assertEquals(TerminalSessionState.PendingActivation, terminal.sessionState.value)
+
+            val second = FakeTokenServerActivation()
+            model(terminal, automatic = true, plan = shared, activation = second)
+            val fresh = FakeTokenServerActivation()
+            model(terminal, automatic = true, plan = PendingActivationPlan(), activation = fresh)
+
+            assertTrue("a shared plan fetched the same id again", second.issuedFor.isEmpty())
+            assertEquals("a fresh plan did not fetch", 1, fresh.issuedFor.size)
+        }
+
+    @Test
+    fun `the switch's first value is not taken for a change`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            terminal.startPending()
+            val activation =
+                FakeTokenServerActivation(report = CompletableDeferred(ActivationIdReport.NotTaken("HTTP 500")))
+
+            model(terminal, automatic = false, activation = activation)
+
+            assertEquals(listOf(PENDING_ID), activation.reportedFor)
+        }
+
+    @Test
+    fun `asking for the code sends a failed report again`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation =
+                FakeTokenServerActivation(report = CompletableDeferred(ActivationIdReport.NotTaken("HTTP 500")))
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+            viewModel.dismissActivation()
+
+            activation.report = CompletableDeferred(ActivationIdReport.Reported)
+            viewModel.openActivation()
+
+            assertEquals(listOf(PENDING_ID, PENDING_ID), activation.reportedFor)
+            assertEquals("✓ Activation ID reported to the token server", viewModel.uiState.value.activationNote)
+        }
+
+    @Test
+    fun `the state's description carries neither a typed code nor an issued one`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+
+            viewModel.getActivationCode()
+            assertEquals("012345", viewModel.uiState.value.codeEntry.digits)
+            assertFalse(
+                viewModel.uiState.value
+                    .toString()
+                    .contains("012345"),
+            )
+
+            viewModel.setActivationCode("987654")
+            assertFalse(
+                viewModel.uiState.value
+                    .toString()
+                    .contains("987654"),
+            )
+        }
+
+    private companion object {
+        const val PENDING_ID = "pending-1"
+    }
 }
 
 /** A device the reader refused: initialize fails and the session lands the ineligible reason. */
@@ -436,4 +810,88 @@ private class RefusedDeviceTerminal(
         Result.failure(RuntimeException("not reached"))
 
     override fun activationId(): String? = null
+}
+
+/**
+ * The token server's activation routes, each answering from a deferred, so a test can hold the screen mid-call.
+ *
+ * @property code what [issueCode] answers, once complete.
+ * @property report what [reportId] answers, once complete.
+ */
+private class FakeTokenServerActivation(
+    var code: CompletableDeferred<TokenServerCodeAnswer> =
+        CompletableDeferred(TokenServerCodeAnswer.NoCode("HTTP 404")),
+    var report: CompletableDeferred<ActivationIdReport> = CompletableDeferred(ActivationIdReport.Reported),
+) : TokenServerActivation {
+    constructor(code: TokenServerCodeAnswer) : this(code = CompletableDeferred(code))
+
+    val issuedFor = mutableListOf<String>()
+    val reportedFor = mutableListOf<String>()
+
+    override suspend fun issueCode(
+        entry: String,
+        deviceId: String,
+    ): TokenServerCodeAnswer {
+        issuedFor += deviceId
+        return code.await()
+    }
+
+    override suspend fun reportId(
+        entry: String,
+        deviceId: String,
+    ): ActivationIdReport {
+        reportedFor += deviceId
+        return report.await()
+    }
+}
+
+/**
+ * A device that waits for activation once set up, and records every code sent to it.
+ *
+ * @property refusal what every activation answers, or null to activate.
+ * @property setupHold when set, setup publishes the waiting state and then holds until it completes.
+ * @property activationHold when set, an activation holds until it completes.
+ */
+private class PendingDeviceTerminal(
+    private val refusal: Throwable? = null,
+    val setupHold: CompletableDeferred<Unit>? = null,
+    val activationHold: CompletableDeferred<Unit>? = null,
+) : TerminalController {
+    private val session = MutableStateFlow(TerminalSessionState.Idle)
+    private val ready = MutableStateFlow(false)
+
+    override val sessionState: StateFlow<TerminalSessionState> = session.asStateFlow()
+    override val events: Flow<TerminalEvent> = MutableSharedFlow(extraBufferCapacity = 64)
+    override val isReady: StateFlow<Boolean> = ready.asStateFlow()
+    override val failureReason: StateFlow<TerminalFailureReason?> = MutableStateFlow(null)
+    override val deviceFailure: StateFlow<String?> = MutableStateFlow(null)
+
+    val activationCodes = mutableListOf<String>()
+
+    /** Lands the session on waiting for activation, as a setup that ended there would. */
+    fun startPending() {
+        session.value = TerminalSessionState.PendingActivation
+    }
+
+    override suspend fun initialize(): Result<Unit> {
+        session.value = TerminalSessionState.AttestingDevice
+        session.value = TerminalSessionState.PendingActivation
+        setupHold?.await()
+        return Result.success(Unit)
+    }
+
+    override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> =
+        Result.failure(IllegalStateException("The terminal is not ready"))
+
+    override suspend fun activateDevice(activationCode: String): Result<Unit> {
+        activationCodes += activationCode
+        activationHold?.await()
+        refusal?.let { return Result.failure(it) }
+        session.value = TerminalSessionState.Ready
+        ready.value = true
+        return Result.success(Unit)
+    }
+
+    override fun activationId(): String? =
+        "pending-1".takeIf { session.value == TerminalSessionState.PendingActivation }
 }
