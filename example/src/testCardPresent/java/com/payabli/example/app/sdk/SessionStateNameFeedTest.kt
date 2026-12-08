@@ -11,11 +11,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * The feed the real terminal publishes the SDK's states through, which the Log reads.
- *
- * The pure name comparison is covered beside the names themselves. What is covered here is the state the feed
- * keeps between two states and what it hands a subscriber that arrives late, which is where a charge's three
- * activities would each log `Charging` and a reopened screen would log the state it opened on.
+ * The feed the Log reads: the last name it keeps between two states, so a charge's three activities log `Charging`
+ * once, and what it hands a late subscriber, so a reopened screen does not log the state it opened on.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionStateNameFeedTest {

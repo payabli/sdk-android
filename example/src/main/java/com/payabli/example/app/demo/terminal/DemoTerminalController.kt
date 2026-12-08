@@ -1,6 +1,5 @@
 package com.payabli.example.app.demo.terminal
 
-import com.payabli.example.app.demo.flow.StepStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -14,22 +13,9 @@ import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 
 /**
- * Stands in for the card-present SDK until it exists.
- *
- * It walks the real state machine and names each state as the SDK names it, so the screen that watches it
- * is exercising the sequence it will see for real: the chip changes four times, the log fills in order, and
- * the charge button stays disabled until the reader is prepared.
- *
- * Failures are deterministic and reachable without extra controls, so the error paths on screen are
- * live:
- *  - [charge] fails on an amount that is not greater than zero.
- *  - [activateDevice] fails on [REJECTED_ACTIVATION_CODE].
- *  - [close] fails on a transaction ID no charge here returned.
- *
- * The device starts unregistered, so [initialize] stops at [TerminalSessionState.PendingActivation]
- * and the activation step is asked for. Going straight to ready left that step deriving
- * [StepStatus.NotNeeded], which hides its own control, so the activation
- * path and its failure could not be reached by hand.
+ * Walks the real state machine with no reader, naming each state as the SDK does, from an unregistered device, so
+ * [initialize] stops at [TerminalSessionState.PendingActivation]. [charge] fails on an amount not above zero,
+ * [activateDevice] on [REJECTED_ACTIVATION_CODE], and [close] on an ID no charge here returned.
  *
  * @param stepDelayMillis zero in tests, so the sequence can be asserted without waiting.
  */
@@ -150,7 +136,7 @@ class DemoTerminalController(
 
 /**
  * The name the SDK gives the state this one stands in for: it has one charging state and calls an error failed.
- * Written by hand, since `main` sees no SDK type, and compared with the real terminal's in `DemoStateNamesMatchTheSdkTest`.
+ * Written by hand, since `main` sees no SDK type; `DemoStateNamesMatchTheSdkTest` holds it to the real terminal's.
  */
 internal val TerminalSessionState.sdkCaseName: String
     get() =

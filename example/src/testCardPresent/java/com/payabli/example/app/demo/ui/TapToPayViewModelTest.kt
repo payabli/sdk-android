@@ -38,10 +38,8 @@ import org.junit.Test
 import java.math.BigDecimal
 
 /**
- * What this screen's view model owns, none of which the controller's own tests can reach: parsing
- * the amount someone typed, turning an action's outcome into the one result line, holding the
- * buttons while an action runs, and keeping the session, the log and the ready flag in step with
- * the terminal.
+ * What the view model owns: parsing the amount, turning each action's outcome into its step's line, holding the
+ * buttons while an action runs, and keeping the session, the log and the ready flag in step with the terminal.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TapToPayViewModelTest {

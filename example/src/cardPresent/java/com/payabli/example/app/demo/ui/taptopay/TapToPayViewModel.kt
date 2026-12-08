@@ -45,7 +45,6 @@ data class TapToPayUiState(
      * one its failure names.
      */
     val closeTransactionId: String = "",
-    /** The last close's ✓ or ✗ line. */
     val closeLine: String = "",
     val tokenProbeText: String = "",
     /** The SDK's session state names and the lines failed steps left, newest first. */
@@ -63,11 +62,9 @@ data class TapToPayUiState(
      */
     val deviceFailure: String? = null,
     /**
-     * Why the last activation attempt was refused, or null if it was not.
-     *
-     * The reason is captured here, not read from [activationLine], which a new setup clears while
-     * this step is still failed. [session] cannot answer either: it reports the same thing for a
-     * device that was refused and one that never needed activating.
+     * Why the last activation attempt was refused, or null if it was not. [activationLine] cannot say, since a new
+     * setup clears it while this step stays failed, and [session] reads the same for a refused device and one that
+     * never needed activating.
      */
     val activationFailure: String? = null,
     /** The last activation was refused because the device is not waiting for one, until a setup finishes. */
@@ -97,12 +94,8 @@ data class TapToPayUiState(
     val isWorking: Boolean get() = workingAction != null || isProbingToken
 
     /**
-     * Never [chargeLine], [closeTransactionId] or [closeLine], which carry a payment's identifier.
-     *
-     * A data class prints every property it holds, and this one reaches assertion failures and crash
-     * reports without passing anything that redacts. Both the SDK's result and this app's receipt withhold
-     * that identifier from their own `toString`, and holding it here in a generated one gives it back the
-     * route they closed. It stays on screen, where a merchant needs it.
+     * Never [chargeLine], [closeTransactionId] or [closeLine]: each carries a payment's identifier, which the SDK's
+     * result and this app's receipt keep out of their own `toString`, and this one reaches crash reports.
      */
     override fun toString(): String = "TapToPayUiState(session=$session, isReady=$isReady, working=$workingAction)"
 }
@@ -248,20 +241,15 @@ class TapToPayViewModel(
     }
 
     /**
-     * Runs one terminal action and turns its outcome into its step's line. A failure also writes its step
-     * and code to the log.
-     *
-     * No spinner: the session chip, the log and the step's status already show progress.
-     * `isWorking` only disables the buttons.
+     * Runs one terminal action and turns its outcome into its step's line; a failure also logs its step and code.
+     * `isWorking` only disables the buttons, since the session chip, the log and the step's status show progress.
      */
     private fun run(
         action: TerminalAction,
         block: suspend () -> Result<String>,
     ) {
-        // Single flight, decided here. `isWorking` disables the buttons, but only once the state
-        // has recomposed, and a second callback landing before that would run a second action.
-        // Two charges would then be in flight, and whichever finished first would re-enable the
-        // controls while the other was still running.
+        // Single flight, decided here: `isWorking` disables the buttons only once the state has recomposed, so a
+        // second tap landing before that would start a second action beside this one.
         if (_uiState.value.isWorking) return
         _uiState.update { it.startedWith(action) }
         viewModelScope.launch {

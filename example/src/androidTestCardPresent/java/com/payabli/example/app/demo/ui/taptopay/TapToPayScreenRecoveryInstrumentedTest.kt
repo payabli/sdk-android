@@ -19,16 +19,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * What steps 2 and 3 offer while the screen offers Recovery.
- *
- * Whether Recovery applies is a pure function, covered on the JVM. What is covered here is what the screen does
- * with it: the full setup is the way forward, so neither the setup button nor Activate is offered beside it, and
- * the token check, which is a diagnostic, stays.
- * Each case is asserted beside the one where the same step does offer its control, since only the pair shows the
- * control was hidden by Recovery and not by the step's status.
- *
- * "Set up the terminal" and "Activate this device" are also the steps' titles, so a control is matched by its
- * text and its click action, which a title does not have.
+ * Beside Recovery, steps 2 and 3 offer neither the setup button nor Activate, and the token check stays. Each case
+ * sits beside one where the same step offers its control, so the pair shows Recovery is what hid it.
+ * A control is matched by its text and its click action, because the steps' titles share those texts.
  */
 @RunWith(AndroidJUnit4::class)
 class TapToPayScreenRecoveryInstrumentedTest {

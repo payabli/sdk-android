@@ -76,12 +76,8 @@ class TapToPayTerminal(
     private var collecting: Job? = null
 
     /**
-     * A device that owes activation is a handoff, not a failure.
-     *
-     * `initialize` throws for it, because the reader did not come up. The screen reads that as setup having
-     * failed while the step list has already moved on to activation, so the same state was reported two
-     * ways at once. The session is what says which happened, and the demo controller answers success here
-     * for the same reason.
+     * A device that owes activation is a handoff, not a failure: `initialize` throws for it because the reader did
+     * not come up, so the session decides which happened, and the demo controller answers success here too.
      */
     override suspend fun initialize(): Result<Unit> =
         attempt { terminal().initialize() }
@@ -92,10 +88,8 @@ class TapToPayTerminal(
     override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> =
         attempt {
             val ttp = terminal()
-            // The same identity the card-not-present flow charges under. The service refuses a customer
-            // object whose three always-present fields are blank, which is what the default carries, so a
-            // tap taken without this cannot be opened at all. It also names the device in a dashboard,
-            // which is why the card-not-present side has always sent it.
+            // The same identity the card-not-present flow charges under. The service refuses a customer object
+            // whose three always-present fields are blank, as the default's are, so a tap without it cannot be opened.
             val receipt =
                 try {
                     ttp.charge(
@@ -266,8 +260,7 @@ internal fun PayabliException.forScreen(): TerminalFailure =
  * its `reason`, which is the service's text. The code stays on the cause, in the failure's `toString`.
  *
  * @param capture whether the card was charged.
- * @param paymentTransId the payment the failure belongs to, shown with a charged or may-have-been-charged line, and
- *   kept on the failure whatever the capture, so the screen can offer to close it.
+ * @param paymentTransId the payment the failure belongs to, kept whatever the capture so the screen can close it.
  * @return the failure in this app's words.
  */
 internal fun PayabliException.forScreen(
