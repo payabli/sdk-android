@@ -167,25 +167,6 @@ class TapToPayTerminal(
             TapToPayFailureReason.SESSION_ENDED -> TerminalFailureReason.SessionEnded
         }
 
-    private fun TapToPaySessionState.asTerminalState(): TerminalSessionState =
-        when (this) {
-            TapToPaySessionState.Idle -> TerminalSessionState.Idle
-            TapToPaySessionState.AttestingDevice -> TerminalSessionState.AttestingDevice
-            TapToPaySessionState.FetchingConfig -> TerminalSessionState.FetchingConfig
-            TapToPaySessionState.InitializingReader -> TerminalSessionState.InitializingReader
-            TapToPaySessionState.Ready -> TerminalSessionState.Ready
-            is TapToPaySessionState.Charging ->
-                when (activity) {
-                    TapToPayChargeActivity.OPENING -> TerminalSessionState.OpeningPayment
-                    TapToPayChargeActivity.WAITING_FOR_CARD -> TerminalSessionState.WaitingForCard
-                    TapToPayChargeActivity.CLOSING -> TerminalSessionState.ClosingPayment
-                }
-            TapToPaySessionState.SessionExpired -> TerminalSessionState.SessionExpired
-            TapToPaySessionState.Reinitializing -> TerminalSessionState.Reinitializing
-            is TapToPaySessionState.PendingActivation -> TerminalSessionState.PendingActivation
-            is TapToPaySessionState.Failed -> TerminalSessionState.Error
-        }
-
     /**
      * A withdrawn caller unwinds. Turning it into a failed [Result] reports an error to a screen that left.
      *
@@ -204,6 +185,26 @@ class TapToPayTerminal(
             Result.failure(failure)
         }
 }
+
+/** The screen's state for the SDK's. The demo controller names each the way [caseName] names the SDK's. */
+internal fun TapToPaySessionState.asTerminalState(): TerminalSessionState =
+    when (this) {
+        TapToPaySessionState.Idle -> TerminalSessionState.Idle
+        TapToPaySessionState.AttestingDevice -> TerminalSessionState.AttestingDevice
+        TapToPaySessionState.FetchingConfig -> TerminalSessionState.FetchingConfig
+        TapToPaySessionState.InitializingReader -> TerminalSessionState.InitializingReader
+        TapToPaySessionState.Ready -> TerminalSessionState.Ready
+        is TapToPaySessionState.Charging ->
+            when (activity) {
+                TapToPayChargeActivity.OPENING -> TerminalSessionState.OpeningPayment
+                TapToPayChargeActivity.WAITING_FOR_CARD -> TerminalSessionState.WaitingForCard
+                TapToPayChargeActivity.CLOSING -> TerminalSessionState.ClosingPayment
+            }
+        TapToPaySessionState.SessionExpired -> TerminalSessionState.SessionExpired
+        TapToPaySessionState.Reinitializing -> TerminalSessionState.Reinitializing
+        is TapToPaySessionState.PendingActivation -> TerminalSessionState.PendingActivation
+        is TapToPaySessionState.Failed -> TerminalSessionState.Error
+    }
 
 /**
  * The SDK's name for this state's case, without its payload. An exhaustive `when`, so a state a later SDK adds

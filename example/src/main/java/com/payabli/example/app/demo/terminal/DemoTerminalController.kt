@@ -137,25 +137,6 @@ class DemoTerminalController(
         if (renamed) _sessionStateNames.tryEmit(state.sdkCaseName)
     }
 
-    /** The name the SDK gives the state this one stands in for: it has one charging state and calls an error failed. */
-    private val TerminalSessionState.sdkCaseName: String
-        get() =
-            when (this) {
-                TerminalSessionState.Idle -> "Idle"
-                TerminalSessionState.AttestingDevice -> "AttestingDevice"
-                TerminalSessionState.FetchingConfig -> "FetchingConfig"
-                TerminalSessionState.InitializingReader -> "InitializingReader"
-                TerminalSessionState.Ready -> "Ready"
-                TerminalSessionState.OpeningPayment,
-                TerminalSessionState.WaitingForCard,
-                TerminalSessionState.ClosingPayment,
-                -> "Charging"
-                TerminalSessionState.SessionExpired -> "SessionExpired"
-                TerminalSessionState.Reinitializing -> "Reinitializing"
-                TerminalSessionState.PendingActivation -> "PendingActivation"
-                TerminalSessionState.Error -> "Failed"
-            }
-
     companion object {
         const val DEFAULT_STEP_DELAY_MILLIS: Long = 600
 
@@ -166,3 +147,25 @@ class DemoTerminalController(
         const val REJECTED_ACTIVATION_CODE: String = "REJECT"
     }
 }
+
+/**
+ * The name the SDK gives the state this one stands in for: it has one charging state and calls an error failed.
+ * Written by hand, since `main` sees no SDK type, and compared with the real terminal's in `DemoStateNamesMatchTheSdkTest`.
+ */
+internal val TerminalSessionState.sdkCaseName: String
+    get() =
+        when (this) {
+            TerminalSessionState.Idle -> "Idle"
+            TerminalSessionState.AttestingDevice -> "AttestingDevice"
+            TerminalSessionState.FetchingConfig -> "FetchingConfig"
+            TerminalSessionState.InitializingReader -> "InitializingReader"
+            TerminalSessionState.Ready -> "Ready"
+            TerminalSessionState.OpeningPayment,
+            TerminalSessionState.WaitingForCard,
+            TerminalSessionState.ClosingPayment,
+            -> "Charging"
+            TerminalSessionState.SessionExpired -> "SessionExpired"
+            TerminalSessionState.Reinitializing -> "Reinitializing"
+            TerminalSessionState.PendingActivation -> "PendingActivation"
+            TerminalSessionState.Error -> "Failed"
+        }
