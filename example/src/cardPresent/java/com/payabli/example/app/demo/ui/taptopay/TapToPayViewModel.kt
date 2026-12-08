@@ -285,12 +285,13 @@ class TapToPayViewModel(
 
     /**
      * Runs what [PendingActivationPlan] decides for the session's activation ID: with "Activate automatically" on,
-     * fetches the code and activates; off, reports the ID and opens the sheet. Does nothing while work is running.
+     * fetches the code and activates; off, reports the ID and opens the sheet. Does nothing while work is running, or
+     * while a refusal has asked for setup: the session still reads waiting then, and only setup ends that.
      *
      * @param trigger why the screen is asking.
      */
     private fun evaluate(trigger: PendingActivationPlan.Trigger) {
-        if (_uiState.value.isWorking) return
+        if (_uiState.value.isWorking || _uiState.value.setupAskedAgain) return
         val pendingId = terminal.activationId()
         when (val step = activationPlan.step(pendingId, automaticActivation.enabled.value, trigger)) {
             is PendingActivationPlan.Step.ActivateAutomatically -> activateAutomatically(step)

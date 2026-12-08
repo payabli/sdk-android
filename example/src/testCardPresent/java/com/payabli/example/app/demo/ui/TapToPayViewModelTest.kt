@@ -530,6 +530,54 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `a typed code refused for setup stops the plan until the terminal is set up again`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val setting = AutomaticActivationSetting(initial = false)
+            val viewModel = model(terminal, automatic = false, activation = activation, setting = setting)
+            terminal.startPending()
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+            assertTrue(viewModel.uiState.value.setupAskedAgain)
+            assertEquals(TerminalSessionState.PendingActivation, terminal.sessionState.value)
+
+            setting.setEnabled(true)
+            viewModel.openActivation()
+
+            assertTrue("fetched a code for a device that has to be set up again", activation.issuedFor.isEmpty())
+            assertEquals(listOf("123456"), terminal.activationCodes)
+
+            viewModel.dismissActivation()
+            viewModel.enableTerminal()
+
+            assertEquals("setting up again did not resume the plan", listOf(PENDING_ID), activation.issuedFor)
+        }
+
+    @Test
+    fun `the switch turned on during a typed code refused for setup fetches nothing`() =
+        runTest {
+            val terminal =
+                PendingDeviceTerminal(
+                    refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true),
+                    activationHold = CompletableDeferred(),
+                )
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val setting = AutomaticActivationSetting(initial = false)
+            val viewModel = model(terminal, automatic = false, activation = activation, setting = setting)
+            terminal.startPending()
+
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+            setting.setEnabled(true)
+            terminal.activationHold?.complete(Unit)
+
+            assertTrue("fetched a code for a device that has to be set up again", activation.issuedFor.isEmpty())
+            assertFalse(viewModel.uiState.value.isActivationOpen)
+        }
+
+    @Test
     fun `with the switch off, the sheet opens only once the report has ended`() =
         runTest {
             val terminal = PendingDeviceTerminal()
