@@ -264,6 +264,37 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `a new setup clears a failed charge as well as its line`() =
+        runTest {
+            // The step reads the recorded failure, not the line, once the session is ready again, so clearing the
+            // line alone brought the old failure back under a step that is ready to run.
+            val viewModel = model(ScriptedTerminal(charge = Result.failure(coded("3017"))))
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+            assertNotNull(viewModel.uiState.value.chargeFailure)
+
+            viewModel.enableTerminal()
+
+            assertNull("the charge's failure outlived a new setup", viewModel.uiState.value.chargeFailure)
+        }
+
+    @Test
+    fun `a new setup keeps a charge's warning that the card may have been charged`() =
+        runTest {
+            // A setup says nothing about the payment the warning names, so it stays until the next charge.
+            val warned = TerminalFailure("a warning", RuntimeException("refused"), "3021", warnsOfCharge = true)
+            val viewModel = model(ScriptedTerminal(charge = Result.failure(warned)))
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            viewModel.enableTerminal()
+
+            val state = viewModel.uiState.value
+            assertEquals("✗ a warning", state.chargeFailure)
+            assertTrue(state.chargeWarns)
+        }
+
+    @Test
     fun `a step's line is not another step's`() =
         runTest {
             val viewModel = model()
@@ -354,17 +385,21 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `a failed charge's outcome survives a refused initialize, and the landing outranks it`() =
+    fun `a failed charge's warning survives a refused initialize, and the landing outranks it`() =
         runTest {
-            val viewModel = model(terminal = RefusedDeviceTerminal())
+            // A plain failure is cleared by the setup, as every step's line is. A warning that the card may have
+            // been charged is what has to survive it.
+            val warning = "This payment may have gone through. Check before charging again."
+            val refused = TerminalFailure(warning, RuntimeException("refused"), warnsOfCharge = true)
+            val viewModel = model(terminal = RefusedDeviceTerminal(chargeFailure = refused))
             viewModel.setAmount("12.34")
             viewModel.charge()
             viewModel.enableTerminal()
 
             val state = viewModel.uiState.value
-            assertNotNull("the charge's outcome was dropped", state.chargeFailure)
+            assertNotNull("the charge's warning was dropped", state.chargeFailure)
             assertEquals(
-                "This device isn't set up for Tap to Pay. Contact Payabli support with the device ID.",
+                "✗ $warning\nThis device isn't set up for Tap to Pay. Contact Payabli support with the device ID.",
                 chargeStepFailure(
                     state.chargeFailure,
                     state.session,

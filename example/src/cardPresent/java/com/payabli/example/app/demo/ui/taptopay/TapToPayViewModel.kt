@@ -321,6 +321,10 @@ class TapToPayViewModel(
             setupLine = if (action.setsUp) "" else setupLine,
             activationLine = if (action.setsUp || action == TerminalAction.Activate) "" else activationLine,
             chargeLine = if (action.setsUp || action == TerminalAction.Charge) "" else chargeLine,
+            // With the line, or the step reads the recorded failure again once the new session is ready. Not one
+            // that says the card was or may have been charged: that stays until the next charge, beside a reader
+            // refusal included, since a setup says nothing about the payment it names.
+            chargeFailure = if (action.setsUp && !chargeWarns) null else chargeFailure,
             closeLine = if (action == TerminalAction.Close) "" else closeLine,
             // The field names the payment the charge about to start takes, once it ends.
             closeTransactionId = if (action == TerminalAction.Charge) "" else closeTransactionId,
