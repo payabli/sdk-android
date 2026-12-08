@@ -15,11 +15,14 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.payabli.example.app.demo.ui.nav.PayabliDemoNavHost
 import com.payabli.example.app.demo.ui.nav.TopLevelDestination
 import com.payabli.example.app.demo.ui.theme.PayabliDemoTheme
+import com.payabli.sdk.core.model.PayabliCurrency
+import com.payabli.sdk.payin.form.PayInSummaryRows
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.math.BigDecimal
 
 /**
  * The screen reprices when the form changes instrument, the case the method-change callback exists for. No job
@@ -74,14 +77,14 @@ class SimpleCaptureRepricingInstrumentedTest {
 
         // The fee of the instrument the form opened on, and the total it rides inside.
         feeRow("0.30").performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText(TOTAL) and hasText("12.64") and !hasSetTextAction()).assertExists()
+        compose.onNode(hasText(TOTAL) and hasText(figure("12.64")) and !hasSetTextAction()).assertExists()
 
         compose.onNode(hasClickAction() and hasText(BANK_TAB)).performClick()
 
         // The fee moved with the instrument, and the card's figures are gone.
         feeRow("0.10").performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText(TOTAL) and hasText("12.44") and !hasSetTextAction()).assertExists()
-        compose.onNode(hasText(FEE) and hasText("0.30")).assertDoesNotExist()
+        compose.onNode(hasText(TOTAL) and hasText(figure("12.44")) and !hasSetTextAction()).assertExists()
+        feeRow("0.30").assertDoesNotExist()
     }
 
     @Test
@@ -106,11 +109,26 @@ class SimpleCaptureRepricingInstrumentedTest {
         awaitExists(SUBMIT)
 
         feeRow("0.10").performScrollTo().assertIsDisplayed()
-        compose.onNode(hasText(FEE) and hasText("0.30")).assertDoesNotExist()
+        feeRow("0.30").assertDoesNotExist()
     }
 
-    /** The summary row for the fee, read back from the operation rather than typed. */
-    private fun feeRow(figure: String) = compose.onNode(hasText(FEE) and hasText(figure) and !hasSetTextAction())
+    /**
+     * The summary row for the fee, read back from the operation rather than typed.
+     *
+     * @param amount the fee, in digits.
+     * @return the node whose texts are the fee's label and [amount] as the form writes it.
+     */
+    private fun feeRow(amount: String) =
+        compose.onNode(hasText(FEE) and hasText(figure(amount)) and !hasSetTextAction())
+
+    /**
+     * [amount] as the form writes it on a summary row. The screen names no currency, so the form draws USD.
+     *
+     * @param amount the figure, in digits.
+     * @return [amount] in the device's locale, with the USD symbol.
+     */
+    private fun figure(amount: String): String =
+        PayInSummaryRows.formattedAmount(BigDecimal(amount), PayabliCurrency.USD)
 
     /**
      * Waits for the node to compose, without requiring it to be on screen.
