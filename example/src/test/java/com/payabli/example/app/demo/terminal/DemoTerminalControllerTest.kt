@@ -281,6 +281,29 @@ class DemoTerminalControllerTest {
             )
         }
 
+    // --- close ---
+
+    @Test
+    fun `closing a payment it took succeeds`() =
+        runTest {
+            val terminal = controller()
+            terminal.ready()
+            val receipt = terminal.charge(BigDecimal("1.00")).getOrThrow()
+
+            assertTrue(terminal.close(receipt.paymentTransactionId).isSuccess)
+        }
+
+    @Test
+    fun `closing a payment it never took fails, so the failure path is reachable from the screen`() =
+        runTest {
+            val terminal = controller()
+            terminal.ready()
+            terminal.charge(BigDecimal("1.00"))
+
+            assertTrue(terminal.close("demo-txn-0002").isFailure)
+            assertTrue(terminal.close("not-a-payment").isFailure)
+        }
+
     // --- activation ---
 
     @Test

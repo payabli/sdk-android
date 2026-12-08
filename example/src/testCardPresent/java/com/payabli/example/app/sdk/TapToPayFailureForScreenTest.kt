@@ -156,6 +156,15 @@ class TapToPayFailureForScreenTest {
     }
 
     @Test
+    fun `a failure keeps the payment it names, so the screen can offer to close it`() {
+        val failure = PayabliGenericException(PayabliErrorType.PAYMENT_NOT_CLOSED, "a reason")
+
+        assertEquals("txn-2", failure.forScreen(TapToPayCapture.CHARGED, paymentTransId = "txn-2").paymentTransId)
+        assertEquals("txn-3", failure.forScreen(TapToPayCapture.NOT_CHARGED, paymentTransId = "txn-3").paymentTransId)
+        assertNull(failure.forScreen(TapToPayCapture.UNKNOWN, paymentTransId = null).paymentTransId)
+    }
+
+    @Test
     fun `an uncharged ineligible device keeps its own line`() {
         val shown =
             PayabliGenericException(PayabliErrorType.DEVICE_OS_UNSUPPORTED, "a reason")

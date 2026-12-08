@@ -136,6 +136,9 @@ class TapToPayTerminal(
         return activated
     }
 
+    override suspend fun close(paymentTransId: String): Result<Unit> =
+        attempt { terminal().closeCapturedCharge(paymentTransId) }
+
     override fun activationId(): String? =
         (terminal?.sessionState?.value as? TapToPaySessionState.PendingActivation)?.activationId
 
@@ -258,7 +261,8 @@ internal fun PayabliException.forScreen(): TerminalFailure =
  * its `reason`, which is the service's text. The code stays on the cause, in the failure's `toString`.
  *
  * @param capture whether the card was charged.
- * @param paymentTransId the payment the failure belongs to, shown with a charged or may-have-been-charged line.
+ * @param paymentTransId the payment the failure belongs to, shown with a charged or may-have-been-charged line, and
+ *   kept on the failure whatever the capture, so the screen can offer to close it.
  * @return the failure in this app's words.
  */
 internal fun PayabliException.forScreen(
@@ -272,6 +276,7 @@ internal fun PayabliException.forScreen(
         code.toString(),
         asksForSetup = type == PayabliErrorType.DEVICE_NOT_PENDING,
         warnsOfCharge = charge != null,
+        paymentTransId = paymentTransId,
     )
 }
 

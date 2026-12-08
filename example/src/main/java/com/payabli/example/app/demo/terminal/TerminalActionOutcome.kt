@@ -3,7 +3,7 @@ package com.payabli.example.app.demo.terminal
 import com.payabli.example.app.demo.flow.StepStatus
 
 /**
- * The four things the Tap to pay screen can ask the terminal to do.
+ * The things the Tap to pay screen can ask the terminal to do.
  *
  * @property step the step a failure names in the log, in this app's words.
  */
@@ -14,6 +14,7 @@ enum class TerminalAction(
     Reinitialize("setup"),
     Charge("charge"),
     Activate("activation"),
+    Close("close"),
     ;
 
     /** Whether this action sets the terminal up. */
@@ -29,7 +30,7 @@ enum class TerminalAction(
 object TerminalActionOutcome {
     /**
      * @param action the action that succeeded.
-     * @param detail the payment's transaction ID for a charge, and unused otherwise.
+     * @param detail the payment's transaction ID for a charge or a close, and unused otherwise.
      * @return the step's success line.
      */
     fun success(
@@ -40,6 +41,7 @@ object TerminalActionOutcome {
             TerminalAction.Initialize, TerminalAction.Reinitialize -> "✓ Reader ready"
             TerminalAction.Activate -> "✓ Device activated"
             TerminalAction.Charge -> "✓ Charged · txn $detail"
+            TerminalAction.Close -> "✓ Closed · txn $detail"
         }
 
     /**

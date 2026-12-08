@@ -116,7 +116,7 @@ fun TapToPayScreen(
                     onCheck = actions.onProbeToken,
                     enabled = !state.isWorking,
                 )
-                StepLine(
+                OutcomeLine(
                     TerminalActionOutcome.stepLine(steps[1].status, state.setupLine) {
                         state.activationFailure.takeIf { state.setupAskedAgain }
                             ?: sessionFailureReason(state.session, state.failureReason, state.deviceFailure)
@@ -134,7 +134,7 @@ fun TapToPayScreen(
                     enabled = !state.isWorking,
                 )
                 Caption("Payabli issues the code.")
-                StepLine(
+                OutcomeLine(
                     TerminalActionOutcome.stepLine(steps[2].status, state.activationLine) {
                         state.activationFailure.orEmpty()
                     },
@@ -147,7 +147,7 @@ fun TapToPayScreen(
                 PaymentBlock(state, actions.onAmountChange, actions.onCharge)
                 // A failed charge step always reads the session too: an ineligible landing outranks the
                 // charge's own outcome, since the landing is the current failure.
-                StepLine(
+                OutcomeLine(
                     if (steps[3].status == StepStatus.Failed) {
                         chargeStepFailure(
                             state.chargeFailure,
@@ -163,6 +163,8 @@ fun TapToPayScreen(
             }
         }
 
+        CloseSection(state, actions.onCloseTransactionIdChange, actions.onClose)
+
         LogSection(state.log, actions.onClearLog)
     }
 
@@ -172,11 +174,11 @@ fun TapToPayScreen(
 }
 
 /**
- * A step's own result, under the step, so a failure states its reason where it happened. A failure reads in
- * the error colour, and the line is selectable so a transaction ID can be copied.
+ * An action's own result, under the controls that ran it, so a failure states its reason where it happened.
+ * A failure reads in the error colour, and the line is selectable so a transaction ID can be copied.
  */
 @Composable
-private fun StepLine(text: String) {
+private fun OutcomeLine(text: String) {
     if (text.isEmpty()) return
     SelectionContainer {
         Text(
@@ -221,6 +223,38 @@ private fun PaymentBlock(
         if (!state.isReady && !state.session.isCharging) {
             Caption("Set up the terminal first. Charging needs a prepared reader.")
         }
+    }
+}
+
+/**
+ * Closes a payment by its transaction ID. The close runs whatever the session's state, so it is a section and
+ * not a step. The field starts from the last charge.
+ */
+@Composable
+private fun CloseSection(
+    state: TapToPayUiState,
+    onTransactionIdChange: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
+        SectionHeader(title = "Close a payment")
+        OutlinedTextField(
+            value = state.closeTransactionId,
+            onValueChange = onTransactionIdChange,
+            label = { Text("Transaction ID") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+            // Left editable while an action runs, the ID on screen can stop matching the one being closed.
+            enabled = !state.isWorking,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        BorderedButton(
+            text = "Close payment",
+            icon = DemoIcons.ClosePayment,
+            onClick = onClose,
+            enabled = !state.isWorking && state.closeTransactionId.isNotBlank(),
+        )
+        OutcomeLine(state.closeLine)
     }
 }
 
@@ -336,6 +370,7 @@ private fun TapToPayScreenPreview() {
                     setupLine = "✓ Reader ready",
                     activationLine = "✓ Device activated",
                     chargeLine = "✓ Charged · txn demo-txn-0001",
+                    closeTransactionId = "demo-txn-0001",
                     log =
                         TerminalLog()
                             .add("PendingActivation")

@@ -50,6 +50,13 @@ interface TerminalController {
     suspend fun activateDevice(activationCode: String): Result<Unit>
 
     /**
+     * Send the close for a payment by its transaction ID, whatever the session's state.
+     *
+     * @param paymentTransId the payment to close.
+     */
+    suspend fun close(paymentTransId: String): Result<Unit>
+
+    /**
      * The id a merchant's backend sends to request this device's activation code. Null unless the session
      * is waiting for one.
      */

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.TapAndPlay
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Warning
@@ -47,6 +48,7 @@ object DemoIcons {
     val CheckToken: ImageVector get() = Icons.Filled.VpnKey
     val CheckHealth: ImageVector get() = Icons.Filled.MonitorHeart
     val Charge: ImageVector get() = Icons.Filled.TapAndPlay
+    val ClosePayment: ImageVector get() = Icons.Filled.Verified
     val Activate: ImageVector get() = Icons.Filled.GppGood
     val Reinitialize: ImageVector get() = Icons.Filled.Refresh
     val StartOver: ImageVector get() = Icons.Filled.RestartAlt

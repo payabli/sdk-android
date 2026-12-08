@@ -24,6 +24,7 @@ import java.math.BigDecimal
  * live:
  *  - [charge] fails on an amount that is not greater than zero.
  *  - [activateDevice] fails on [REJECTED_ACTIVATION_CODE].
+ *  - [close] fails on a transaction ID no charge here returned.
  *
  * The device starts unregistered, so [initialize] stops at [TerminalSessionState.PendingActivation]
  * and the activation step is asked for. Going straight to ready left that step deriving
@@ -54,6 +55,9 @@ class DemoTerminalController(
     override val deviceFailure: StateFlow<String?> = MutableStateFlow(null).asStateFlow()
 
     private var chargeCounter = 0
+
+    /** Every transaction ID a charge returned, which are the payments [close] can find. */
+    private val issued = mutableSetOf<String>()
 
     /** A merchant registers a device once. Until then, starting the terminal asks for a code. */
     private var activated = false
@@ -90,7 +94,9 @@ class DemoTerminalController(
             if (_sessionState.value.isCharging) setState(TerminalSessionState.Ready)
         }
         chargeCounter += 1
-        return Result.success(ChargeReceipt("demo-txn-%04d".format(chargeCounter)))
+        val paymentTransId = "demo-txn-%04d".format(chargeCounter)
+        issued += paymentTransId
+        return Result.success(ChargeReceipt(paymentTransId))
     }
 
     override suspend fun activateDevice(activationCode: String): Result<Unit> {
@@ -101,6 +107,15 @@ class DemoTerminalController(
         activated = true
         step(TerminalSessionState.Ready)
         return Result.success(Unit)
+    }
+
+    override suspend fun close(paymentTransId: String): Result<Unit> {
+        delay(stepDelayMillis)
+        return if (paymentTransId in issued) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalArgumentException("No payment has that transaction ID"))
+        }
     }
 
     override fun activationId(): String? =

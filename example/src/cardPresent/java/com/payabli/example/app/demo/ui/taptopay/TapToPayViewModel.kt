@@ -40,6 +40,13 @@ data class TapToPayUiState(
     val activationLine: String = "",
     /** The last charge's ✓ or ✗ line, shown under its step. A success carries the payment's transaction ID. */
     val chargeLine: String = "",
+    /**
+     * The ID the close sends. A charge clears it as it starts, and fills it with the payment it took or the
+     * one its failure names.
+     */
+    val closeTransactionId: String = "",
+    /** The last close's ✓ or ✗ line. */
+    val closeLine: String = "",
     val tokenProbeText: String = "",
     /** The SDK's session state names and the lines failed steps left, newest first. */
     val log: TerminalLog = TerminalLog(),
@@ -90,7 +97,7 @@ data class TapToPayUiState(
     val isWorking: Boolean get() = workingAction != null || isProbingToken
 
     /**
-     * Never [chargeLine], which carries the payment's identifier once a charge succeeds.
+     * Never [chargeLine], [closeTransactionId] or [closeLine], which carry a payment's identifier.
      *
      * A data class prints every property it holds, and this one reaches assertion failures and crash
      * reports without passing anything that redacts. Both the SDK's result and this app's receipt withhold
@@ -150,6 +157,20 @@ class TapToPayViewModel(
     fun openActivation() = _uiState.update { it.copy(isActivationOpen = true, activationId = terminal.activationId()) }
 
     fun dismissActivation() = _uiState.update { it.copy(isActivationOpen = false) }
+
+    fun setCloseTransactionId(text: String) = _uiState.update { it.copy(closeTransactionId = text) }
+
+    /**
+     * Closes the payment the field names. One more action through [run], so it cannot start beside a charge.
+     * A failure is logged and a success is not.
+     */
+    fun close() {
+        val paymentTransId = _uiState.value.closeTransactionId.trim()
+        if (paymentTransId.isEmpty()) return
+        run(TerminalAction.Close) {
+            terminal.close(paymentTransId).map { paymentTransId }
+        }
+    }
 
     fun clearLog() = _uiState.update { it.copy(log = it.log.cleared()) }
 
@@ -239,6 +260,13 @@ class TapToPayViewModel(
                     setupLine = if (action.setsUp) outcome else it.setupLine,
                     activationLine = if (action == TerminalAction.Activate) outcome else it.activationLine,
                     chargeLine = if (action == TerminalAction.Charge) outcome else it.chargeLine,
+                    closeLine = if (action == TerminalAction.Close) outcome else it.closeLine,
+                    closeTransactionId =
+                        if (action == TerminalAction.Charge) {
+                            result.getOrElse { failure -> (failure as? TerminalFailure)?.paymentTransId.orEmpty() }
+                        } else {
+                            it.closeTransactionId
+                        },
                     workingAction = null,
                     // An activation attempt moves this either way, and a setup clears a refusal that asked for one.
                     // Nothing else does, so a later failure elsewhere is not reported by the activation step.
@@ -277,6 +305,9 @@ class TapToPayViewModel(
             setupLine = if (action.setsUp) "" else setupLine,
             activationLine = if (action.setsUp || action == TerminalAction.Activate) "" else activationLine,
             chargeLine = if (action.setsUp || action == TerminalAction.Charge) "" else chargeLine,
+            closeLine = if (action == TerminalAction.Close) "" else closeLine,
+            // The field names the payment the charge about to start takes, once it ends.
+            closeTransactionId = if (action == TerminalAction.Charge) "" else closeTransactionId,
         )
 
     companion object {

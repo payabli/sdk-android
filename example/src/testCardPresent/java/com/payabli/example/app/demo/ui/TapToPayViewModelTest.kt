@@ -14,6 +14,7 @@ import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.terminal.chargeStepFailure
 import com.payabli.example.app.demo.ui.taptopay.TapToPayViewModel
 import com.payabli.example.app.sdk.DemoEnvironment
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -533,7 +534,154 @@ class TapToPayViewModelTest {
             assertTrue(viewModel.uiState.value.log.isEmpty)
         }
 
-    private fun coded(code: String) = TerminalFailure("a line", RuntimeException("refused"), code)
+    private fun coded(
+        code: String,
+        paymentTransId: String? = null,
+    ) = TerminalFailure("a line", RuntimeException("refused"), code, paymentTransId = paymentTransId)
+
+    // --- closing a payment ---
+
+    @Test
+    fun `a close by ID that succeeds says so and adds no log line`() =
+        runTest {
+            val terminal = ScriptedTerminal()
+            val viewModel = model(terminal)
+
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+
+            assertEquals(listOf("txn-0009"), terminal.closed)
+            assertEquals("✓ Closed · txn txn-0009", viewModel.uiState.value.closeLine)
+            assertTrue("a successful close was logged", viewModel.uiState.value.log.isEmpty)
+        }
+
+    @Test
+    fun `a close that fails puts its code first in the log and shows its failure`() =
+        runTest {
+            val terminal = ScriptedTerminal(close = Result.failure(coded("3046")))
+            val viewModel = model(terminal)
+            terminal.names.emit("Ready")
+
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+
+            assertEquals(listOf("close failed · code=3046", "Ready"), viewModel.uiState.value.log.entries)
+            assertEquals("✗ a line", viewModel.uiState.value.closeLine)
+        }
+
+    @Test
+    fun `a close sends the ID without the space around it`() =
+        runTest {
+            val terminal = ScriptedTerminal()
+            val viewModel = model(terminal)
+
+            viewModel.setCloseTransactionId("  txn-0009 ")
+            viewModel.close()
+
+            assertEquals(listOf("txn-0009"), terminal.closed)
+            assertEquals("✓ Closed · txn txn-0009", viewModel.uiState.value.closeLine)
+        }
+
+    @Test
+    fun `a blank ID closes nothing`() =
+        runTest {
+            val terminal = ScriptedTerminal()
+            val viewModel = model(terminal)
+
+            viewModel.setCloseTransactionId("   ")
+            viewModel.close()
+
+            assertEquals(emptyList<String>(), terminal.closed)
+            assertEquals("", viewModel.uiState.value.closeLine)
+        }
+
+    @Test
+    fun `a close does not start while another action is running`() =
+        runTest {
+            val held = CompletableDeferred<Result<ChargeReceipt>>()
+            val terminal = ScriptedTerminal(heldCharge = held)
+            val viewModel = model(terminal)
+            viewModel.setAmount("1.00")
+            viewModel.charge()
+
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+            held.complete(Result.success(ChargeReceipt("txn-0001")))
+
+            assertEquals(emptyList<String>(), terminal.closed)
+        }
+
+    @Test
+    fun `a charge that succeeds fills the close field with its transaction ID`() =
+        runTest {
+            val viewModel = model()
+            viewModel.readyTerminal()
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            assertEquals("demo-txn-0001", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `a charge that fails naming a payment fills the close field with it`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal(charge = Result.failure(coded("3047", paymentTransId = "txn-0007"))))
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            assertEquals("txn-0007", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `a charge that fails naming no payment leaves the close field empty`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal(charge = Result.failure(coded("3020"))))
+            viewModel.setCloseTransactionId("txn-earlier")
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            assertEquals("", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `a charge clears the close field as it starts`() =
+        runTest {
+            val held = CompletableDeferred<Result<ChargeReceipt>>()
+            val viewModel = model(ScriptedTerminal(heldCharge = held))
+            viewModel.setCloseTransactionId("txn-earlier")
+            viewModel.setAmount("12.34")
+
+            viewModel.charge()
+
+            assertEquals("", viewModel.uiState.value.closeTransactionId)
+            held.complete(Result.success(ChargeReceipt("txn-0001")))
+            assertEquals("txn-0001", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `an amount that will not parse leaves the close field alone, since no charge started`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal())
+            viewModel.setCloseTransactionId("txn-earlier")
+            viewModel.setAmount("twelve pounds")
+            viewModel.charge()
+
+            assertEquals("txn-earlier", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `the screen's state never prints the payment being closed`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal())
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+
+            assertFalse(
+                viewModel.uiState.value
+                    .toString()
+                    .contains("txn-0009"),
+            )
+        }
 
     // --- the token probe ---
 
@@ -585,16 +733,27 @@ private class RefusedDeviceTerminal(
     override suspend fun activateDevice(activationCode: String): Result<Unit> =
         Result.failure(RuntimeException("not reached"))
 
+    override suspend fun close(paymentTransId: String): Result<Unit> = Result.failure(RuntimeException("not reached"))
+
     override fun activationId(): String? = null
 }
 
-/** A terminal whose every action answers what the test set, and whose state names the test emits. */
+/**
+ * A terminal whose every action answers what the test set, and whose state names the test emits.
+ *
+ * @param heldCharge when set, a charge waits for it, so a test can look at the screen mid-charge.
+ */
 private class ScriptedTerminal(
     private val setup: Result<Unit> = Result.success(Unit),
     private val activation: Result<Unit> = Result.success(Unit),
     private val charge: Result<ChargeReceipt> = Result.success(ChargeReceipt("txn-0001")),
+    private val close: Result<Unit> = Result.success(Unit),
+    private val heldCharge: CompletableDeferred<Result<ChargeReceipt>>? = null,
 ) : TerminalController {
     val names = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
+
+    /** Every ID a close was sent for, in order. */
+    val closed = mutableListOf<String>()
 
     override val sessionStateNames: Flow<String> = names
     override val sessionState: StateFlow<TerminalSessionState> = MutableStateFlow(TerminalSessionState.Idle)
@@ -604,9 +763,14 @@ private class ScriptedTerminal(
 
     override suspend fun initialize(): Result<Unit> = setup
 
-    override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> = charge
+    override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> = heldCharge?.await() ?: charge
 
     override suspend fun activateDevice(activationCode: String): Result<Unit> = activation
+
+    override suspend fun close(paymentTransId: String): Result<Unit> {
+        closed += paymentTransId
+        return close
+    }
 
     override fun activationId(): String? = null
 }
