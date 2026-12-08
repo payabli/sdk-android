@@ -79,8 +79,8 @@ fun TapToPayScreen(
                 state.failureReason == TerminalFailureReason.DeviceIneligible &&
                     state.readiness != Readiness.NotAvailable,
         )
-    // While the screen offers recovery, the full setup is the way forward, so steps 2 and 3 offer nothing
-    // beside it.
+    // While the screen offers recovery, the full setup is the way forward, so neither the setup button nor
+    // Activate is offered beside it.
     val recovery = TerminalSteps.recovery(state.readiness, state.session, state.failureReason)
 
     DemoScreen(
@@ -117,13 +117,15 @@ fun TapToPayScreen(
                         onClick = actions.onEnable,
                         enabled = !state.isWorking,
                     )
-                    TokenCheckStep(
-                        text = state.tokenProbeText,
-                        isChecking = state.isProbingToken,
-                        onCheck = actions.onProbeToken,
-                        enabled = !state.isWorking,
-                    )
                 }
+                // A diagnostic, not a way forward, so it stays beside Recovery: an errored session is when the
+                // token server is most worth asking about.
+                TokenCheckStep(
+                    text = state.tokenProbeText,
+                    isChecking = state.isProbingToken,
+                    onCheck = actions.onProbeToken,
+                    enabled = !state.isWorking,
+                )
                 OutcomeLine(
                     TerminalActionOutcome.stepLine(steps[1].status, state.setupLine) {
                         state.activationFailure.takeIf { state.setupAskedAgain }

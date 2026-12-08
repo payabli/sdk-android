@@ -22,7 +22,8 @@ import org.junit.runner.RunWith
  * What steps 2 and 3 offer while the screen offers Recovery.
  *
  * Whether Recovery applies is a pure function, covered on the JVM. What is covered here is what the screen does
- * with it: the full setup is the way forward, so neither the setup button nor Activate is offered beside it.
+ * with it: the full setup is the way forward, so neither the setup button nor Activate is offered beside it, and
+ * the token check, which is a diagnostic, stays.
  * Each case is asserted beside the one where the same step does offer its control, since only the pair shows the
  * control was hidden by Recovery and not by the step's status.
  *
@@ -40,6 +41,21 @@ class TapToPayScreenRecoveryInstrumentedTest {
 
         compose.onAllNodes(control(RUN_FULL_SETUP)).assertCountEquals(1)
         compose.onAllNodes(control(SET_UP)).assertCountEquals(0)
+    }
+
+    @Test
+    fun recoveryKeepsTheTokenCheck() {
+        // A diagnostic, not a way forward: an errored session is when the token server is worth asking about, and
+        // the iOS sample keeps it in step 2 whatever the next action is.
+        show(
+            state().copy(
+                session = TerminalSessionState.Error,
+                failureReason = TerminalFailureReason.ServiceUnavailable,
+            ),
+        )
+
+        compose.onAllNodes(control(RUN_FULL_SETUP)).assertCountEquals(1)
+        compose.onAllNodes(control(CHECK_TOKEN)).assertCountEquals(1)
     }
 
     @Test
@@ -107,5 +123,6 @@ class TapToPayScreenRecoveryInstrumentedTest {
         const val SET_UP = "Set up the terminal"
         const val ACTIVATE = "Activate this device"
         const val RUN_FULL_SETUP = "Run full setup"
+        const val CHECK_TOKEN = "Check token endpoint"
     }
 }
