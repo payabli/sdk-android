@@ -9,7 +9,6 @@ package com.payabli.example.app.demo.ui.taptopay
 data class ActivationCodeEntry private constructor(
     val digits: String,
 ) {
-    /** Whether the code can be sent. */
     val isComplete: Boolean get() = digits.length == LENGTH
 
     /**
@@ -24,7 +23,6 @@ data class ActivationCodeEntry private constructor(
     override fun toString(): String = "ActivationCodeEntry(${digits.length} of $LENGTH digits)"
 
     companion object {
-        /** How many digits an activation code has. */
         const val LENGTH: Int = 6
 
         /**

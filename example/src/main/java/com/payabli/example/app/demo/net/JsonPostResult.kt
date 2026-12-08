@@ -3,7 +3,7 @@ package com.payabli.example.app.demo.net
 /** What the token server answered to a JSON POST, or why nothing answered. */
 internal sealed interface JsonPostResult {
     /**
-     * The server answered.
+     * The server answered, with any status, a failure included.
      *
      * @property status the HTTP status.
      * @property body the response body, empty when there was none or it was over the size limit.

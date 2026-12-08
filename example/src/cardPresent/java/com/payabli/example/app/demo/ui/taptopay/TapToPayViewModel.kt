@@ -37,7 +37,6 @@ data class TapToPayUiState(
     val configuration: DemoConfiguration,
     val tokenServer: TokenServerTarget,
     val amountText: String = "1.00",
-    /** The code in the activation sheet's boxes. */
     val codeEntry: ActivationCodeEntry = ActivationCodeEntry.of(""),
     val resultText: String = "",
     val tokenProbeText: String = "",
@@ -84,9 +83,8 @@ data class TapToPayUiState(
     val activationNote: String = "",
     /** The line under the activation sheet's boxes. */
     val sheetMessage: String = "",
-    /** The sheet's **Get activation code** request is in flight. */
+    /** Set by the sheet's **Get activation code** alone. The automatic fetch runs under [workingAction]. */
     val isFetchingCode: Boolean = false,
-    /** The activation ID is being reported to the token server. */
     val isReportingId: Boolean = false,
     /**
      * Which terminal action is in flight, or null.

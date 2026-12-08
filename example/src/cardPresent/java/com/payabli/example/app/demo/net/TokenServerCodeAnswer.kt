@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 /** The token server's answer to a request for an activation code. */
 sealed interface TokenServerCodeAnswer {
     /**
-     * The code issued.
+     * A non-empty code from a success status, not yet checked for six digits.
      *
      * @property code the code as text, so a leading zero survives.
      */
@@ -19,7 +19,7 @@ sealed interface TokenServerCodeAnswer {
     }
 
     /**
-     * No code.
+     * Anything else: a failure status, a success without a code, or no answer at all.
      *
      * @property line why: `HTTP <status>`, then the server's detail when it gave one, or the transport's words.
      */
