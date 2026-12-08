@@ -21,6 +21,7 @@ export function redactSensitiveText(value) {
       /("(?:access_token|accessToken|token|clientSecret|client_secret|secret)"\s*:\s*)"[^"]*"/gi,
       '$1"[REDACTED]"'
     )
+    .replace(/("(?:code|activationCode)"\s*:\s*)"[^"]*"/gi, '$1"[REDACTED]"')
     .replace(
       /((?:access_token|accessToken|token|clientSecret|client_secret|secret)=)[^\s&]+/gi,
       "$1[REDACTED]"
