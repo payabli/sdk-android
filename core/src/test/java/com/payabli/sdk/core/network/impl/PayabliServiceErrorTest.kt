@@ -2,8 +2,10 @@ package com.payabli.sdk.core.network.impl
 
 import com.payabli.sdk.core.auth.testAuth
 import com.payabli.sdk.core.logging.LogCategory
+import com.payabli.sdk.core.logging.LogLevel
 import com.payabli.sdk.core.logging.RecordingLogSink
 import com.payabli.sdk.core.logging.impl.DefaultSdkLogger
+import com.payabli.sdk.core.logging.impl.ThrowableRenderer
 import com.payabli.sdk.core.model.PayabliDeclineException
 import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
@@ -235,5 +237,31 @@ class PayabliServiceErrorTest {
             val logged = sink.records.joinToString("\n") { it.message }
             assertTrue(logged.contains("errorCode=NETWORK_ERROR"))
             assertFalse(logged.contains("9999999999"))
+        }
+
+    @Test
+    fun `a transport failure logs each exception's type and none of its messages`() =
+        runTest {
+            val failure =
+                failureFrom {
+                    service(closedPortBaseUrl()).execute(
+                        PayabliRequest(HttpMethod.GET, "/api/v2/MoneyIn/details/9999999999", route = "/api/v2/MoneyIn/details/{transId}"),
+                    )
+                }
+            val chain =
+                generateSequence(
+                    failure.cause,
+                ) { it.cause }.take(ThrowableRenderer.MAX_CAUSE_DEPTH + 1).toList()
+            val messages = chain.mapNotNull { it.message?.takeIf(String::isNotEmpty) }
+            assertTrue("the platform gave no message to withhold", messages.isNotEmpty())
+
+            val logged = sink.records.single { it.level == LogLevel.ERROR }.message
+
+            assertTrue(logged, logged.contains("method=GET"))
+            assertTrue(logged, logged.contains("route=/api/v2/MoneyIn/details/{transId}"))
+            assertFalse(logged, logged.contains("9999999999"))
+            assertTrue(logged, logged.contains("errorCode=NETWORK_ERROR"))
+            chain.forEach { assertTrue(logged, logged.contains(it.javaClass.name)) }
+            messages.forEach { assertFalse("logged \"$it\": $logged", logged.contains(it)) }
         }
 }
