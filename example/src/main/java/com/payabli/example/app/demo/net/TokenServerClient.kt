@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
@@ -80,6 +81,51 @@ class TokenServerClient(
     suspend fun probeHealth(): TokenServerProbe =
         request(target.healthUrl, method = "GET") { TokenServerProbe.Ok("healthy") }
 
+    /**
+     * Posts [body] as JSON to [path] on the token server and returns what it answered, parsing nothing.
+     *
+     * Never throws: an address that is not http, a port out of range and a refused connection are each
+     * [JsonPostResult.Unreachable].
+     *
+     * @param path the route from the server's root, such as `/payabli/activation-code`.
+     * @param body the request body.
+     * @param timeoutMillis the connect timeout and the read timeout, each.
+     * @return the status and body the server answered with, or why nothing answered.
+     */
+    internal suspend fun postJson(
+        path: String,
+        body: JsonObject,
+        timeoutMillis: Int,
+    ): JsonPostResult =
+        withContext(ioDispatcher) {
+            val url = target.baseUrl + path
+            var connection: HttpURLConnection? = null
+            try {
+                val opened = URL(url).openConnection()
+                if (opened !is HttpURLConnection) {
+                    return@withContext JsonPostResult.Unreachable("$url is not an http or https address.")
+                }
+                connection = opened
+                opened.requestMethod = "POST"
+                opened.connectTimeout = timeoutMillis
+                opened.readTimeout = timeoutMillis
+                opened.doOutput = true
+                opened.setRequestProperty("Content-Type", "application/json")
+                opened.outputStream.use { it.write(json.encodeToString(JsonObject.serializer(), body).toByteArray()) }
+                val status = opened.responseCode
+                // `errorStream` is null when a failing status carries no body.
+                val stream = if (status in SUCCESS_RANGE) opened.inputStream else opened.errorStream
+                JsonPostResult.Answered(status, stream?.use { readBounded(it) }.orEmpty())
+            } catch (e: IOException) {
+                JsonPostResult.Unreachable(e.message ?: e.javaClass.simpleName)
+            } catch (e: RuntimeException) {
+                // A port out of range arrives as a RuntimeException wrapping the cause that names the port.
+                JsonPostResult.Unreachable(e.cause?.message ?: e.message ?: e.javaClass.simpleName)
+            } finally {
+                connection?.disconnect()
+            }
+        }
+
     private suspend fun request(
         url: String,
         method: String,
@@ -147,15 +193,11 @@ class TokenServerClient(
     }
 
     /**
-     * Reads at most [MAX_BODY_BYTES], returning null rather than growing without limit.
+     * Reads at most [MAX_BODY_BYTES], so a host that is not the token server cannot exhaust the heap.
+     * Hand-rolled because `InputStream.readNBytes` is API 33, above this module's floor.
      *
-     * An unbounded read lets a misconfigured or hostile token host exhaust the app's heap before any
-     * of this ever looks at the body, which is the reasoning `PayabliService.readBounded` records for
-     * the same shape in the SDK's own transport. Hand-rolled for the same reason it is there:
-     * `InputStream.readNBytes` is the right primitive and it is API 33, above this module's floor.
-     *
-     * The limit is generous against what this route returns, which is one JSON object carrying one
-     * token, so reaching it means the host is not the token server.
+     * @param stream the response body.
+     * @return the body as UTF-8 text, or null when it is over the limit.
      */
     private fun readBounded(stream: InputStream): String? {
         val sink = ByteArrayOutputStream()
