@@ -154,7 +154,14 @@ fun TapToPayScreen(
             }
         }
 
-        StepRow(index = 4, step = steps[3], repeatable = true) {
+        StepRow(
+            index = 4,
+            step = steps[3],
+            repeatable = true,
+            // A charge that fails can also stop the session, which blocks this step and hides its controls. A
+            // warning that the card was or may have been charged stays: it is about a payment, not the session.
+            notice = { if (state.chargeWarns) OutcomeLine(state.chargeFailure.orEmpty()) },
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
                 PaymentBlock(state, actions.onAmountChange, actions.onCharge)
                 // A failed charge step always reads the session too: an ineligible landing outranks the

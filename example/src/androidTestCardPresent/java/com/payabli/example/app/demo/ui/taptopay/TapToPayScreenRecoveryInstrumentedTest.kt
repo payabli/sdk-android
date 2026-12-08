@@ -96,6 +96,36 @@ class TapToPayScreenRecoveryInstrumentedTest {
         compose.onAllNodes(control(RUN_FULL_SETUP)).assertCountEquals(0)
     }
 
+    @Test
+    fun aChargeThatMayHaveGoneThroughStillSaysSoWhileTheSessionIsRecovered() {
+        // A charge that fails can also stop the session. Step 4 is then blocked, which hides its controls, and
+        // the warning about the payment it names must not go with them.
+        show(
+            state().copy(
+                session = TerminalSessionState.SessionExpired,
+                chargeFailure = "✗ $WARNING",
+                chargeWarns = true,
+            ),
+        )
+
+        compose.onAllNodes(control(RUN_FULL_SETUP)).assertCountEquals(1)
+        compose.onAllNodes(hasText(WARNING, substring = true)).assertCountEquals(1)
+    }
+
+    @Test
+    fun aPlainChargeFailureIsNotShownUnderABlockedStep() {
+        // The pair to the warning: a declined charge says nothing a blocked step needs, so it stays hidden.
+        show(
+            state().copy(
+                session = TerminalSessionState.SessionExpired,
+                chargeFailure = "✗ $DECLINED",
+                chargeWarns = false,
+            ),
+        )
+
+        compose.onAllNodes(hasText(DECLINED, substring = true)).assertCountEquals(0)
+    }
+
     private fun control(text: String): SemanticsMatcher = hasText(text) and hasClickAction()
 
     private fun show(state: TapToPayUiState) {
@@ -124,5 +154,7 @@ class TapToPayScreenRecoveryInstrumentedTest {
         const val ACTIVATE = "Activate this device"
         const val RUN_FULL_SETUP = "Run full setup"
         const val CHECK_TOKEN = "Check token endpoint"
+        const val WARNING = "This payment may have gone through. Check before charging again."
+        const val DECLINED = "The payment was declined."
     }
 }
