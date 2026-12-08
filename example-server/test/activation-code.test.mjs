@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, test } from "node:test";
 
 import { forgetReportedActivationIds, reportActivationId } from "../lib/activation-ids.mjs";
 import { requestActivationCode } from "../lib/card-present.mjs";
-import { LocalTokenServerError, publicErrorMessage, redactSensitiveText } from "../lib/errors.mjs";
+import { describeUpstreamBody, LocalTokenServerError, publicErrorMessage, redactSensitiveText } from "../lib/errors.mjs";
 
 // The upstream is a stub of fetch that records each path it is asked for. answerEveryRequestWith
 // answers every one with the same envelope; answerByPath answers each by its path and records the
@@ -176,7 +176,13 @@ describe("an activation code in a failed challenge", () => {
   for (const [shape, body, code] of [
     ["a number", JSON.stringify({ responseData: { code: 654321 } }), "654321"],
     ["text that is not JSON", '{"responseData":{"code":"012345"', "012345"],
-    ["text cut off inside the code", '{"responseData":{"activationCode":"0123', "0123"]
+    ["text cut off inside the code", '{"responseData":{"activationCode":"0123', "0123"],
+    ["a key and its value on two lines, in text that is not JSON", '{"responseData":{"code":\n"012345"', "012345"],
+    ["an unquoted key, in text that is not JSON", "activationCode: 012345", "012345"],
+    ["an XML element", "<activationCode>012345</activationCode>", "012345"],
+    ["words inside a JSON string", JSON.stringify({ responseText: "activationCode: 012345" }), "012345"],
+    ["a JSON string with a line break before it", JSON.stringify({ responseText: "issued:\n012345" }), "012345"],
+    ["a JSON number standing alone", "654321", "654321"]
   ]) {
     test(`given as ${shape} is in neither the response detail nor the logged stack`, async () => {
       globalThis.fetch = async (url) => {
@@ -192,4 +198,41 @@ describe("an activation code in a failed challenge", () => {
       });
     });
   }
+
+  test("in a decline's text is in neither the response detail nor the logged stack", async () => {
+    answerEveryRequestWith({
+      isSuccess: false,
+      responseData: { resultCode: 409, resultText: "Code 012345 was already issued" }
+    });
+
+    await assert.rejects(requestActivationCode({ ...options, deviceId: "requested-id" }), (error) => {
+      assert.ok(error instanceof LocalTokenServerError);
+      assert.match(publicErrorMessage(error), /already issued/);
+      assert.doesNotMatch(publicErrorMessage(error), /012345/);
+      assert.doesNotMatch(redactSensitiveText(error.stack), /012345/);
+      return true;
+    });
+  });
+});
+
+describe("describeUpstreamBody", () => {
+  test("names a body that is not JSON by its size alone", () => {
+    assert.equal(describeUpstreamBody("<html>Bad gateway</html>"), "a body that is not JSON (24 bytes)");
+  });
+
+  test("keeps a JSON body's fields and replaces each secret's value, at any depth", () => {
+    const described = describeUpstreamBody(
+      JSON.stringify({
+        responseText: "Declined",
+        responseData: { Code: "0123", activationCode: { value: "0123" }, deviceId: "3f123456-aaaa" },
+        responseList: [{ code: "0456" }],
+        auth: { access_token: "abc", clientSecret: "def" }
+      })
+    );
+
+    assert.doesNotMatch(described, /0123|0456|abc|def/);
+    assert.match(described, /"responseText":"Declined"/);
+    assert.match(described, /"deviceId":"3f123456-aaaa"/);
+    assert.match(described, /"Code":"\[REDACTED\]"/);
+  });
 });

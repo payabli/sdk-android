@@ -1,6 +1,6 @@
 // One authenticated call to the Payabli API, with the allow-list applied to the endpoint it resolves.
 
-import { LocalTokenServerError, safeJson } from "./errors.mjs";
+import { describeUpstreamBody, LocalTokenServerError } from "./errors.mjs";
 import { defaultApiBaseUrl, stringValue } from "./settings.mjs";
 import { ensureTrailingSlash, normalizeBaseUrl, assertAllowedEndpoint } from "./upstream.mjs";
 import { resolveAccessToken } from "./tokens.mjs";
@@ -45,7 +45,7 @@ export async function payabliApi(path, { method = "GET", body = null, options = 
   if (!upstream.ok) {
     throw new LocalTokenServerError(
       upstream.status >= 500 ? 502 : upstream.status,
-      `Payabli ${path} failed with HTTP ${upstream.status}: ${safeJson(payload)}`
+      `Payabli ${path} failed with HTTP ${upstream.status}: ${describeUpstreamBody(text)}`
     );
   }
 

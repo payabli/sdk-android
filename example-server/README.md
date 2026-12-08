@@ -218,9 +218,10 @@ was chosen, so a stale report reads as `resolvedFrom reported`:
 Activation challenge for <deviceId> (resolvedFrom <path>) declined (<code>): <text>
 ```
 
-No activation code reaches the log or an error's `detail`: a `code` or `activationCode` value in an
-upstream answer the server reports reads `[REDACTED]`, whether it is a string or a number, and also when the
-answer was not JSON and is reported as text.
+No activation code reaches the log or an error's `detail`. In an upstream answer the server reports, the
+value of a `code`, `activationCode` or credential key reads `[REDACTED]` at any depth, and an answer that
+is not JSON is reported by its size alone. Six digits standing alone read `[REDACTED]` anywhere in a
+`detail` or a log line.
 
 The sample app's **Activate automatically** switch is on by default. On, the Tap to pay screen
 requests the code for its activation ID from `/payabli/activation-code` and activates with it, once
