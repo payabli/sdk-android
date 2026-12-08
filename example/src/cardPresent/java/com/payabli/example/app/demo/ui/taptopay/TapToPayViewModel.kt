@@ -179,10 +179,7 @@ class TapToPayViewModel(
     }
 
     /** Closes the activation sheet and forgets what it held, so it opens empty next time. */
-    fun dismissActivation() =
-        _uiState.update {
-            it.copy(isActivationOpen = false, sheetMessage = "", codeEntry = ActivationCodeEntry.of(""))
-        }
+    fun dismissActivation() = _uiState.update { it.withSheetClosed() }
 
     /** Acts on a device waiting for activation when the screen is shown. */
     fun onAppear() = evaluate(PendingActivationPlan.Trigger.Appeared)
@@ -311,7 +308,8 @@ class TapToPayViewModel(
 
     /**
      * Fetches this device's code from the token server and activates with it, once. The sheet opens when another
-     * code could help: none was issued, the one issued is not six digits, or it was refused.
+     * code could help: none was issued, the one issued is not six digits, or it was refused. An activation that ends
+     * without asking for another code closes it.
      *
      * @param step the step the plan returned.
      */
@@ -355,7 +353,7 @@ class TapToPayViewModel(
         val failure = result.exceptionOrNull()
         _uiState.update {
             when {
-                failure == null -> it.copy(activationPath = PATH_AUTOMATIC)
+                failure == null -> it.withSheetClosed().copy(activationPath = PATH_AUTOMATIC)
                 asksForAnotherCode(failure) ->
                     it.copy(
                         activationPath = PATH_WAITING,
@@ -363,7 +361,7 @@ class TapToPayViewModel(
                         isActivationOpen = true,
                         activationId = terminal.activationId(),
                     )
-                else -> it.copy(activationPath = PATH_REFUSED)
+                else -> it.withSheetClosed().copy(activationPath = PATH_REFUSED)
             }
         }
     }
@@ -423,6 +421,14 @@ class TapToPayViewModel(
             }
         }
     }
+
+    /**
+     * Closes the activation sheet and empties its line and its boxes.
+     *
+     * @return this state with the sheet closed and empty.
+     */
+    private fun TapToPayUiState.withSheetClosed(): TapToPayUiState =
+        copy(isActivationOpen = false, sheetMessage = "", codeEntry = ActivationCodeEntry.of(""))
 
     /**
      * Whether a refused activation leaves a session that takes another code. Reads the terminal's activation ID,
