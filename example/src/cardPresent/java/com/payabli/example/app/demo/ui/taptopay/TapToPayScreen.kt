@@ -196,7 +196,7 @@ fun TapToPayScreen(
 
 /**
  * An action's own result, under the controls that ran it, so a failure states its reason where it happened.
- * A ✗ line reads in the error colour, as on iOS; a session's own reason does not. The line is selectable so a
+ * Only a ✗ line reads in the error colour; a session's own reason does not. The line is selectable so a
  * transaction ID can be copied.
  */
 @Composable

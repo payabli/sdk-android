@@ -80,7 +80,7 @@ class TerminalRecoveryTest {
     }
 
     @Test
-    fun `each cause says what the full setup does about it, in the iOS sample's words`() {
+    fun `each cause says what the full setup does about it`() {
         assertEquals(
             "The session expired. This runs the full setup, attesting again only if the attested identity is gone.",
             TerminalRecovery.SessionExpired.line,

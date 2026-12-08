@@ -45,8 +45,7 @@ class TapToPayScreenRecoveryInstrumentedTest {
 
     @Test
     fun recoveryKeepsTheTokenCheck() {
-        // A diagnostic, not a way forward: an errored session is when the token server is worth asking about, and
-        // the iOS sample keeps it in step 2 whatever the next action is.
+        // A diagnostic rather than a way forward, and an errored session is when the token server is worth asking.
         show(
             state().copy(
                 session = TerminalSessionState.Error,

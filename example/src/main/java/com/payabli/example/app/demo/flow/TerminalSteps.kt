@@ -116,11 +116,8 @@ object TerminalSteps {
     }
 
     /**
-     * What the screen offers to recover from, or null when it offers nothing. Not a step: it shows only while
-     * the session is in a state the full setup repairs.
-     *
-     * The device check stands in for the iOS sample's token step, the step before any setup, so nothing is
-     * offered until it is done.
+     * What the screen offers to recover from, or null when it offers nothing. Not a step: it shows only once the
+     * device check is done, while the session is in a state the full setup repairs.
      *
      * @param readiness what the device check found.
      * @param session where the session has got to.
@@ -178,7 +175,7 @@ object TerminalSteps {
 /**
  * What the screen is recovering from. Both share one control, the full setup, so the line is keyed on the cause.
  *
- * @property line what the full setup does about this cause, in the iOS sample's words.
+ * @property line what the full setup does about this cause.
  */
 enum class TerminalRecovery(
     val line: String,
