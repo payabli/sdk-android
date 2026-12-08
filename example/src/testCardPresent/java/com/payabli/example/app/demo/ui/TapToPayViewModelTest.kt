@@ -556,6 +556,34 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `a refusal that asks for setup still stops the plan on the next screen`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val shared = PendingActivationPlan()
+            val setting = AutomaticActivationSetting(initial = false)
+            val gone = model(terminal, automatic = false, plan = shared, setting = setting)
+            terminal.startPending()
+            gone.setActivationCode("123456")
+            gone.activate()
+            assertTrue(gone.uiState.value.setupAskedAgain)
+            gone.viewModelScope.cancel()
+
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val next = model(terminal, automatic = false, plan = shared, activation = activation, setting = setting)
+            setting.setEnabled(true)
+            next.openActivation()
+
+            assertTrue("fetched a code for a device that has to be set up again", activation.issuedFor.isEmpty())
+            assertEquals("the path line says a code is awaited", "", next.uiState.value.activationPath)
+
+            next.dismissActivation()
+            next.enableTerminal()
+
+            assertEquals("setting up again did not resume the plan", listOf(PENDING_ID), activation.issuedFor)
+        }
+
+    @Test
     fun `the switch turned on during a typed code refused for setup fetches nothing`() =
         runTest {
             val terminal =

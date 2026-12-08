@@ -118,6 +118,33 @@ class PendingActivationPlanTest {
     }
 
     @Test
+    fun `no step runs for an id sent back to setup, until setup is answered`() {
+        step("id-1", automatic = false)
+        plan.setupAsked("id-1")
+        plan.interrupted(Step.ActivateAutomatically("id-1"))
+        plan.reportFailed("id-1")
+
+        Trigger.entries.forEach { trigger ->
+            assertNull("$trigger", step("id-1", automatic = true, trigger))
+            assertNull("$trigger", step("id-1", automatic = false, trigger))
+        }
+        assertTrue(plan.waitsForSetup("id-1"))
+
+        plan.setupAnswered()
+
+        assertFalse(plan.waitsForSetup("id-1"))
+        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true, Trigger.SwitchChanged))
+    }
+
+    @Test
+    fun `an id sent back to setup does not stop another`() {
+        plan.setupAsked("id-1")
+
+        assertFalse(plan.waitsForSetup("id-2"))
+        assertEquals(Step.ActivateAutomatically("id-2"), step("id-2", automatic = true))
+    }
+
+    @Test
     fun `turning the switch off reports the same id`() {
         step("id-1", automatic = true)
 

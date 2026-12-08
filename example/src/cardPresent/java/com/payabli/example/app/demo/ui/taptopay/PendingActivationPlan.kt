@@ -1,9 +1,9 @@
 package com.payabli.example.app.demo.ui.taptopay
 
 /**
- * What the Tap to Pay screen does for a session waiting for an activation code, once per activation ID and mode.
- * The automatic path never repeats by itself, a failed report is sent again on the next trigger, a step cut off before
- * anything answered it runs again, and turning the switch acts again in the new mode. Used from the main thread only.
+ * What the Tap to Pay screen does for a session waiting for an activation code, once per activation ID and mode, from
+ * the main thread. A failed report or a step cut off before any answer runs again, turning the switch acts in the new
+ * mode, and nothing runs for an ID a refusal sent back to setup.
  */
 class PendingActivationPlan {
     /** What to run. */
@@ -46,6 +46,7 @@ class PendingActivationPlan {
     private var handledAutomatically = false
     private var failedReportId: String? = null
     private var interruptedStep: Step? = null
+    private var setupAskedId: String? = null
 
     /**
      * Decides what to run, and records it as run.
@@ -61,6 +62,7 @@ class PendingActivationPlan {
         trigger: Trigger,
     ): Step? {
         val activationId = pendingActivationId ?: return null
+        if (waitsForSetup(activationId)) return null
         val next =
             when (activatesAutomatically) {
                 true -> Step.ActivateAutomatically(activationId)
@@ -95,6 +97,29 @@ class PendingActivationPlan {
     fun interrupted(step: Step) {
         interruptedStep = step
     }
+
+    /**
+     * Records that an activation for [activationId] was refused with a request to set the terminal up again, so no
+     * step runs for it until [setupAnswered]. The session still waits for activation then, under the same ID.
+     *
+     * @param activationId the session's activation ID after the refusal.
+     */
+    fun setupAsked(activationId: String) {
+        setupAskedId = activationId
+    }
+
+    /** Records that a setup, or an activation that did not ask for one, has ended, so steps run again. */
+    fun setupAnswered() {
+        setupAskedId = null
+    }
+
+    /**
+     * Whether a refusal sent [activationId] back to setup, and nothing has answered it since.
+     *
+     * @param activationId the session's activation ID.
+     * @return true while no step may run for it.
+     */
+    fun waitsForSetup(activationId: String): Boolean = activationId == setupAskedId
 
     /**
      * Whether [activationId] has already been acted on in some mode.

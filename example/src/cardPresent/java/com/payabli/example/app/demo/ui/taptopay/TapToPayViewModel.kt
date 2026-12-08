@@ -286,19 +286,20 @@ class TapToPayViewModel(
     /**
      * Runs what [PendingActivationPlan] decides for the session's activation ID: with "Activate automatically" on,
      * fetches the code and activates; off, reports the ID and opens the sheet. Does nothing while work is running, or
-     * while a refusal has asked for setup: the session still reads waiting then, and only setup ends that.
+     * for an ID the plan holds back for setup.
      *
      * @param trigger why the screen is asking.
      */
     private fun evaluate(trigger: PendingActivationPlan.Trigger) {
-        if (_uiState.value.isWorking || _uiState.value.setupAskedAgain) return
+        if (_uiState.value.isWorking) return
         val pendingId = terminal.activationId()
         when (val step = activationPlan.step(pendingId, automaticActivation.enabled.value, trigger)) {
             is PendingActivationPlan.Step.ActivateAutomatically -> activateAutomatically(step)
             is PendingActivationPlan.Step.ReportActivationId -> reportActivationId(step)
             null -> {
                 val unnamed = _uiState.value.activationPath.isEmpty()
-                if (pendingId != null && unnamed && activationPlan.hasHandled(pendingId)) {
+                val awaitsCode = pendingId != null && !activationPlan.waitsForSetup(pendingId)
+                if (awaitsCode && unnamed && activationPlan.hasHandled(pendingId)) {
                     _uiState.update { it.copy(activationPath = PATH_WAITING) }
                 }
             }
@@ -565,6 +566,11 @@ class TapToPayViewModel(
                 isApprovalOpen =
                     if (action == TerminalAction.Charge) result.isSuccess else it.isApprovalOpen,
             )
+        }
+        // The plan holds the request too: it outlives this screen, and the session keeps waiting under the same ID.
+        if (action == TerminalAction.Activate || action.setsUp) {
+            val heldId = terminal.activationId().takeIf { _uiState.value.setupAskedAgain }
+            if (heldId != null) activationPlan.setupAsked(heldId) else activationPlan.setupAnswered()
         }
     }
 
