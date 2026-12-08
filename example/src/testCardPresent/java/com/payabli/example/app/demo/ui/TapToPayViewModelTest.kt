@@ -755,6 +755,75 @@ class TapToPayViewModelTest {
             )
         }
 
+    // --- what an action clears as it starts, read while it runs, since its end overwrites the same lines ---
+
+    @Test
+    fun `a setup clears every step's line as it starts`() =
+        runTest {
+            val held = CompletableDeferred<Result<Unit>>()
+            val viewModel =
+                model(
+                    ScriptedTerminal(
+                        charge = Result.failure(coded("3017")),
+                        setupAnswers = ArrayDeque(listOf(answered(Result.failure(coded("3016"))), held)),
+                    ),
+                )
+            viewModel.enableTerminal()
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+            assertEquals("✗ a line", viewModel.uiState.value.setupLine)
+            assertEquals("✗ a line", viewModel.uiState.value.chargeLine)
+
+            viewModel.enableTerminal()
+
+            val running = viewModel.uiState.value
+            assertEquals("the last setup's line sat under the one running", "", running.setupLine)
+            assertEquals("the charge's line sat beside a new setup", "", running.chargeLine)
+            held.complete(Result.success(Unit))
+        }
+
+    @Test
+    fun `a charge clears its own line as it starts`() =
+        runTest {
+            val held = CompletableDeferred<Result<ChargeReceipt>>()
+            val viewModel =
+                model(
+                    ScriptedTerminal(
+                        chargeAnswers = ArrayDeque(listOf(answered(Result.failure(coded("3017"))), held)),
+                    ),
+                )
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+            assertEquals("✗ a line", viewModel.uiState.value.chargeLine)
+
+            viewModel.charge()
+
+            assertEquals("the last charge's line sat under the one running", "", viewModel.uiState.value.chargeLine)
+            held.complete(Result.success(ChargeReceipt("txn-0002")))
+        }
+
+    @Test
+    fun `a close clears its own line as it starts`() =
+        runTest {
+            val held = CompletableDeferred<Result<Unit>>()
+            val viewModel =
+                model(
+                    ScriptedTerminal(
+                        closeAnswers = ArrayDeque(listOf(answered(Result.failure(coded("3022"))), held)),
+                    ),
+                )
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+            assertEquals("✗ a line", viewModel.uiState.value.closeLine)
+
+            viewModel.close()
+
+            assertEquals("the last close's line sat under the one running", "", viewModel.uiState.value.closeLine)
+            held.complete(Result.success(Unit))
+        }
+
+    private fun <T> answered(result: Result<T>): CompletableDeferred<Result<T>> = CompletableDeferred(result)
+
     // --- the token probe ---
 
     @Test
@@ -821,6 +890,10 @@ private class ScriptedTerminal(
     private val charge: Result<ChargeReceipt> = Result.success(ChargeReceipt("txn-0001")),
     private val close: Result<Unit> = Result.success(Unit),
     private val heldCharge: CompletableDeferred<Result<ChargeReceipt>>? = null,
+    /** Answers for the first setups, charges and closes, in order, so a test can read the state mid-action. */
+    private val setupAnswers: ArrayDeque<CompletableDeferred<Result<Unit>>> = ArrayDeque(),
+    private val chargeAnswers: ArrayDeque<CompletableDeferred<Result<ChargeReceipt>>> = ArrayDeque(),
+    private val closeAnswers: ArrayDeque<CompletableDeferred<Result<Unit>>> = ArrayDeque(),
 ) : TerminalController {
     val names = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
 
@@ -839,16 +912,17 @@ private class ScriptedTerminal(
 
     override suspend fun initialize(): Result<Unit> {
         setups++
-        return setup
+        return setupAnswers.removeFirstOrNull()?.await() ?: setup
     }
 
-    override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> = heldCharge?.await() ?: charge
+    override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> =
+        chargeAnswers.removeFirstOrNull()?.await() ?: heldCharge?.await() ?: charge
 
     override suspend fun activateDevice(activationCode: String): Result<Unit> = activation
 
     override suspend fun close(paymentTransId: String): Result<Unit> {
         closed += paymentTransId
-        return close
+        return closeAnswers.removeFirstOrNull()?.await() ?: close
     }
 
     override fun activationId(): String? = null
