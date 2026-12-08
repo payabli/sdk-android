@@ -219,7 +219,8 @@ Activation challenge for <deviceId> (resolvedFrom <path>) declined (<code>): <te
 ```
 
 No activation code reaches the log or an error's `detail`: a `code` or `activationCode` value in an
-upstream answer the server reports reads `[REDACTED]`.
+upstream answer the server reports reads `[REDACTED]`, whether it is a string or a number, and also when the
+answer was not JSON and is reported as text.
 
 The sample app's **Activate automatically** switch is on by default. On, the Tap to pay screen
 requests the code for its activation ID from `/payabli/activation-code` and activates with it, once

@@ -172,4 +172,24 @@ describe("an activation code in a failed challenge", () => {
     });
     assert.equal(requestedPaths.length, 1);
   });
+
+  for (const [shape, body, code] of [
+    ["a number", JSON.stringify({ responseData: { code: 654321 } }), "654321"],
+    ["text that is not JSON", '{"responseData":{"code":"012345"', "012345"],
+    ["text cut off inside the code", '{"responseData":{"activationCode":"0123', "0123"]
+  ]) {
+    test(`given as ${shape} is in neither the response detail nor the logged stack`, async () => {
+      globalThis.fetch = async (url) => {
+        requestedPaths.push(new URL(url).pathname);
+        return new Response(body, { status: 500 });
+      };
+
+      await assert.rejects(requestActivationCode({ ...options, deviceId: "requested-id" }), (error) => {
+        assert.ok(error instanceof LocalTokenServerError);
+        assert.doesNotMatch(publicErrorMessage(error), new RegExp(code));
+        assert.doesNotMatch(redactSensitiveText(error.stack), new RegExp(code));
+        return true;
+      });
+    });
+  }
 });
