@@ -81,7 +81,7 @@ class SimpleCaptureRepricingInstrumentedTest {
 
         compose.onNode(hasClickAction() and hasText(BANK_TAB)).performClick()
 
-        // The fee moved with the instrument, and the card's figures are gone.
+        // The fee moved with the instrument, and the card's fee is gone.
         feeRow("0.10").performScrollTo().assertIsDisplayed()
         compose.onNode(hasText(TOTAL) and hasText(figure("12.44")) and !hasSetTextAction()).assertExists()
         feeRow("0.30").assertDoesNotExist()
@@ -113,9 +113,10 @@ class SimpleCaptureRepricingInstrumentedTest {
     }
 
     /**
-     * The summary row for the fee, read back from the operation rather than typed.
+     * The fee's summary row, which the form draws from the operation. The amount box the payer types into is
+     * excluded.
      *
-     * @param amount the fee, in digits.
+     * @param amount the fee as a plain decimal, such as `0.30`.
      * @return the node whose texts are the fee's label and [amount] as the form writes it.
      */
     private fun feeRow(amount: String) =
@@ -124,7 +125,7 @@ class SimpleCaptureRepricingInstrumentedTest {
     /**
      * [amount] as the form writes it on a summary row. The screen names no currency, so the form draws USD.
      *
-     * @param amount the figure, in digits.
+     * @param amount the figure as a plain decimal, such as `12.64`.
      * @return [amount] in the device's locale, with the USD symbol.
      */
     private fun figure(amount: String): String =
