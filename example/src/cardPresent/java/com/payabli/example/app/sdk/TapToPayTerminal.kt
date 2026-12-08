@@ -121,20 +121,8 @@ class TapToPayTerminal(
             ChargeReceipt(receipt.paymentTransId)
         }
 
-    /**
-     * Activation leaves the session idle, so this sets the terminal up as well.
-     *
-     * The setup runs in its own attempt and its failure is not returned. The code is single use and is
-     * spent the moment activation succeeds, so folding a later setup failure into this result would
-     * report the activation as refused and send someone to spend a code that no longer exists. A setup
-     * that fails is on the session state, where the setup step reads it.
-     */
-    override suspend fun activateDevice(activationCode: String): Result<Unit> {
-        val activated = attempt { terminal().activateDevice(activationCode) }
-        if (activated.isFailure) return activated
-        initialize()
-        return activated
-    }
+    override suspend fun activateDevice(activationCode: String): Result<Unit> =
+        attempt { terminal().activateDevice(activationCode) }
 
     override suspend fun close(paymentTransId: String): Result<Unit> =
         attempt { terminal().closeCapturedCharge(paymentTransId) }

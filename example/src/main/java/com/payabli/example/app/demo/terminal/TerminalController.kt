@@ -46,7 +46,10 @@ interface TerminalController {
     /** Take a payment. [amount] is in major units. */
     suspend fun charge(amount: java.math.BigDecimal): Result<ChargeReceipt>
 
-    /** Activate this device with a code issued by Payabli. */
+    /**
+     * Activate this device with a code issued by Payabli. Activation leaves the session idle, so the caller sets
+     * the terminal up afterwards.
+     */
     suspend fun activateDevice(activationCode: String): Result<Unit>
 
     /**

@@ -472,7 +472,10 @@ class TapToPayViewModelTest {
 
             viewModel.setActivationCode("ANY-CODE")
             viewModel.activate()
-            assertEquals(listOf("Ready"), viewModel.uiState.value.log.entries)
+            assertEquals(
+                listOf("Ready", "InitializingReader", "FetchingConfig", "AttestingDevice", "Idle"),
+                viewModel.uiState.value.log.entries,
+            )
         }
 
     @Test
@@ -509,6 +512,40 @@ class TapToPayViewModelTest {
             viewModel.activate()
 
             assertEquals(listOf("activation failed · code=3024"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `an accepted activation sets the terminal up once, and a refused one does not`() =
+        runTest {
+            val accepted = ScriptedTerminal()
+            model(accepted).apply {
+                setActivationCode("123456")
+                activate()
+            }
+            assertEquals(1, accepted.setups)
+
+            val refused = ScriptedTerminal(activation = Result.failure(coded("3024")))
+            model(refused).apply {
+                setActivationCode("123456")
+                activate()
+            }
+            assertEquals(0, refused.setups)
+        }
+
+    @Test
+    fun `a setup that fails after an accepted activation writes its line to the log and to the setup step`() =
+        runTest {
+            val terminal = ScriptedTerminal(setup = Result.failure(coded("3016")))
+            val viewModel = model(terminal)
+
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+
+            val state = viewModel.uiState.value
+            assertEquals(listOf("setup failed · code=3016"), state.log.entries)
+            assertEquals("✗ a line", state.setupLine)
+            assertTrue("the accepted code was reported as refused", state.activated)
+            assertEquals(null, state.activationFailure)
         }
 
     @Test
@@ -755,13 +792,20 @@ private class ScriptedTerminal(
     /** Every ID a close was sent for, in order. */
     val closed = mutableListOf<String>()
 
+    /** How many times the terminal was set up. */
+    var setups = 0
+        private set
+
     override val sessionStateNames: Flow<String> = names
     override val sessionState: StateFlow<TerminalSessionState> = MutableStateFlow(TerminalSessionState.Idle)
     override val isReady: StateFlow<Boolean> = MutableStateFlow(false)
     override val failureReason: StateFlow<TerminalFailureReason?> = MutableStateFlow(null)
     override val deviceFailure: StateFlow<String?> = MutableStateFlow(null)
 
-    override suspend fun initialize(): Result<Unit> = setup
+    override suspend fun initialize(): Result<Unit> {
+        setups++
+        return setup
+    }
 
     override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> = heldCharge?.await() ?: charge
 

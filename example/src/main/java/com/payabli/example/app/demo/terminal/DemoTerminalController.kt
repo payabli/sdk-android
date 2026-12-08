@@ -105,7 +105,8 @@ class DemoTerminalController(
             return Result.failure(IllegalArgumentException("That activation code was rejected"))
         }
         activated = true
-        step(TerminalSessionState.Ready)
+        // As the SDK does: an accepted code leaves the session idle, and a setup takes it to ready.
+        step(TerminalSessionState.Idle)
         return Result.success(Unit)
     }
 

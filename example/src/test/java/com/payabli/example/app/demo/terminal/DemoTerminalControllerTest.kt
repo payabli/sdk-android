@@ -120,7 +120,7 @@ class DemoTerminalControllerTest {
             assertEquals(emptyList<String>(), seen)
 
             terminal.activateDevice("ANY-CODE")
-            assertEquals(listOf("Ready"), seen)
+            assertEquals(listOf("Idle"), seen)
         }
 
     @Test
@@ -133,12 +133,17 @@ class DemoTerminalControllerTest {
         }
 
     @Test
-    fun `activating reaches ready, which is what unlocks charging`() =
+    fun `an accepted code leaves the session idle, and the setup after it unlocks charging`() =
         runTest {
             val terminal = controller()
             terminal.initialize()
 
             assertTrue(terminal.activateDevice("ANY-CODE").isSuccess)
+
+            assertEquals(TerminalSessionState.Idle, terminal.sessionState.value)
+            assertFalse("charging was offered before the setup after activation", terminal.isReady.value)
+
+            terminal.initialize()
 
             assertEquals(TerminalSessionState.Ready, terminal.sessionState.value)
             assertTrue(terminal.isReady.value)
@@ -155,10 +160,11 @@ class DemoTerminalControllerTest {
             assertEquals(TerminalSessionState.PendingActivation, terminal.sessionState.value)
         }
 
-    /** Initialised and activated, which is what a charge needs. */
+    /** Initialised, activated and set up again, which is what a charge needs. */
     private suspend fun DemoTerminalController.ready() {
         initialize()
         activateDevice("ANY-CODE")
+        initialize()
     }
 
     // --- charge ---
