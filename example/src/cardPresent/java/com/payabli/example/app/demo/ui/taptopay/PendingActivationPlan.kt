@@ -1,0 +1,134 @@
+package com.payabli.example.app.demo.ui.taptopay
+
+import com.payabli.example.app.demo.terminal.TerminalSessionState
+
+/**
+ * What the Tap to Pay screen does for a session waiting for an activation code, once per activation ID and mode.
+ * The automatic path never repeats by itself, a failed report is sent again on the next trigger, and turning the
+ * switch acts again in the new mode. Used from the main thread only.
+ */
+class PendingActivationPlan {
+    /** What to run. */
+    sealed interface Step {
+        /**
+         * Fetch the code from the token server and activate with it.
+         *
+         * @property activationId the ID the code is fetched for.
+         */
+        data class ActivateAutomatically(
+            val activationId: String,
+        ) : Step
+
+        /**
+         * Report the activation ID to the token server and ask for the code in the sheet.
+         *
+         * @property activationId the ID reported.
+         */
+        data class ReportActivationId(
+            val activationId: String,
+        ) : Step
+    }
+
+    /** Why the screen is asking. */
+    enum class Trigger {
+        Appeared,
+        SessionChanged,
+        WorkEnded,
+        SwitchChanged,
+        CodeRequested,
+    }
+
+    private var handledId: String? = null
+    private var handledAutomatically = false
+    private var failedReportId: String? = null
+
+    /**
+     * Decides what to run, and records it as run.
+     *
+     * @param pendingActivationId the session's activation ID while it is waiting for activation, otherwise null.
+     * @param activatesAutomatically whether "Activate automatically" is on.
+     * @param trigger why the screen is asking.
+     * @return the step to run, or null when there is nothing to do.
+     */
+    fun step(
+        pendingActivationId: String?,
+        activatesAutomatically: Boolean,
+        trigger: Trigger,
+    ): Step? {
+        val activationId = pendingActivationId ?: return null
+        val isHandled = activationId == handledId && activatesAutomatically == handledAutomatically
+        val retriesReport = !activatesAutomatically && failedReportId == activationId && trigger != Trigger.WorkEnded
+        if (isHandled && !retriesReport) return null
+        handledId = activationId
+        handledAutomatically = activatesAutomatically
+        failedReportId = null
+        return if (activatesAutomatically) {
+            Step.ActivateAutomatically(activationId)
+        } else {
+            Step.ReportActivationId(activationId)
+        }
+    }
+
+    /**
+     * Records that reporting [activationId] failed, so the next trigger other than work ending sends it again.
+     *
+     * @param activationId the ID whose report failed.
+     */
+    fun reportFailed(activationId: String) {
+        failedReportId = activationId
+    }
+
+    /**
+     * Whether [activationId] has already been acted on in some mode.
+     *
+     * @param activationId the session's activation ID.
+     * @return true when a step has run for it.
+     */
+    fun hasHandled(activationId: String): Boolean = handledId == activationId
+
+    companion object {
+        /**
+         * Whether [step] still fits the session after a suspension: the same ID is pending, in the same mode.
+         *
+         * @param step the step being run.
+         * @param pendingActivationId the session's activation ID while it is waiting for activation, otherwise null.
+         * @param activatesAutomatically whether "Activate automatically" is on now.
+         * @return true when the step may go on.
+         */
+        fun isCurrent(
+            step: Step,
+            pendingActivationId: String?,
+            activatesAutomatically: Boolean,
+        ): Boolean =
+            when (step) {
+                is Step.ActivateAutomatically -> activatesAutomatically && pendingActivationId == step.activationId
+                is Step.ReportActivationId -> !activatesAutomatically && pendingActivationId == step.activationId
+            }
+
+        /**
+         * Whether a refused activation leaves a session that takes another code, so the code sheet is worth showing.
+         *
+         * @param asksForSetup whether the refusal sends the operator back to setting the terminal up.
+         * @param session where the session is after the refusal.
+         * @return true only for a refusal about the code while the session still waits for one.
+         */
+        fun asksForAnotherCode(
+            asksForSetup: Boolean,
+            session: TerminalSessionState,
+        ): Boolean = !asksForSetup && session == TerminalSessionState.PendingActivation
+
+        /**
+         * Whether the code sheet still takes the answer to a request it made for [activationId].
+         *
+         * @param activationId the ID the code was requested for.
+         * @param sheetIsOpen whether the code sheet is showing now.
+         * @param pendingActivationId the session's activation ID while it is waiting for activation, otherwise null.
+         * @return true only while the sheet is open on a session still waiting for a code for that ID.
+         */
+        fun sheetTakesAnswer(
+            activationId: String,
+            sheetIsOpen: Boolean,
+            pendingActivationId: String?,
+        ): Boolean = sheetIsOpen && pendingActivationId == activationId
+    }
+}

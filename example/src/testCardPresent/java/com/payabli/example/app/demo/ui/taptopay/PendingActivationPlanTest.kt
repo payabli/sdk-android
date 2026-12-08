@@ -1,0 +1,165 @@
+package com.payabli.example.app.demo.ui.taptopay
+
+import com.payabli.example.app.demo.terminal.TerminalSessionState
+import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Step
+import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Trigger
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Which path the Tap to Pay screen takes for a pending activation, and when it takes it again. */
+class PendingActivationPlanTest {
+    private val plan = PendingActivationPlan()
+
+    private fun step(
+        activationId: String?,
+        automatic: Boolean,
+        trigger: Trigger = Trigger.SessionChanged,
+    ): Step? = plan.step(pendingActivationId = activationId, activatesAutomatically = automatic, trigger = trigger)
+
+    @Test
+    fun `nothing runs while no activation is pending`() {
+        assertNull(step(null, automatic = true))
+        assertNull(step(null, automatic = false))
+    }
+
+    @Test
+    fun `the switch on activates automatically`() {
+        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true))
+    }
+
+    @Test
+    fun `the switch off reports the id`() {
+        assertEquals(Step.ReportActivationId("id-1"), step("id-1", automatic = false))
+    }
+
+    @Test
+    fun `the automatic path runs once per id whatever triggers it`() {
+        step("id-1", automatic = true)
+
+        listOf(Trigger.Appeared, Trigger.SessionChanged, Trigger.WorkEnded, Trigger.CodeRequested).forEach { trigger ->
+            assertNull("$trigger", step("id-1", automatic = true, trigger))
+        }
+    }
+
+    @Test
+    fun `a successful report is not sent again`() {
+        step("id-1", automatic = false)
+
+        assertNull(step("id-1", automatic = false, Trigger.Appeared))
+        assertNull(step("id-1", automatic = false, Trigger.CodeRequested))
+    }
+
+    @Test
+    fun `a new id is acted on`() {
+        step("id-1", automatic = true)
+
+        assertEquals(Step.ActivateAutomatically("id-2"), step("id-2", automatic = true))
+    }
+
+    @Test
+    fun `a failed report is not sent again when the failing work ends`() {
+        step("id-1", automatic = false)
+        plan.reportFailed("id-1")
+
+        assertNull(step("id-1", automatic = false, Trigger.WorkEnded))
+    }
+
+    @Test
+    fun `a failed report is sent again on the next trigger, and then only once`() {
+        step("id-1", automatic = false)
+        plan.reportFailed("id-1")
+
+        assertEquals(Step.ReportActivationId("id-1"), step("id-1", automatic = false, Trigger.CodeRequested))
+        assertNull(step("id-1", automatic = false, Trigger.Appeared))
+    }
+
+    @Test
+    fun `a failed report for an older id is not sent again`() {
+        step("id-1", automatic = false)
+        plan.reportFailed("id-1")
+        step("id-2", automatic = false)
+
+        assertNull(step("id-2", automatic = false, Trigger.Appeared))
+    }
+
+    @Test
+    fun `turning the switch off reports the same id`() {
+        step("id-1", automatic = true)
+
+        assertEquals(Step.ReportActivationId("id-1"), step("id-1", automatic = false, Trigger.SwitchChanged))
+    }
+
+    @Test
+    fun `turning the switch on activates the same id once`() {
+        step("id-1", automatic = false)
+
+        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true, Trigger.SwitchChanged))
+        assertNull(step("id-1", automatic = true, Trigger.WorkEnded))
+    }
+
+    @Test
+    fun `the switch turned off during the fetch stops the automatic step, and the manual one runs`() {
+        val automatic = Step.ActivateAutomatically("id-1")
+        assertEquals(automatic, step("id-1", automatic = true))
+
+        assertFalse(
+            PendingActivationPlan.isCurrent(automatic, pendingActivationId = "id-1", activatesAutomatically = false),
+        )
+        assertEquals(Step.ReportActivationId("id-1"), step("id-1", automatic = false, Trigger.WorkEnded))
+    }
+
+    @Test
+    fun `a step is current only for the same pending id and mode`() {
+        val automatic = Step.ActivateAutomatically("id-1")
+        val report = Step.ReportActivationId("id-1")
+
+        assertTrue(
+            PendingActivationPlan.isCurrent(automatic, pendingActivationId = "id-1", activatesAutomatically = true),
+        )
+        assertFalse(
+            PendingActivationPlan.isCurrent(automatic, pendingActivationId = "id-2", activatesAutomatically = true),
+        )
+        assertFalse(
+            PendingActivationPlan.isCurrent(automatic, pendingActivationId = null, activatesAutomatically = true),
+        )
+        assertTrue(
+            PendingActivationPlan.isCurrent(report, pendingActivationId = "id-1", activatesAutomatically = false),
+        )
+        assertFalse(
+            PendingActivationPlan.isCurrent(report, pendingActivationId = "id-1", activatesAutomatically = true),
+        )
+    }
+
+    @Test
+    fun `only a refused code on a still pending session asks for another`() {
+        assertTrue(
+            PendingActivationPlan.asksForAnotherCode(asksForSetup = false, TerminalSessionState.PendingActivation),
+        )
+        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = false, TerminalSessionState.Error))
+        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = false, TerminalSessionState.Idle))
+        assertFalse(
+            PendingActivationPlan.asksForAnotherCode(asksForSetup = true, TerminalSessionState.PendingActivation),
+        )
+        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = true, TerminalSessionState.Error))
+    }
+
+    @Test
+    fun `an answer is taken only by an open sheet still waiting for that id`() {
+        assertTrue(PendingActivationPlan.sheetTakesAnswer("id-1", sheetIsOpen = true, pendingActivationId = "id-1"))
+        assertFalse(PendingActivationPlan.sheetTakesAnswer("id-1", sheetIsOpen = false, pendingActivationId = "id-1"))
+        assertFalse(PendingActivationPlan.sheetTakesAnswer("id-1", sheetIsOpen = true, pendingActivationId = "id-2"))
+        assertFalse(PendingActivationPlan.sheetTakesAnswer("id-1", sheetIsOpen = true, pendingActivationId = null))
+    }
+
+    @Test
+    fun `an id is handled once a step has run for it`() {
+        assertFalse(plan.hasHandled("id-1"))
+        step("id-1", automatic = true)
+
+        assertTrue(plan.hasHandled("id-1"))
+        assertFalse(plan.hasHandled("id-2"))
+    }
+}
