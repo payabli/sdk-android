@@ -2,8 +2,8 @@ package com.payabli.example.app.demo.ui.taptopay
 
 /**
  * What the Tap to Pay screen does for a session waiting for an activation code, once per activation ID and mode.
- * The automatic path never repeats by itself, a failed report is sent again on the next trigger, and turning the
- * switch acts again in the new mode. Used from the main thread only.
+ * The automatic path never repeats by itself, a failed report is sent again on the next trigger, a step cut off before
+ * anything answered it runs again, and turning the switch acts again in the new mode. Used from the main thread only.
  */
 class PendingActivationPlan {
     /** What to run. */
@@ -45,6 +45,7 @@ class PendingActivationPlan {
     private var handledId: String? = null
     private var handledAutomatically = false
     private var failedReportId: String? = null
+    private var interruptedStep: Step? = null
 
     /**
      * Decides what to run, and records it as run.
@@ -60,17 +61,20 @@ class PendingActivationPlan {
         trigger: Trigger,
     ): Step? {
         val activationId = pendingActivationId ?: return null
+        val next =
+            when (activatesAutomatically) {
+                true -> Step.ActivateAutomatically(activationId)
+                false -> Step.ReportActivationId(activationId)
+            }
         val isHandled = activationId == handledId && activatesAutomatically == handledAutomatically
         val retriesReport = !activatesAutomatically && failedReportId == activationId && trigger != Trigger.WorkEnded
-        if (isHandled && !retriesReport) return null
+        val resumes = next == interruptedStep && trigger != Trigger.WorkEnded
+        if (isHandled && !retriesReport && !resumes) return null
         handledId = activationId
         handledAutomatically = activatesAutomatically
         failedReportId = null
-        return if (activatesAutomatically) {
-            Step.ActivateAutomatically(activationId)
-        } else {
-            Step.ReportActivationId(activationId)
-        }
+        interruptedStep = null
+        return next
     }
 
     /**
@@ -80,6 +84,16 @@ class PendingActivationPlan {
      */
     fun reportFailed(activationId: String) {
         failedReportId = activationId
+    }
+
+    /**
+     * Records that [step] stopped before anything answered it, because the screen running it went away, so the next
+     * trigger other than work ending runs it again, as a failed report is sent again.
+     *
+     * @param step the step that stopped: a report, or an automatic step whose code was never sent.
+     */
+    fun interrupted(step: Step) {
+        interruptedStep = step
     }
 
     /**

@@ -969,6 +969,61 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `a report cut off by the screen going away is sent by the next screen`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val shared = PendingActivationPlan()
+            val first = FakeTokenServerActivation(report = CompletableDeferred())
+            val gone = model(terminal, automatic = false, plan = shared, activation = first)
+            terminal.startPending()
+            assertEquals(listOf(PENDING_ID), first.reportedFor)
+
+            gone.viewModelScope.cancel()
+            val second = FakeTokenServerActivation()
+            val next = model(terminal, automatic = false, plan = shared, activation = second)
+
+            assertEquals("the next screen did not send the report", listOf(PENDING_ID), second.reportedFor)
+            assertTrue(next.uiState.value.isActivationOpen)
+            assertFalse("the cut-off report went on after the screen went away", gone.uiState.value.isActivationOpen)
+            assertFalse(gone.uiState.value.isReportingId)
+        }
+
+    @Test
+    fun `an automatic fetch cut off by the screen going away is made by the next screen`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val shared = PendingActivationPlan()
+            val first = FakeTokenServerActivation(code = CompletableDeferred())
+            val gone = model(terminal, automatic = true, plan = shared, activation = first)
+            terminal.startPending()
+
+            gone.viewModelScope.cancel()
+            val second = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            model(terminal, automatic = true, plan = shared, activation = second)
+
+            assertEquals("the next screen did not fetch", listOf(PENDING_ID), second.issuedFor)
+            assertEquals(listOf("012345"), terminal.activationCodes)
+        }
+
+    @Test
+    fun `an automatic code cut off while it is sent is not sent again by the next screen`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(activationHold = CompletableDeferred())
+            val shared = PendingActivationPlan()
+            val first = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val gone = model(terminal, automatic = true, plan = shared, activation = first)
+            terminal.startPending()
+            assertEquals(listOf("012345"), terminal.activationCodes)
+
+            gone.viewModelScope.cancel()
+            val second = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            model(terminal, automatic = true, plan = shared, activation = second)
+
+            assertTrue("a code that may have been spent was fetched again", second.issuedFor.isEmpty())
+            assertEquals(listOf("012345"), terminal.activationCodes)
+        }
+
+    @Test
     fun `the switch's first value is not taken for a change`() =
         runTest {
             val terminal = PendingDeviceTerminal()

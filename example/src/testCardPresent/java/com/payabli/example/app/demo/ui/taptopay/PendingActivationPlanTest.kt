@@ -85,6 +85,39 @@ class PendingActivationPlanTest {
     }
 
     @Test
+    fun `an interrupted step runs again on the next trigger other than work ending, and then only once`() {
+        (Trigger.entries - Trigger.WorkEnded).forEach { trigger ->
+            listOf(true, false).forEach { automatic ->
+                val fresh = PendingActivationPlan()
+                val step = fresh.step("id-1", automatic, Trigger.SessionChanged)!!
+                fresh.interrupted(step)
+
+                assertNull("$trigger, work ending", fresh.step("id-1", automatic, Trigger.WorkEnded))
+                assertEquals("$trigger", step, fresh.step("id-1", automatic, trigger))
+                assertNull("$trigger", fresh.step("id-1", automatic, Trigger.Appeared))
+            }
+        }
+    }
+
+    @Test
+    fun `an interrupted step in one mode does not run the other again`() {
+        step("id-1", automatic = true)
+
+        plan.interrupted(Step.ReportActivationId("id-1"))
+
+        assertNull(step("id-1", automatic = true, Trigger.Appeared))
+    }
+
+    @Test
+    fun `an interrupted step for another id does not run this one again`() {
+        step("id-2", automatic = true)
+
+        plan.interrupted(Step.ActivateAutomatically("id-1"))
+
+        assertNull(step("id-2", automatic = true, Trigger.Appeared))
+    }
+
+    @Test
     fun `turning the switch off reports the same id`() {
         step("id-1", automatic = true)
 

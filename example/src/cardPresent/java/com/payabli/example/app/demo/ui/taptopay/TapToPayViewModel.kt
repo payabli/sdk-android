@@ -316,11 +316,16 @@ class TapToPayViewModel(
         if (!claim(TerminalAction.Activate)) return
         _uiState.update { it.copy(activationPath = PATH_FETCHING) }
         viewModelScope.launch {
+            var answered = false
             var settled = false
             try {
-                completeAutomaticActivation(step)
+                val answer = tokenServerActivation.issueCode(configuration.entryPoint, step.activationId)
+                answered = true
+                completeAutomaticActivation(step, answer)
                 settled = true
             } finally {
+                // No code has been sent before the token server answers, so the next screen may fetch one.
+                if (!answered) activationPlan.interrupted(step)
                 if (!settled) release(path = "")
             }
             evaluate(PendingActivationPlan.Trigger.WorkEnded)
@@ -328,12 +333,15 @@ class TapToPayViewModel(
     }
 
     /**
-     * The fetch and the activation that follow [activateAutomatically]'s claim. Every return releases or records it.
+     * The activation that follows [activateAutomatically]'s fetch. Every return releases or records its claim.
      *
      * @param step the step the plan returned.
+     * @param answer what the token server issued for the step's activation ID.
      */
-    private suspend fun completeAutomaticActivation(step: PendingActivationPlan.Step.ActivateAutomatically) {
-        val answer = tokenServerActivation.issueCode(configuration.entryPoint, step.activationId)
+    private suspend fun completeAutomaticActivation(
+        step: PendingActivationPlan.Step.ActivateAutomatically,
+        answer: TokenServerCodeAnswer,
+    ) {
         if (!PendingActivationPlan.isCurrent(step, terminal.activationId(), automaticActivation.enabled.value)) {
             release(path = "")
             return
@@ -367,16 +375,20 @@ class TapToPayViewModel(
 
     /**
      * Reports this device's activation ID to the local token server, then opens the sheet with the outcome. A failed
-     * report blocks nothing and is sent again on a later trigger.
+     * report blocks nothing and is sent again on a later trigger, and one cut off by the screen going away is sent by
+     * the next screen.
      *
      * @param step the step the plan returned.
      */
     private fun reportActivationId(step: PendingActivationPlan.Step.ReportActivationId) {
         _uiState.update { it.copy(activationPath = PATH_WAITING, isReportingId = true) }
         viewModelScope.launch {
+            var answered = false
             try {
+                val report = tokenServerActivation.reportId(configuration.entryPoint, step.activationId)
+                answered = true
                 val note =
-                    when (val report = tokenServerActivation.reportId(configuration.entryPoint, step.activationId)) {
+                    when (report) {
                         ActivationIdReport.Reported -> "✓ Activation ID reported to the token server"
                         is ActivationIdReport.NotTaken -> {
                             activationPlan.reportFailed(step.activationId)
@@ -398,6 +410,7 @@ class TapToPayViewModel(
                     }
                 }
             } finally {
+                if (!answered) activationPlan.interrupted(step)
                 _uiState.update { it.copy(isReportingId = false) }
             }
             evaluate(PendingActivationPlan.Trigger.WorkEnded)
