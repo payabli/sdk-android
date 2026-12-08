@@ -51,11 +51,8 @@ class TapToPayTerminal(
     private val _sessionState = MutableStateFlow(TerminalSessionState.Idle)
     override val sessionState: StateFlow<TerminalSessionState> = _sessionState.asStateFlow()
 
-    private val _sessionStateNames = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
-    override val sessionStateNames: Flow<String> = _sessionStateNames.asSharedFlow()
-
-    /** The last name emitted, starting from the state [sessionState] starts in, which is not a change. */
-    private var lastStateName: String = TapToPaySessionState.Idle.caseName()
+    private val stateNames = SessionStateNameFeed()
+    override val sessionStateNames: Flow<String> = stateNames.names
 
     private val _isReady = MutableStateFlow(false)
     override val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -155,10 +152,7 @@ class TapToPayTerminal(
         // The line lives as long as the landing does: kept while the reason is ineligible,
         // cleared by any other state, so a stale one cannot read as the current failure's.
         if (_failureReason.value != TerminalFailureReason.DeviceIneligible) _deviceFailure.value = null
-        stateNameChange(lastStateName, state)?.let { name ->
-            lastStateName = name
-            _sessionStateNames.emit(name)
-        }
+        stateNames.publish(state)
     }
 
     private fun TapToPayFailureReason.asTerminalReason(): TerminalFailureReason =
@@ -228,6 +222,28 @@ internal fun TapToPaySessionState.caseName(): String =
         is TapToPaySessionState.PendingActivation -> "PendingActivation"
         is TapToPaySessionState.Failed -> "Failed"
     }
+
+/**
+ * The SDK's state names, each once it changes. Nothing is replayed, so a subscriber that arrives late, such as a
+ * screen opened again, does not log the state already current, and a charge's activities log `Charging` once.
+ *
+ * Its own type so that what it keeps between two states is testable without a terminal.
+ */
+internal class SessionStateNameFeed {
+    // extraBufferCapacity keeps an emit from suspending the state collector while nothing is listening.
+    private val emitted = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
+    val names: Flow<String> = emitted.asSharedFlow()
+
+    /** The last name emitted, starting from the state a session starts in, which is not a change. */
+    private var last: String = TapToPaySessionState.Idle.caseName()
+
+    suspend fun publish(state: TapToPaySessionState) {
+        stateNameChange(last, state)?.let { name ->
+            last = name
+            emitted.emit(name)
+        }
+    }
+}
 
 /** The name to log once the session reaches [state], or null when its name has not changed from [previous]. */
 internal fun stateNameChange(
