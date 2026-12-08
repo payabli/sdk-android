@@ -1,7 +1,5 @@
 package com.payabli.example.app.demo.ui.taptopay
 
-import com.payabli.example.app.demo.terminal.TerminalSessionState
-
 /**
  * What the Tap to Pay screen does for a session waiting for an activation code, once per activation ID and mode.
  * The automatic path never repeats by itself, a failed report is sent again on the next trigger, and turning the
@@ -109,13 +107,13 @@ class PendingActivationPlan {
          * Whether a refused activation leaves a session that takes another code, so the code sheet is worth showing.
          *
          * @param asksForSetup whether the refusal sends the operator back to setting the terminal up.
-         * @param session where the session is after the refusal.
+         * @param pendingActivationId the session's activation ID after the refusal, or null once it no longer waits.
          * @return true only for a refusal about the code while the session still waits for one.
          */
         fun asksForAnotherCode(
             asksForSetup: Boolean,
-            session: TerminalSessionState,
-        ): Boolean = !asksForSetup && session == TerminalSessionState.PendingActivation
+            pendingActivationId: String?,
+        ): Boolean = !asksForSetup && pendingActivationId != null
 
         /**
          * Whether the code sheet still takes the answer to a request it made for [activationId].

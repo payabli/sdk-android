@@ -425,7 +425,8 @@ class TapToPayViewModel(
     }
 
     /**
-     * Whether a refused activation leaves a session that takes another code.
+     * Whether a refused activation leaves a session that takes another code. Reads the terminal's activation ID,
+     * which answers at once, not its session state, which is published later and can still read waiting.
      *
      * @param failure the refusal.
      * @return true when the refusal is about the code and the session still waits for one.
@@ -433,7 +434,7 @@ class TapToPayViewModel(
     private fun asksForAnotherCode(failure: Throwable): Boolean =
         PendingActivationPlan.asksForAnotherCode(
             asksForSetup = (failure as? TerminalFailure)?.asksForSetup == true,
-            session = terminal.sessionState.value,
+            pendingActivationId = terminal.activationId(),
         )
 
     /**

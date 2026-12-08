@@ -1,6 +1,5 @@
 package com.payabli.example.app.demo.ui.taptopay
 
-import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Step
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Trigger
 import org.junit.Assert.assertEquals
@@ -135,15 +134,10 @@ class PendingActivationPlanTest {
 
     @Test
     fun `only a refused code on a still pending session asks for another`() {
-        assertTrue(
-            PendingActivationPlan.asksForAnotherCode(asksForSetup = false, TerminalSessionState.PendingActivation),
-        )
-        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = false, TerminalSessionState.Error))
-        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = false, TerminalSessionState.Idle))
-        assertFalse(
-            PendingActivationPlan.asksForAnotherCode(asksForSetup = true, TerminalSessionState.PendingActivation),
-        )
-        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = true, TerminalSessionState.Error))
+        assertTrue(PendingActivationPlan.asksForAnotherCode(asksForSetup = false, pendingActivationId = "id-1"))
+        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = false, pendingActivationId = null))
+        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = true, pendingActivationId = "id-1"))
+        assertFalse(PendingActivationPlan.asksForAnotherCode(asksForSetup = true, pendingActivationId = null))
     }
 
     @Test
