@@ -15,7 +15,10 @@ class PendingActivationPlan {
          */
         data class ActivateAutomatically(
             val activationId: String,
-        ) : Step
+        ) : Step {
+            /** Without the ID, which the screen shows and a log line does not. */
+            override fun toString(): String = "ActivateAutomatically"
+        }
 
         /**
          * Report the activation ID to the token server and ask for the code in the sheet.
@@ -24,7 +27,10 @@ class PendingActivationPlan {
          */
         data class ReportActivationId(
             val activationId: String,
-        ) : Step
+        ) : Step {
+            /** Without the ID, which the screen shows and a log line does not. */
+            override fun toString(): String = "ReportActivationId"
+        }
     }
 
     /** Why the screen is asking. */

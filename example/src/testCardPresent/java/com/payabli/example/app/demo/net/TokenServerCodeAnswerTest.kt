@@ -65,4 +65,12 @@ class TokenServerCodeAnswerTest {
     fun `the description never carries the code`() {
         assertFalse(answer(200, """{"code":"012345"}""").toString().contains("012345"))
     }
+
+    @Test
+    fun `the description of no code never carries the server's line, which can name the device`() {
+        val answer = answer(400, """{"detail":"Activation challenge for device-0002 declined"}""")
+
+        assertEquals(TokenServerCodeAnswer.NoCode("HTTP 400: Activation challenge for device-0002 declined"), answer)
+        assertFalse(answer.toString(), answer.toString().contains("device-0002"))
+    }
 }

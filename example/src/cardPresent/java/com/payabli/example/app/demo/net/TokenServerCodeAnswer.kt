@@ -25,7 +25,10 @@ sealed interface TokenServerCodeAnswer {
      */
     data class NoCode(
         val line: String,
-    ) : TokenServerCodeAnswer
+    ) : TokenServerCodeAnswer {
+        /** The line's length and never the line, whose detail can name the device. */
+        override fun toString(): String = "NoCode(line of ${line.length} characters)"
+    }
 
     companion object {
         /**

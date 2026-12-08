@@ -57,7 +57,10 @@ sealed interface ActivationIdReport {
      */
     data class NotTaken(
         val line: String,
-    ) : ActivationIdReport
+    ) : ActivationIdReport {
+        /** The line's length and never the line, whose detail can name the device. */
+        override fun toString(): String = "NotTaken(line of ${line.length} characters)"
+    }
 }
 
 private class ClientTokenServerActivation(

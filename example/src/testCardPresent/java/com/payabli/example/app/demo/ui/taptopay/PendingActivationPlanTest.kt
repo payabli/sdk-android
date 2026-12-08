@@ -156,4 +156,11 @@ class PendingActivationPlanTest {
         assertTrue(plan.hasHandled("id-1"))
         assertFalse(plan.hasHandled("id-2"))
     }
+
+    @Test
+    fun `a step's description never carries the activation id`() {
+        for (step in listOf(Step.ActivateAutomatically("id-0001"), Step.ReportActivationId("id-0001"))) {
+            assertFalse(step.toString(), step.toString().contains("id-0001"))
+        }
+    }
 }

@@ -162,4 +162,11 @@ class TokenServerActivationTest {
         assertFalse(description, description.contains("012345"))
         assertEquals("Answered(status=200, bytes=17)", description)
     }
+
+    @Test
+    fun `a refused report's description never carries the server's line, which can name the device`() {
+        val description = ActivationIdReport.NotTaken("HTTP 400: device-0003 was not taken").toString()
+
+        assertFalse(description, description.contains("device-0003"))
+    }
 }
