@@ -97,23 +97,30 @@ class DemoTerminalControllerTest {
         }
 
     @Test
-    fun `initialize emits the event codes in order`() =
+    fun `initialize names each state as the SDK names it, in order`() =
         runTest {
             val terminal = controller()
-            val seen = collectInBackground(terminal.events)
+            val seen = collectInBackground(terminal.sessionStateNames)
 
             terminal.initialize()
 
             assertEquals(
-                listOf(
-                    TerminalEventCode.AttestationStarted,
-                    TerminalEventCode.AttestationCompleted,
-                    TerminalEventCode.ConfigReceived,
-                    TerminalEventCode.ReaderInitializing,
-                    TerminalEventCode.DevicePendingActivation,
-                ),
-                seen.map { it.code },
+                listOf("AttestingDevice", "FetchingConfig", "InitializingReader", "PendingActivation"),
+                seen,
             )
+        }
+
+    @Test
+    fun `a late subscriber is not handed the state already current`() =
+        runTest {
+            val terminal = controller()
+            terminal.initialize()
+            val seen = collectInBackground(terminal.sessionStateNames)
+
+            assertEquals(emptyList<String>(), seen)
+
+            terminal.activateDevice("ANY-CODE")
+            assertEquals(listOf("Ready"), seen)
         }
 
     @Test
@@ -204,22 +211,15 @@ class DemoTerminalControllerTest {
         }
 
     @Test
-    fun `a charge emits initiated then nfc started then nfc completed`() =
+    fun `a charge is named Charging once, as the SDK's one charging state, then Ready`() =
         runTest {
             val terminal = controller()
             terminal.ready()
-            val seen = collectInBackground(terminal.events)
+            val seen = collectInBackground(terminal.sessionStateNames)
 
             terminal.charge(BigDecimal("1.00"))
 
-            assertEquals(
-                listOf(
-                    TerminalEventCode.ChargeInitiated,
-                    TerminalEventCode.NfcStarted,
-                    TerminalEventCode.NfcCompleted,
-                ),
-                seen.map { it.code },
-            )
+            assertEquals(listOf("Charging", "Ready"), seen)
         }
 
     @Test
@@ -306,16 +306,14 @@ class DemoTerminalControllerTest {
         }
 
     @Test
-    fun `a rejected activation emits started then failed`() =
+    fun `a rejected activation names nothing, since the state did not change`() =
         runTest {
             val terminal = controller()
-            val seen = collectInBackground(terminal.events)
+            terminal.initialize()
+            val seen = collectInBackground(terminal.sessionStateNames)
 
             terminal.activateDevice(DemoTerminalController.REJECTED_ACTIVATION_CODE)
 
-            assertEquals(
-                listOf(TerminalEventCode.ActivationStarted, TerminalEventCode.ActivationFailed),
-                seen.map { it.code },
-            )
+            assertEquals(emptyList<String>(), seen)
         }
 }

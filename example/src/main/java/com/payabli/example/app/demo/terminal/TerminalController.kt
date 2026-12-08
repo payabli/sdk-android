@@ -16,7 +16,12 @@ import kotlinx.coroutines.flow.StateFlow
 interface TerminalController {
     val sessionState: StateFlow<TerminalSessionState>
 
-    val events: Flow<TerminalEvent>
+    /**
+     * The SDK's own name for its session state's case, without the payload, each time that name changes.
+     *
+     * Nothing is replayed, so a subscriber does not receive the name already current when it subscribes.
+     */
+    val sessionStateNames: Flow<String>
 
     /** True when a payment can be taken right now. */
     val isReady: StateFlow<Boolean>

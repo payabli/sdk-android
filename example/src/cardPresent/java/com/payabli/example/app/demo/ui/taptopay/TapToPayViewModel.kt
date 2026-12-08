@@ -14,14 +14,15 @@ import com.payabli.example.app.demo.preflight.Readiness
 import com.payabli.example.app.demo.preflight.TapToPayPreflight
 import com.payabli.example.app.demo.preflight.problemsIn
 import com.payabli.example.app.demo.preflight.readinessFrom
-import com.payabli.example.app.demo.terminal.EventBuffer
 import com.payabli.example.app.demo.terminal.TerminalAction
 import com.payabli.example.app.demo.terminal.TerminalActionOutcome
 import com.payabli.example.app.demo.terminal.TerminalController
 import com.payabli.example.app.demo.terminal.TerminalFailure
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
+import com.payabli.example.app.demo.terminal.TerminalLog
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.terminal.setupAskedAfter
+import com.payabli.example.app.sdk.failureEventDetail
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +36,8 @@ data class TapToPayUiState(
     val activationCode: String = "",
     val resultText: String = "",
     val tokenProbeText: String = "",
-    val events: EventBuffer = EventBuffer(),
+    /** The SDK's session state names and the lines failed steps left, newest first. */
+    val log: TerminalLog = TerminalLog(),
     val readiness: Readiness = Readiness.Ready,
     val problems: List<PreflightCheck> = emptyList(),
     val session: TerminalSessionState = TerminalSessionState.Idle,
@@ -109,10 +111,11 @@ class TapToPayViewModel(
     init {
         recheck()
         // viewModelScope, so the subscription lives exactly as long as the screen's place in the back
-        // stack. A scope of its own would keep collecting after the screen is gone.
+        // stack. A scope of its own would keep collecting after the screen is gone. The names replay
+        // nothing, so the state already current when the screen opens is not logged.
         viewModelScope.launch {
-            terminal.events.collect { event ->
-                _uiState.update { it.copy(events = it.events.add(event)) }
+            terminal.sessionStateNames.collect { name ->
+                _uiState.update { it.copy(log = it.log.add(name)) }
             }
         }
         viewModelScope.launch {
@@ -148,7 +151,7 @@ class TapToPayViewModel(
     /** Closes the approval, leaving the step finished and ready to take another payment. */
     fun dismissApproval() = _uiState.update { it.copy(isApprovalOpen = false) }
 
-    fun clearEvents() = _uiState.update { it.copy(events = it.events.cleared()) }
+    fun clearLog() = _uiState.update { it.copy(log = it.log.cleared()) }
 
     fun recheck() {
         val facts = readDeviceFacts()
@@ -208,9 +211,10 @@ class TapToPayViewModel(
     }
 
     /**
-     * Runs one terminal action and turns its outcome into the single result line.
+     * Runs one terminal action and turns its outcome into the single result line. A failure also writes its
+     * step and code to the log.
      *
-     * No spinner: the session chip, the event list and the result line already show progress.
+     * No spinner: the session chip, the log and the result line already show progress.
      * `isWorking` only disables the buttons.
      */
     private fun run(
@@ -227,8 +231,11 @@ class TapToPayViewModel(
             val result = block()
             val outcome = TerminalActionOutcome.from(action, result)
             val reason = outcome.takeIf { result.isFailure }
+            // A setup that leaves the device waiting for activation returns success, so it writes nothing here.
+            val failureLine = result.exceptionOrNull()?.let { "${action.step} failed · ${failureEventDetail(it)}" }
             _uiState.update {
                 it.copy(
+                    log = failureLine?.let(it.log::add) ?: it.log,
                     resultText = outcome,
                     workingAction = null,
                     // An activation attempt moves this either way, and a setup clears a refusal that asked for one.

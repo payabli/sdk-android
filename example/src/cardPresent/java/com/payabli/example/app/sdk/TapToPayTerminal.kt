@@ -5,8 +5,6 @@ import com.payabli.example.app.demo.payment.FailureText
 import com.payabli.example.app.demo.sample.SampleIdentity
 import com.payabli.example.app.demo.terminal.ChargeReceipt
 import com.payabli.example.app.demo.terminal.TerminalController
-import com.payabli.example.app.demo.terminal.TerminalEvent
-import com.payabli.example.app.demo.terminal.TerminalEventCode
 import com.payabli.example.app.demo.terminal.TerminalFailure
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
@@ -40,8 +38,8 @@ import java.math.RoundingMode
 /**
  * The Tap to pay screen, driven by the card-present SDK.
  *
- * Translates the SDK's states into the screen's, and its phases into the event stream. Built on first
- * use: building it needs a session, which needs the token server to have answered.
+ * Translates the SDK's states into the screen's, and names each one as the SDK declares it for the log. Built
+ * on first use: building it needs a session, which needs the token server to have answered.
  */
 class TapToPayTerminal(
     private val appContext: Context,
@@ -53,8 +51,11 @@ class TapToPayTerminal(
     private val _sessionState = MutableStateFlow(TerminalSessionState.Idle)
     override val sessionState: StateFlow<TerminalSessionState> = _sessionState.asStateFlow()
 
-    private val _events = MutableSharedFlow<TerminalEvent>(replay = 0, extraBufferCapacity = 64)
-    override val events: Flow<TerminalEvent> = _events.asSharedFlow()
+    private val _sessionStateNames = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
+    override val sessionStateNames: Flow<String> = _sessionStateNames.asSharedFlow()
+
+    /** The last name emitted, starting from the state [sessionState] starts in, which is not a change. */
+    private var lastStateName: String = TapToPaySessionState.Idle.caseName()
 
     private val _isReady = MutableStateFlow(false)
     override val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -86,23 +87,14 @@ class TapToPayTerminal(
      * for the same reason.
      */
     override suspend fun initialize(): Result<Unit> =
-        attempt(failedAs = null) { terminal().initialize() }
+        attempt { terminal().initialize() }
             .recoverCatching { failure ->
-                if (terminal?.sessionState?.value !is TapToPaySessionState.PendingActivation) {
-                    emit(TerminalEventCode.SetupFailed, failureEventDetail(failure))
-                    throw failure
-                }
+                if (terminal?.sessionState?.value !is TapToPaySessionState.PendingActivation) throw failure
             }
 
     override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> =
-        attempt(failedAs = TerminalEventCode.UpdateFailed) {
+        attempt {
             val ttp = terminal()
-            // No NFC events here. `charge` is one call covering the open, the tap and the close, so a
-            // pair emitted around it would name the radio and time the whole payment: NfcStarted before
-            // the transaction is even opened, NfcCompleted after the closing call returns. The two events
-            // below are true of that span. `DemoTerminalController` emits the NFC pair because it stands
-            // in for the reader and does know where the tap begins.
-            emit(TerminalEventCode.ChargeInitiated, "amount=$amount")
             // The same identity the card-not-present flow charges under. The service refuses a customer
             // object whose three always-present fields are blank, which is what the default carries, so a
             // tap taken without this cannot be opened at all. It also names the device in a dashboard,
@@ -126,7 +118,6 @@ class TapToPayTerminal(
                     throw failure
                 }
             openAmount = openAmountAfter(openAmount, amount, capture = null)
-            emit(TerminalEventCode.UpdateCompleted, receipt.cardNetwork.orEmpty())
             ChargeReceipt(receipt.paymentTransId)
         }
 
@@ -139,13 +130,7 @@ class TapToPayTerminal(
      * that fails is on the session state, where the setup step reads it.
      */
     override suspend fun activateDevice(activationCode: String): Result<Unit> {
-        val activated =
-            attempt(failedAs = TerminalEventCode.ActivationFailed) {
-                val ttp = terminal()
-                emit(TerminalEventCode.ActivationStarted)
-                ttp.activateDevice(activationCode)
-                emit(TerminalEventCode.ActivationCompleted)
-            }
+        val activated = attempt { terminal().activateDevice(activationCode) }
         if (activated.isFailure) return activated
         initialize()
         return activated
@@ -173,16 +158,16 @@ class TapToPayTerminal(
 
     private suspend fun publish(state: TapToPaySessionState) {
         val shown = state.asTerminalState()
-        val wasCharging = _sessionState.value.isCharging
         _sessionState.value = shown
         _isReady.value = shown == TerminalSessionState.Ready
         _failureReason.value = (state as? TapToPaySessionState.Failed)?.reason?.asTerminalReason()
         // The line lives as long as the landing does: kept while the reason is ineligible,
         // cleared by any other state, so a stale one cannot read as the current failure's.
         if (_failureReason.value != TerminalFailureReason.DeviceIneligible) _deviceFailure.value = null
-        // A charge ending is not the reader coming up.
-        if (wasCharging && shown == TerminalSessionState.Ready) return
-        state.asEventCode()?.let { emit(it) }
+        stateNameChange(lastStateName, state)?.let { name ->
+            lastStateName = name
+            _sessionStateNames.emit(name)
+        }
     }
 
     private fun TapToPayFailureReason.asTerminalReason(): TerminalFailureReason =
@@ -216,50 +201,48 @@ class TapToPayTerminal(
             is TapToPaySessionState.Failed -> TerminalSessionState.Error
         }
 
-    /** The phases that have an event of their own. A failure is the result line's to report. */
-    private fun TapToPaySessionState.asEventCode(): TerminalEventCode? =
-        when (this) {
-            TapToPaySessionState.AttestingDevice -> TerminalEventCode.AttestationStarted
-            TapToPaySessionState.FetchingConfig -> TerminalEventCode.ConfigReceived
-            TapToPaySessionState.InitializingReader -> TerminalEventCode.ReaderInitializing
-            TapToPaySessionState.Ready -> TerminalEventCode.ReaderReady
-            TapToPaySessionState.SessionExpired -> TerminalEventCode.SessionExpired
-            TapToPaySessionState.Reinitializing -> TerminalEventCode.ReinitializeStarted
-            is TapToPaySessionState.PendingActivation -> TerminalEventCode.DevicePendingActivation
-            TapToPaySessionState.Idle, is TapToPaySessionState.Charging, is TapToPaySessionState.Failed -> null
-        }
-
     /**
      * A withdrawn caller unwinds. Turning it into a failed [Result] reports an error to a screen that left.
      *
-     * @param failedAs the event a failure adds to the event list with its code, or null when the caller adds it.
      * @param block the action.
      * @return the action's value, or its failure in the screen's words.
      */
-    private suspend fun <T> attempt(
-        failedAs: TerminalEventCode?,
-        block: suspend () -> T,
-    ): Result<T> {
-        val failed =
-            try {
-                return Result.success(block())
-            } catch (withdrawn: CancellationException) {
-                throw withdrawn
-            } catch (failure: PayabliException) {
-                failure.ineligibleLine?.let { _deviceFailure.value = it }
-                failure.forScreen()
-            } catch (failure: Exception) {
-                failure
-            }
-        failedAs?.let { emit(it, failureEventDetail(failed)) }
-        return Result.failure(failed)
+    private suspend fun <T> attempt(block: suspend () -> T): Result<T> =
+        try {
+            Result.success(block())
+        } catch (withdrawn: CancellationException) {
+            throw withdrawn
+        } catch (failure: PayabliException) {
+            failure.ineligibleLine?.let { _deviceFailure.value = it }
+            Result.failure(failure.forScreen())
+        } catch (failure: Exception) {
+            Result.failure(failure)
+        }
+}
+
+/**
+ * The SDK's name for this state's case, without its payload. An exhaustive `when`, so a state a later SDK adds
+ * fails to compile here, and not the class's simple name, which R8 can rename.
+ */
+internal fun TapToPaySessionState.caseName(): String =
+    when (this) {
+        TapToPaySessionState.Idle -> "Idle"
+        TapToPaySessionState.AttestingDevice -> "AttestingDevice"
+        TapToPaySessionState.FetchingConfig -> "FetchingConfig"
+        TapToPaySessionState.InitializingReader -> "InitializingReader"
+        TapToPaySessionState.Ready -> "Ready"
+        is TapToPaySessionState.Charging -> "Charging"
+        TapToPaySessionState.SessionExpired -> "SessionExpired"
+        TapToPaySessionState.Reinitializing -> "Reinitializing"
+        is TapToPaySessionState.PendingActivation -> "PendingActivation"
+        is TapToPaySessionState.Failed -> "Failed"
     }
 
-    private suspend fun emit(
-        code: TerminalEventCode,
-        detail: String = "",
-    ) = _events.emit(TerminalEvent(code, detail))
-}
+/** The name to log once the session reaches [state], or null when its name has not changed from [previous]. */
+internal fun stateNameChange(
+    previous: String,
+    state: TapToPaySessionState,
+): String? = state.caseName().takeIf { it != previous }
 
 /**
  * The operator's line for a failure, read from a Tap to Pay failure's capture and payment when it is one.
@@ -325,7 +308,7 @@ internal val PayabliException.activationLine: String?
         }
 
 /**
- * The event list's detail for a failure: its catalog code, or the class name of a failure the SDK did not raise.
+ * The log's detail for a failed step: its catalog code, or the class name of a failure the SDK did not raise.
  *
  * @param failure the failure, before or after [forScreen].
  * @return the detail, never the failure's text.

@@ -8,7 +8,6 @@ import com.payabli.example.app.demo.preflight.DeviceFacts
 import com.payabli.example.app.demo.terminal.ChargeReceipt
 import com.payabli.example.app.demo.terminal.DemoTerminalController
 import com.payabli.example.app.demo.terminal.TerminalController
-import com.payabli.example.app.demo.terminal.TerminalEvent
 import com.payabli.example.app.demo.terminal.TerminalFailure
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
@@ -40,7 +39,7 @@ import java.math.BigDecimal
 /**
  * What this screen's view model owns, none of which the controller's own tests can reach: parsing
  * the amount someone typed, turning an action's outcome into the one result line, holding the
- * buttons while an action runs, and keeping the session, the events and the ready flag in step with
+ * buttons while an action runs, and keeping the session, the log and the ready flag in step with
  * the terminal.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -375,15 +374,103 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `events arrive and can be cleared`() =
+    fun `log lines arrive and can be cleared`() =
         runTest {
             val viewModel = model()
             viewModel.enableTerminal()
-            assertFalse("nothing was recorded", viewModel.uiState.value.events.isEmpty)
+            assertFalse("nothing was recorded", viewModel.uiState.value.log.isEmpty)
 
-            viewModel.clearEvents()
-            assertTrue(viewModel.uiState.value.events.isEmpty)
+            viewModel.clearLog()
+            assertTrue(viewModel.uiState.value.log.isEmpty)
         }
+
+    // --- the log ---
+
+    @Test
+    fun `a session state name the terminal reports is added to the log`() =
+        runTest {
+            val terminal = ScriptedTerminal()
+            val viewModel = model(terminal)
+
+            terminal.names.emit("FetchingConfig")
+
+            assertEquals(listOf("FetchingConfig"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `the state already current when the screen opens is not logged`() =
+        runTest {
+            val terminal = DemoTerminalController(stepDelayMillis = 0)
+            terminal.initialize()
+            val viewModel = model(terminal)
+
+            assertEquals(emptyList<String>(), viewModel.uiState.value.log.entries)
+
+            viewModel.setActivationCode("ANY-CODE")
+            viewModel.activate()
+            assertEquals(listOf("Ready"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `a setup that ends waiting for activation logs each state and no failure`() =
+        runTest {
+            val viewModel = model()
+
+            viewModel.enableTerminal()
+
+            assertEquals(
+                listOf("PendingActivation", "InitializingReader", "FetchingConfig", "AttestingDevice"),
+                viewModel.uiState.value.log.entries,
+            )
+        }
+
+    @Test
+    fun `a failed setup writes its line to the log once`() =
+        runTest {
+            val terminal = ScriptedTerminal(setup = Result.failure(coded("3001")))
+            val viewModel = model(terminal)
+
+            viewModel.enableTerminal()
+
+            assertEquals(listOf("setup failed · code=3001"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `a refused activation writes its line to the log once`() =
+        runTest {
+            val terminal = ScriptedTerminal(activation = Result.failure(coded("3024")))
+            val viewModel = model(terminal)
+
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+
+            assertEquals(listOf("activation failed · code=3024"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `a failed charge writes its line to the log once`() =
+        runTest {
+            val terminal = ScriptedTerminal(charge = Result.failure(coded("3020")))
+            val viewModel = model(terminal)
+
+            viewModel.setAmount("1.00")
+            viewModel.charge()
+
+            assertEquals(listOf("charge failed · code=3020"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `an amount that will not parse writes no log line, since nothing was sent`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal())
+
+            viewModel.setAmount("twelve pounds")
+            viewModel.charge()
+
+            assertTrue(viewModel.uiState.value.log.isEmpty)
+        }
+
+    private fun coded(code: String) = TerminalFailure("a line", RuntimeException("refused"), code)
 
     // --- the token probe ---
 
@@ -409,7 +496,7 @@ private class RefusedDeviceTerminal(
     override val sessionState: StateFlow<TerminalSessionState> = session.asStateFlow()
 
     // Nothing is emitted, so a subscriber that arrives late has missed nothing.
-    override val events: Flow<TerminalEvent> = MutableSharedFlow(extraBufferCapacity = 64)
+    override val sessionStateNames: Flow<String> = MutableSharedFlow(extraBufferCapacity = 64)
     override val isReady: StateFlow<Boolean> = MutableStateFlow(false)
 
     private val reason = MutableStateFlow<TerminalFailureReason?>(TerminalFailureReason.DeviceIneligible)
@@ -434,6 +521,29 @@ private class RefusedDeviceTerminal(
 
     override suspend fun activateDevice(activationCode: String): Result<Unit> =
         Result.failure(RuntimeException("not reached"))
+
+    override fun activationId(): String? = null
+}
+
+/** A terminal whose every action answers what the test set, and whose state names the test emits. */
+private class ScriptedTerminal(
+    private val setup: Result<Unit> = Result.success(Unit),
+    private val activation: Result<Unit> = Result.success(Unit),
+    private val charge: Result<ChargeReceipt> = Result.success(ChargeReceipt("txn-0001")),
+) : TerminalController {
+    val names = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
+
+    override val sessionStateNames: Flow<String> = names
+    override val sessionState: StateFlow<TerminalSessionState> = MutableStateFlow(TerminalSessionState.Idle)
+    override val isReady: StateFlow<Boolean> = MutableStateFlow(false)
+    override val failureReason: StateFlow<TerminalFailureReason?> = MutableStateFlow(null)
+    override val deviceFailure: StateFlow<String?> = MutableStateFlow(null)
+
+    override suspend fun initialize(): Result<Unit> = setup
+
+    override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> = charge
+
+    override suspend fun activateDevice(activationCode: String): Result<Unit> = activation
 
     override fun activationId(): String? = null
 }

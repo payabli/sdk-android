@@ -28,16 +28,12 @@ import com.payabli.example.app.demo.flow.FlowStep
 import com.payabli.example.app.demo.flow.StepStatus
 import com.payabli.example.app.demo.flow.TerminalSteps
 import com.payabli.example.app.demo.preflight.Readiness
-import com.payabli.example.app.demo.terminal.EventBuffer
-import com.payabli.example.app.demo.terminal.TerminalEvent
-import com.payabli.example.app.demo.terminal.TerminalEventCode
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
+import com.payabli.example.app.demo.terminal.TerminalLog
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.terminal.chargeStepFailure
 import com.payabli.example.app.demo.terminal.chipSpecFor
-import com.payabli.example.app.demo.terminal.label
 import com.payabli.example.app.demo.terminal.sessionFailureReason
-import com.payabli.example.app.demo.terminal.shownDetail
 import com.payabli.example.app.demo.ui.components.BorderedButton
 import com.payabli.example.app.demo.ui.components.ContextLine
 import com.payabli.example.app.demo.ui.components.DemoIcons
@@ -163,7 +159,7 @@ fun TapToPayScreen(
             ResultCard(text = state.resultText, emptyText = "Nothing done yet")
         }
 
-        ActivityBlock(state, actions.onClearEvents)
+        LogSection(state.log, actions.onClearLog)
     }
 
     if (state.isActivationOpen) {
@@ -178,7 +174,7 @@ fun TapToPayScreen(
 /**
  * What a merchant looks at when the payment is taken, before going back for the next one.
  *
- * The result line carries the same identifier, and it is one row among four steps and an event list. A
+ * The result line carries the same identifier, and it is one row among four steps and a log. A
  * payment being approved is the moment the whole screen exists for, so it is said once, on its own.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -263,27 +259,27 @@ private fun PaymentBlock(
     }
 }
 
+/** The SDK's session state names and the lines failed steps left, newest first. */
 @Composable
-private fun ActivityBlock(
-    state: TapToPayUiState,
-    onClearEvents: () -> Unit,
+private fun LogSection(
+    log: TerminalLog,
+    onClear: () -> Unit,
 ) {
-    Block(title = "Activity") {
+    Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            SectionHeader(title = "Events")
-            TextButton(onClick = onClearEvents, enabled = !state.events.isEmpty) {
+            SectionHeader(title = "Log")
+            TextButton(onClick = onClear, enabled = !log.isEmpty) {
                 Text("Clear")
             }
         }
-        if (state.events.isEmpty) {
-            Caption("No activity yet")
+        if (log.isEmpty) {
+            Caption("No state changes yet")
         } else {
-            state.events.entries.forEach { event ->
-                EventRow(label = event.label, detail = event.shownDetail)
-            }
+            log.entries.forEach { line -> EventRow(label = line) }
         }
     }
 }
@@ -383,10 +379,12 @@ private fun TapToPayScreenPreview() {
                     session = TerminalSessionState.Ready,
                     isReady = true,
                     resultText = "✓ Charge: demo-txn-0001",
-                    events =
-                        EventBuffer()
-                            .add(TerminalEvent(TerminalEventCode.ReaderReady))
-                            .add(TerminalEvent(TerminalEventCode.ChargeInitiated, "amount=1.00")),
+                    log =
+                        TerminalLog()
+                            .add("PendingActivation")
+                            .add("Ready")
+                            .add("Charging")
+                            .add("Ready"),
                 ),
             actions = TapToPayActions.none(),
         )

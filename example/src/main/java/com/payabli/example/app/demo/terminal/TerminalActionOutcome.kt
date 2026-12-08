@@ -1,13 +1,18 @@
 package com.payabli.example.app.demo.terminal
 
-/** The four things the Tap to pay screen can ask the terminal to do. */
+/**
+ * The four things the Tap to pay screen can ask the terminal to do.
+ *
+ * @property step the step a failure names in the log, in this app's words.
+ */
 enum class TerminalAction(
     val label: String,
+    val step: String,
 ) {
-    Initialize("Set up the terminal"),
-    Reinitialize("Re-initialize"),
-    Charge("Charge"),
-    Activate("Activate device"),
+    Initialize("Set up the terminal", "setup"),
+    Reinitialize("Re-initialize", "setup"),
+    Charge("Charge", "charge"),
+    Activate("Activate device", "activation"),
     ;
 
     /** Whether this action sets the terminal up. */

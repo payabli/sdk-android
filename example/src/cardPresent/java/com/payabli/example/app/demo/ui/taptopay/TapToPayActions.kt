@@ -25,7 +25,7 @@ data class TapToPayActions(
     val onDismissActivation: () -> Unit,
     val onDismissApproval: () -> Unit,
     val onActivate: () -> Unit,
-    val onClearEvents: () -> Unit,
+    val onClearLog: () -> Unit,
     val onRecheck: () -> Unit,
     val onProbeToken: () -> Unit,
 ) {
@@ -40,7 +40,7 @@ data class TapToPayActions(
                 onDismissActivation = model::dismissActivation,
                 onDismissApproval = model::dismissApproval,
                 onActivate = model::activate,
-                onClearEvents = model::clearEvents,
+                onClearLog = model::clearLog,
                 onRecheck = model::recheck,
                 onProbeToken = model::probeToken,
             )
@@ -56,7 +56,7 @@ data class TapToPayActions(
                 onDismissActivation = {},
                 onDismissApproval = {},
                 onActivate = {},
-                onClearEvents = {},
+                onClearLog = {},
                 onRecheck = {},
                 onProbeToken = {},
             )
