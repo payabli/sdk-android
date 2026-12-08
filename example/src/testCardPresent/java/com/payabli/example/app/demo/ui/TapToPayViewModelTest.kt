@@ -97,7 +97,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("twelve pounds")
             viewModel.charge()
 
-            val text = viewModel.uiState.value.resultText
+            val text = viewModel.uiState.value.chargeLine
             assertTrue("reads as a success: $text", text.startsWith("✗"))
             assertFalse("charged anyway", text.contains("demo-txn"))
         }
@@ -110,7 +110,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("   ")
             viewModel.charge()
             assertTrue(
-                viewModel.uiState.value.resultText
+                viewModel.uiState.value.chargeLine
                     .startsWith("✗"),
             )
         }
@@ -123,7 +123,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("twelve pounds")
             viewModel.charge()
 
-            assertEquals("✗ That is not an amount", viewModel.uiState.value.resultText)
+            assertEquals("✗ That is not an amount", viewModel.uiState.value.chargeLine)
         }
 
     /** Started and activated, which is what a charge needs from the demo device. */
@@ -134,16 +134,29 @@ class TapToPayViewModelTest {
     }
 
     @Test
-    fun `a well-formed amount charges and reports the transaction`() =
+    fun `a well-formed amount charges and reports the transaction under its step`() =
         runTest {
             val viewModel = model()
             viewModel.readyTerminal()
             viewModel.setAmount("12.34")
             viewModel.charge()
 
-            val text = viewModel.uiState.value.resultText
-            assertTrue("did not charge: $text", text.contains("demo-txn"))
-            assertTrue(text.startsWith("✓"))
+            assertEquals("✓ Charged · txn demo-txn-0001", viewModel.uiState.value.chargeLine)
+        }
+
+    @Test
+    fun `the screen's state never prints the transaction a charge returned`() =
+        runTest {
+            val viewModel = model()
+            viewModel.readyTerminal()
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            assertFalse(
+                viewModel.uiState.value
+                    .toString()
+                    .contains("demo-txn"),
+            )
         }
 
     @Test
@@ -156,7 +169,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("1.00")
             viewModel.charge()
             assertTrue(
-                viewModel.uiState.value.resultText
+                viewModel.uiState.value.chargeLine
                     .startsWith("✗"),
             )
         }
@@ -195,22 +208,72 @@ class TapToPayViewModelTest {
 
             assertFalse("the sheet stayed open", viewModel.uiState.value.isActivationOpen)
             assertTrue(
-                viewModel.uiState.value.resultText
+                viewModel.uiState.value.activationLine
                     .startsWith("✗"),
             )
         }
 
     @Test
-    fun `an accepted activation code reports the success`() =
+    fun `an accepted activation code reports the success under its step`() =
         runTest {
             val viewModel = model()
             viewModel.enableTerminal()
             viewModel.setActivationCode("ABC123")
             viewModel.activate()
-            assertTrue(
-                viewModel.uiState.value.resultText
-                    .startsWith("✓"),
-            )
+
+            assertEquals("✓ Device activated", viewModel.uiState.value.activationLine)
+        }
+
+    @Test
+    fun `a setup that succeeds says the reader is ready under its step`() =
+        runTest {
+            val viewModel = model()
+            viewModel.enableTerminal()
+
+            assertEquals("✓ Reader ready", viewModel.uiState.value.setupLine)
+        }
+
+    @Test
+    fun `a failed setup's line is its failure, under its own step only`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal(setup = Result.failure(coded("3001"))))
+            viewModel.enableTerminal()
+
+            val state = viewModel.uiState.value
+            assertEquals("✗ a line", state.setupLine)
+            assertEquals("", state.activationLine)
+            assertEquals("", state.chargeLine)
+        }
+
+    @Test
+    fun `a new setup clears what every step said`() =
+        runTest {
+            val viewModel = model()
+            viewModel.readyTerminal()
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+            assertEquals("✓ Device activated", viewModel.uiState.value.activationLine)
+
+            viewModel.enableTerminal()
+
+            val state = viewModel.uiState.value
+            assertEquals("✓ Reader ready", state.setupLine)
+            assertEquals("the activation's line outlived a new setup", "", state.activationLine)
+            assertEquals("the charge's line outlived a new setup", "", state.chargeLine)
+        }
+
+    @Test
+    fun `a step's line is not another step's`() =
+        runTest {
+            val viewModel = model()
+            viewModel.enableTerminal()
+            viewModel.setActivationCode(DemoTerminalController.REJECTED_ACTIVATION_CODE)
+            viewModel.activate()
+
+            val state = viewModel.uiState.value
+            assertEquals("✓ Reader ready", state.setupLine)
+            assertEquals("✗ That activation code was rejected", state.activationLine)
+            assertEquals("", state.chargeLine)
         }
 
     @Test
@@ -273,7 +336,7 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `an ineligible device's line is collected and is the result line`() =
+    fun `an ineligible device's line is collected and is the setup step's line`() =
         runTest {
             val viewModel = model(terminal = RefusedDeviceTerminal())
             viewModel.enableTerminal()
@@ -285,7 +348,7 @@ class TapToPayViewModelTest {
             )
             assertEquals(
                 "✗ This device isn't set up for Tap to Pay. Contact Payabli support with the device ID.",
-                state.resultText,
+                state.setupLine,
             )
         }
 
@@ -341,7 +404,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("12.34")
             viewModel.charge()
 
-            assertEquals("✗ not reached", viewModel.uiState.value.resultText)
+            assertEquals("✗ not reached", viewModel.uiState.value.chargeLine)
         }
 
     @Test

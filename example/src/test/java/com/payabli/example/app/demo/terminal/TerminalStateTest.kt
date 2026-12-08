@@ -1,5 +1,6 @@
 package com.payabli.example.app.demo.terminal
 
+import com.payabli.example.app.demo.flow.StepStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -52,16 +53,52 @@ class TerminalStateTest {
     // --- outcome wording ---
 
     @Test
-    fun `a success without detail still names the action`() {
-        assertEquals("✓ Set up the terminal succeeded", TerminalActionOutcome.success(TerminalAction.Initialize))
+    fun `a success sits under its own step, so it names no step`() {
+        assertEquals("✓ Reader ready", TerminalActionOutcome.success(TerminalAction.Initialize))
+        assertEquals("✓ Reader ready", TerminalActionOutcome.success(TerminalAction.Reinitialize))
+        assertEquals("✓ Device activated", TerminalActionOutcome.success(TerminalAction.Activate))
     }
 
     @Test
-    fun `a success with detail appends it`() {
+    fun `a charge's success names the transaction it took`() {
         assertEquals(
-            "✓ Charge: demo-txn-0001",
+            "✓ Charged · txn demo-txn-0001",
             TerminalActionOutcome.success(TerminalAction.Charge, "demo-txn-0001"),
         )
+    }
+
+    // --- the line under a step ---
+
+    @Test
+    fun `a step shows its own action's line`() {
+        listOf(StepStatus.Current, StepStatus.InProgress, StepStatus.Done, StepStatus.Failed).forEach { status ->
+            assertEquals(
+                "$status",
+                "✗ The card was declined.",
+                TerminalActionOutcome.stepLine(status, "✗ The card was declined.") { "The session expired." },
+            )
+        }
+        assertEquals(
+            "✓ Reader ready",
+            TerminalActionOutcome.stepLine(StepStatus.Done, "✓ Reader ready") { "The session expired." },
+        )
+    }
+
+    @Test
+    fun `a step the session failed, with no failure line of its own, shows the session's reason`() {
+        assertEquals(
+            "The session expired.",
+            TerminalActionOutcome.stepLine(StepStatus.Failed, "") { "The session expired." },
+        )
+        assertEquals(
+            "The session expired.",
+            TerminalActionOutcome.stepLine(StepStatus.Failed, "✓ Reader ready") { "The session expired." },
+        )
+    }
+
+    @Test
+    fun `a step that has not failed does not borrow the session's reason`() {
+        assertEquals("", TerminalActionOutcome.stepLine(StepStatus.Current, "") { "The session expired." })
     }
 
     @Test
@@ -220,7 +257,7 @@ class TerminalStateTest {
     @Test
     fun `from picks the right half of the mapping`() {
         assertEquals(
-            "✓ Re-initialize succeeded",
+            "✓ Reader ready",
             TerminalActionOutcome.from(TerminalAction.Reinitialize, Result.success("")),
         )
         assertEquals(

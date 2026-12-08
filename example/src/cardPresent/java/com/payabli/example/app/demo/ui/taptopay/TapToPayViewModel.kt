@@ -34,7 +34,12 @@ data class TapToPayUiState(
     val tokenServer: TokenServerTarget,
     val amountText: String = "1.00",
     val activationCode: String = "",
-    val resultText: String = "",
+    /** The last setup's ✓ or ✗ line, shown under its step. A new setup clears every step's line. */
+    val setupLine: String = "",
+    /** The last activation's ✓ or ✗ line, shown under its step. */
+    val activationLine: String = "",
+    /** The last charge's ✓ or ✗ line, shown under its step. A success carries the payment's transaction ID. */
+    val chargeLine: String = "",
     val tokenProbeText: String = "",
     /** The SDK's session state names and the lines failed steps left, newest first. */
     val log: TerminalLog = TerminalLog(),
@@ -53,9 +58,9 @@ data class TapToPayUiState(
     /**
      * Why the last activation attempt was refused, or null if it was not.
      *
-     * The reason is captured here, not read from [resultText], which any later action overwrites
-     * while this step is still failed. [session] cannot answer either: it reports the same thing
-     * for a device that was refused and one that never needed activating.
+     * The reason is captured here, not read from [activationLine], which a new setup clears while
+     * this step is still failed. [session] cannot answer either: it reports the same thing for a
+     * device that was refused and one that never needed activating.
      */
     val activationFailure: String? = null,
     /** The last activation was refused because the device is not waiting for one, until a setup finishes. */
@@ -67,8 +72,6 @@ data class TapToPayUiState(
     /** An activation succeeded. [session] reads Ready whether one was needed or not. */
     val activated: Boolean = false,
     val charged: Boolean = false,
-    /** A payment was approved and the confirmation has not been dismissed. */
-    val isApprovalOpen: Boolean = false,
     val isActivationOpen: Boolean = false,
     /** The id the activation code is requested under, read when the activation sheet opens. */
     val activationId: String? = null,
@@ -87,7 +90,7 @@ data class TapToPayUiState(
     val isWorking: Boolean get() = workingAction != null || isProbingToken
 
     /**
-     * Never [resultText], which carries the payment's identifier once a charge succeeds.
+     * Never [chargeLine], which carries the payment's identifier once a charge succeeds.
      *
      * A data class prints every property it holds, and this one reaches assertion failures and crash
      * reports without passing anything that redacts. Both the SDK's result and this app's receipt withhold
@@ -148,9 +151,6 @@ class TapToPayViewModel(
 
     fun dismissActivation() = _uiState.update { it.copy(isActivationOpen = false) }
 
-    /** Closes the approval, leaving the step finished and ready to take another payment. */
-    fun dismissApproval() = _uiState.update { it.copy(isApprovalOpen = false) }
-
     fun clearLog() = _uiState.update { it.copy(log = it.log.cleared()) }
 
     fun recheck() {
@@ -161,7 +161,7 @@ class TapToPayViewModel(
 
     fun enableTerminal() =
         run(TerminalAction.Initialize) {
-            terminal.initialize().map { "reader ready" }
+            terminal.initialize().map { "" }
         }
 
     fun charge() {
@@ -172,13 +172,13 @@ class TapToPayViewModel(
                 .trim()
                 .toBigDecimalOrNull()
         if (amount == null) {
+            val line = TerminalActionOutcome.failure(NumberFormatException("That is not an amount"))
             _uiState.update {
                 it.copy(
-                    resultText =
-                        TerminalActionOutcome.failure(NumberFormatException("That is not an amount")),
+                    chargeLine = line,
                     // This path returns before `run`, which is the only other thing that records a
                     // charge failure, so without it the step reads "do this next" over a stated one.
-                    chargeFailure = "That is not an amount",
+                    chargeFailure = line,
                 )
             }
             return
@@ -192,7 +192,7 @@ class TapToPayViewModel(
         val code = _uiState.value.activationCode
         _uiState.update { it.copy(isActivationOpen = false) }
         run(TerminalAction.Activate) {
-            terminal.activateDevice(code).map { "device activated" }
+            terminal.activateDevice(code).map { "" }
         }
     }
 
@@ -211,10 +211,10 @@ class TapToPayViewModel(
     }
 
     /**
-     * Runs one terminal action and turns its outcome into the single result line. A failure also writes its
-     * step and code to the log.
+     * Runs one terminal action and turns its outcome into its step's line. A failure also writes its step
+     * and code to the log.
      *
-     * No spinner: the session chip, the log and the result line already show progress.
+     * No spinner: the session chip, the log and the step's status already show progress.
      * `isWorking` only disables the buttons.
      */
     private fun run(
@@ -226,7 +226,7 @@ class TapToPayViewModel(
         // Two charges would then be in flight, and whichever finished first would re-enable the
         // controls while the other was still running.
         if (_uiState.value.isWorking) return
-        _uiState.update { it.copy(workingAction = action) }
+        _uiState.update { it.startedWith(action) }
         viewModelScope.launch {
             val result = block()
             val outcome = TerminalActionOutcome.from(action, result)
@@ -236,7 +236,9 @@ class TapToPayViewModel(
             _uiState.update {
                 it.copy(
                     log = failureLine?.let(it.log::add) ?: it.log,
-                    resultText = outcome,
+                    setupLine = if (action.setsUp) outcome else it.setupLine,
+                    activationLine = if (action == TerminalAction.Activate) outcome else it.activationLine,
+                    chargeLine = if (action == TerminalAction.Charge) outcome else it.chargeLine,
                     workingAction = null,
                     // An activation attempt moves this either way, and a setup clears a refusal that asked for one.
                     // Nothing else does, so a later failure elsewhere is not reported by the activation step.
@@ -259,12 +261,23 @@ class TapToPayViewModel(
                         },
                     charged =
                         if (action == TerminalAction.Charge) result.isSuccess else it.charged,
-                    isApprovalOpen =
-                        if (action == TerminalAction.Charge) result.isSuccess else it.isApprovalOpen,
                 )
             }
         }
     }
+
+    /**
+     * The state once [action] starts: its own step's line goes, since it described the attempt before. A setup
+     * starts a new session, so it clears every step's line, as a failure since repaired must not sit under a
+     * step that is ready to run again.
+     */
+    private fun TapToPayUiState.startedWith(action: TerminalAction): TapToPayUiState =
+        copy(
+            workingAction = action,
+            setupLine = if (action.setsUp) "" else setupLine,
+            activationLine = if (action.setsUp || action == TerminalAction.Activate) "" else activationLine,
+            chargeLine = if (action.setsUp || action == TerminalAction.Charge) "" else chargeLine,
+        )
 
     companion object {
         fun from(container: AppContainer): TapToPayViewModel =
