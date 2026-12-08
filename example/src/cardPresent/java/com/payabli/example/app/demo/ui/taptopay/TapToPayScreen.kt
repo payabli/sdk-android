@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -24,6 +26,7 @@ import com.payabli.example.app.demo.config.DemoConfiguration
 import com.payabli.example.app.demo.config.TokenHostDefaults
 import com.payabli.example.app.demo.config.TokenHostResolver
 import com.payabli.example.app.demo.flow.StepStatus
+import com.payabli.example.app.demo.flow.TerminalRecovery
 import com.payabli.example.app.demo.flow.TerminalSteps
 import com.payabli.example.app.demo.preflight.Readiness
 import com.payabli.example.app.demo.terminal.TerminalActionOutcome
@@ -76,6 +79,9 @@ fun TapToPayScreen(
                 state.failureReason == TerminalFailureReason.DeviceIneligible &&
                     state.readiness != Readiness.NotAvailable,
         )
+    // While the screen offers recovery, the full setup is the way forward, so steps 2 and 3 offer nothing
+    // beside it.
+    val recovery = TerminalSteps.recovery(state.readiness, state.session, state.failureReason)
 
     DemoScreen(
         title = "Tap to Pay",
@@ -104,18 +110,20 @@ fun TapToPayScreen(
 
         StepRow(index = 2, step = steps[1]) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
-                ProminentButton(
-                    text = "Set up the terminal",
-                    icon = DemoIcons.TapToPay,
-                    onClick = actions.onEnable,
-                    enabled = !state.isWorking,
-                )
-                TokenCheckStep(
-                    text = state.tokenProbeText,
-                    isChecking = state.isProbingToken,
-                    onCheck = actions.onProbeToken,
-                    enabled = !state.isWorking,
-                )
+                if (recovery == null) {
+                    ProminentButton(
+                        text = "Set up the terminal",
+                        icon = DemoIcons.TapToPay,
+                        onClick = actions.onEnable,
+                        enabled = !state.isWorking,
+                    )
+                    TokenCheckStep(
+                        text = state.tokenProbeText,
+                        isChecking = state.isProbingToken,
+                        onCheck = actions.onProbeToken,
+                        enabled = !state.isWorking,
+                    )
+                }
                 OutcomeLine(
                     TerminalActionOutcome.stepLine(steps[1].status, state.setupLine) {
                         state.activationFailure.takeIf { state.setupAskedAgain }
@@ -127,13 +135,15 @@ fun TapToPayScreen(
 
         StepRow(index = 3, step = steps[2]) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
-                BorderedButton(
-                    text = "Activate this device",
-                    icon = DemoIcons.Activate,
-                    onClick = actions.onOpenActivation,
-                    enabled = !state.isWorking,
-                )
-                Caption("Payabli issues the code.")
+                if (recovery == null) {
+                    BorderedButton(
+                        text = "Activate this device",
+                        icon = DemoIcons.Activate,
+                        onClick = actions.onOpenActivation,
+                        enabled = !state.isWorking,
+                    )
+                    Caption("Payabli issues the code.")
+                }
                 OutcomeLine(
                     TerminalActionOutcome.stepLine(steps[2].status, state.activationLine) {
                         state.activationFailure.orEmpty()
@@ -164,6 +174,8 @@ fun TapToPayScreen(
         }
 
         CloseSection(state, actions.onCloseTransactionIdChange, actions.onClose)
+
+        if (recovery != null) RecoverySection(recovery, state.isWorking, actions.onEnable)
 
         LogSection(state.log, actions.onClearLog)
     }
@@ -258,6 +270,36 @@ private fun CloseSection(
     }
 }
 
+/**
+ * The full setup, offered while the session is in a state it repairs. Not a step, so it is a section of its own,
+ * saying what the setup does about this cause.
+ */
+@Composable
+private fun RecoverySection(
+    recovery: TerminalRecovery,
+    isWorking: Boolean,
+    onRunFullSetup: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier.padding(Dimens.ItemSpacing),
+            verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing),
+        ) {
+            SectionHeader(title = "Recovery")
+            Caption(recovery.line)
+            BorderedButton(
+                text = "Run full setup",
+                icon = DemoIcons.Reinitialize,
+                onClick = onRunFullSetup,
+                enabled = !isWorking,
+            )
+        }
+    }
+}
+
 /** The SDK's session state names and the lines failed steps left, newest first. */
 @Composable
 private fun LogSection(
@@ -345,24 +387,29 @@ private fun Caption(text: String) {
     )
 }
 
+/**
+ * Resolved, not typed out. A preview showing an address the resolver does not choose is a preview of a screen
+ * that cannot happen.
+ */
+private fun previewState(): TapToPayUiState =
+    TapToPayUiState(
+        configuration = DemoConfiguration("test6", "com.payabli.example.app", "", DemoEnvironment.SANDBOX, true),
+        tokenServer =
+            TokenHostResolver.resolve(
+                launchOverride = null,
+                buildSettingHost = "",
+                isEmulator = true,
+                defaults = TokenHostDefaults.fromBuildConfig(),
+            ),
+    )
+
 @PreviewLightDark
 @Composable
 private fun TapToPayScreenPreview() {
     PreviewSurface {
         TapToPayScreen(
             state =
-                TapToPayUiState(
-                    configuration =
-                        DemoConfiguration("test6", "com.payabli.example.app", "", DemoEnvironment.SANDBOX, true),
-                    // Resolved, not typed out. A preview showing an address the resolver does not
-                    // choose is a preview of a screen that cannot happen.
-                    tokenServer =
-                        TokenHostResolver.resolve(
-                            launchOverride = null,
-                            buildSettingHost = "",
-                            isEmulator = true,
-                            defaults = TokenHostDefaults.fromBuildConfig(),
-                        ),
+                previewState().copy(
                     session = TerminalSessionState.Ready,
                     isReady = true,
                     activated = true,
@@ -377,6 +424,29 @@ private fun TapToPayScreenPreview() {
                             .add("Ready")
                             .add("Charging")
                             .add("Ready"),
+                ),
+            actions = TapToPayActions.none(),
+        )
+    }
+}
+
+/** An expired session: steps 2 and 3 offer nothing, and Recovery offers the full setup. */
+@PreviewLightDark
+@Composable
+private fun TapToPayScreenRecoveryPreview() {
+    PreviewSurface {
+        TapToPayScreen(
+            state =
+                previewState().copy(
+                    session = TerminalSessionState.SessionExpired,
+                    setupLine = "✓ Reader ready",
+                    closeTransactionId = "demo-txn-0002",
+                    closeLine = "✗ That couldn't be completed. Please try again.",
+                    log =
+                        TerminalLog()
+                            .add("Ready")
+                            .add("close failed · code=1020")
+                            .add("SessionExpired"),
                 ),
             actions = TapToPayActions.none(),
         )

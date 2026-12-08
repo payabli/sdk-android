@@ -2,6 +2,7 @@ package com.payabli.example.app.demo.flow
 
 import com.payabli.example.app.demo.preflight.Readiness
 import com.payabli.example.app.demo.terminal.TerminalAction
+import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 
 /**
@@ -25,12 +26,7 @@ object TerminalSteps {
         charged: Boolean = false,
         setupAskedAgain: Boolean = false,
     ): List<FlowStep> {
-        val device =
-            when (readiness) {
-                Readiness.Ready -> StepStatus.Done
-                Readiness.ActionNeeded -> StepStatus.Current
-                Readiness.NotAvailable -> StepStatus.Failed
-            }
+        val device = deviceStatus(readiness)
 
         val enable =
             when {
@@ -119,6 +115,49 @@ object TerminalSteps {
         )
     }
 
+    /**
+     * What the screen offers to recover from, or null when it offers nothing. Not a step: it shows only while
+     * the session is in a state the full setup repairs.
+     *
+     * The device check stands in for the iOS sample's token step, the step before any setup, so nothing is
+     * offered until it is done.
+     *
+     * @param readiness what the device check found.
+     * @param session where the session has got to.
+     * @param failureReason why it failed, or null when it has not or named no reason.
+     * @return [TerminalRecovery.SessionExpired] for an expired session, [TerminalRecovery.SessionErrored] for one
+     *   that failed for a reason a setup can repair, and null otherwise.
+     */
+    fun recovery(
+        readiness: Readiness,
+        session: TerminalSessionState,
+        failureReason: TerminalFailureReason?,
+    ): TerminalRecovery? =
+        when {
+            deviceStatus(readiness) != StepStatus.Done -> null
+            session == TerminalSessionState.SessionExpired -> TerminalRecovery.SessionExpired
+            session == TerminalSessionState.Error && failureReason !in REFUSED -> TerminalRecovery.SessionErrored
+            else -> null
+        }
+
+    private fun deviceStatus(readiness: Readiness): StepStatus =
+        when (readiness) {
+            Readiness.Ready -> StepStatus.Done
+            Readiness.ActionNeeded -> StepStatus.Current
+            Readiness.NotAvailable -> StepStatus.Failed
+        }
+
+    /**
+     * The failures no setup repairs: the phone, the configuration or the SDK has to change. The step that
+     * failed shows why, and is retried from its own row once someone has changed what it names.
+     */
+    private val REFUSED =
+        setOf(
+            TerminalFailureReason.DeviceIneligible,
+            TerminalFailureReason.ConfigurationRejected,
+            TerminalFailureReason.SdkInternalError,
+        )
+
     /** The session is doing something and the app is waiting on it. */
     private val WORKING =
         setOf(
@@ -134,4 +173,27 @@ object TerminalSteps {
             TerminalSessionState.Error,
             TerminalSessionState.SessionExpired,
         )
+}
+
+/**
+ * What the screen is recovering from. Both share one control, the full setup, so the line is keyed on the cause.
+ *
+ * @property line what the full setup does about this cause, in the iOS sample's words.
+ */
+enum class TerminalRecovery(
+    val line: String,
+) {
+    /** The session expired holding its attested identity. */
+    SessionExpired(
+        "The session expired. This runs the full setup, attesting again only if the attested identity is gone.",
+    ),
+
+    /**
+     * The session errored. Some paths clear the attested identity and some keep it, and which ran is not
+     * knowable from outside, so the setup that works for both runs.
+     */
+    SessionErrored(
+        "The session errored. This runs the full setup, re-using the attested identity when it is still held " +
+            "and attesting again when it is not.",
+    ),
 }
