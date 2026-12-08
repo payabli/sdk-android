@@ -196,7 +196,8 @@ fun TapToPayScreen(
 
 /**
  * An action's own result, under the controls that ran it, so a failure states its reason where it happened.
- * A failure reads in the error colour, and the line is selectable so a transaction ID can be copied.
+ * A ✗ line reads in the error colour, as on iOS; a session's own reason does not. The line is selectable so a
+ * transaction ID can be copied.
  */
 @Composable
 private fun OutcomeLine(text: String) {
@@ -206,10 +207,10 @@ private fun OutcomeLine(text: String) {
             text = text,
             style = MaterialTheme.typography.bodySmall,
             color =
-                if (text.startsWith("✓")) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
+                if (text.startsWith("✗")) {
                     MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
                 },
         )
     }
