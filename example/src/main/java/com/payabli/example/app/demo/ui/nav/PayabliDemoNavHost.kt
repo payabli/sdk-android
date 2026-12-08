@@ -221,6 +221,7 @@ private fun NavGraphBuilder.setupGraph() {
                 onRecheck = model::recheck,
                 onSuppliesDemoCustomerChange = model::setSuppliesDemoCustomer,
                 onShowSimpleCaptureChange = model::setShowSimpleCapture,
+                onActivatesAutomaticallyChange = model::setActivatesAutomatically,
             )
         }
     }
