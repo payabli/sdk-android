@@ -425,17 +425,19 @@ class TapToPayViewModelTest {
 
     // --- a device waiting for its activation code ---
 
+    /** The steps as the screen derives them from [state]. */
+    private fun steps(state: TapToPayUiState) =
+        TerminalSteps.forCharging(
+            readiness = state.readiness,
+            session = state.session,
+            activationFailed = state.activationFailure != null,
+            working = state.workingAction,
+            activated = state.activated,
+            setupAskedAgain = state.setupAskedAgain,
+        )
+
     /** The activation step as the screen derives it from [state]. */
-    private fun activationStep(state: TapToPayUiState) =
-        TerminalSteps
-            .forCharging(
-                readiness = state.readiness,
-                session = state.session,
-                activationFailed = state.activationFailure != null,
-                working = state.workingAction,
-                activated = state.activated,
-                setupAskedAgain = state.setupAskedAgain,
-            )[2]
+    private fun activationStep(state: TapToPayUiState) = steps(state)[2]
 
     @Test
     fun `with the switch on, a waiting device gets its code and is activated with it once`() =
@@ -556,7 +558,7 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `a refusal that asks for setup still stops the plan on the next screen`() =
+    fun `a refusal that asks for setup holds on the next screen, which asks for setup`() =
         runTest {
             val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
             val terminal = PendingDeviceTerminal(refusal = refusal)
@@ -571,6 +573,9 @@ class TapToPayViewModelTest {
 
             val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
             val next = model(terminal, automatic = false, plan = shared, activation = activation, setting = setting)
+            assertTrue("the next screen does not ask for setup", next.uiState.value.setupAskedAgain)
+            assertEquals(StepStatus.Failed, steps(next.uiState.value)[1].status)
+            assertEquals(StepStatus.Blocked, activationStep(next.uiState.value).status)
             setting.setEnabled(true)
             next.openActivation()
 
