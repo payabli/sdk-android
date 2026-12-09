@@ -106,6 +106,27 @@ describe("requestActivationCode with a reported activation ID", () => {
     assert.match(requestedPaths[0], /\/activate\/challenge$/);
   });
 
+  for (const [status, resultText] of [
+    [403, "Device is not pending activation"],
+    [404, "Device not found"]
+  ]) {
+    test(`a challenge refused with HTTP ${status} names the device and how it was chosen`, async () => {
+      reportActivationId("entry-a", "stale-id");
+      answerByPath([
+        { path: challengePath, status, envelope: { isSuccess: false, responseCode: status, responseText: resultText } }
+      ]);
+
+      await assert.rejects(requestActivationCode(options), (error) => {
+        assert.ok(error instanceof LocalTokenServerError);
+        assert.equal(error.statusCode, status);
+        assert.match(error.message, /stale-id \(resolvedFrom reported\)/);
+        assert.match(error.message, new RegExp(`HTTP ${status}`));
+        return true;
+      });
+      assert.equal(requestedPaths.length, 1);
+    });
+  }
+
   test("a requested device's declined challenge names it as requested", async () => {
     reportActivationId("entry-a", "reported-id");
     answerEveryRequestWith(declined);

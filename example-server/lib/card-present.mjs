@@ -11,6 +11,30 @@ const DEVICE_STATUS_ACTIVE = 1;
 
 const DEVICE_STATUS_PENDING = 2;
 
+/**
+ * Runs a challenge request, naming the device and how it was chosen in any refusal it throws, as a declined
+ * envelope is named.
+ *
+ * @param {string} deviceId the device the challenge is for.
+ * @param {string} resolvedFrom how that device was chosen.
+ * @param {() => Promise<object>} request the challenge request.
+ * @returns {Promise<object>} the envelope the request answered with.
+ * @throws {LocalTokenServerError} the request's refusal, with the device and how it was chosen in front.
+ */
+async function challengeNaming(deviceId, resolvedFrom, request) {
+  try {
+    return await request();
+  } catch (error) {
+    if (!(error instanceof LocalTokenServerError)) {
+      throw error;
+    }
+    throw new LocalTokenServerError(
+      error.statusCode,
+      `Activation challenge for ${deviceId} (resolvedFrom ${resolvedFrom}): ${error.message}`
+    );
+  }
+}
+
 function envelopeDecline(payload) {
   if (!payload || payload.isSuccess !== false) {
     return null;
@@ -120,11 +144,13 @@ export async function requestActivationCode(options = {}) {
   const deviceId = stringValue(choice.deviceId);
   const { resolvedFrom } = choice;
 
-  const payload = await payabliApi("/v2/device/taptopay/activate/challenge", {
-    method: "POST",
-    body: { entry, deviceId },
-    options
-  });
+  const payload = await challengeNaming(deviceId, resolvedFrom, () =>
+    payabliApi("/v2/device/taptopay/activate/challenge", {
+      method: "POST",
+      body: { entry, deviceId },
+      options
+    })
+  );
 
   const decline = envelopeDecline(payload);
   if (decline) {
