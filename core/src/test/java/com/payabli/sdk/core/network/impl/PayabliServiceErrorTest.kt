@@ -245,7 +245,11 @@ class PayabliServiceErrorTest {
             val failure =
                 failureFrom {
                     service(closedPortBaseUrl()).execute(
-                        PayabliRequest(HttpMethod.GET, "/api/v2/MoneyIn/details/9999999999", route = "/api/v2/MoneyIn/details/{transId}"),
+                        PayabliRequest(
+                            HttpMethod.GET,
+                            "/api/v2/MoneyIn/details/9999999999",
+                            route = "/api/v2/MoneyIn/details/{transId}",
+                        ),
                     )
                 }
             val chain =
