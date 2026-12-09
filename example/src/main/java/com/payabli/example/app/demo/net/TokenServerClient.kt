@@ -151,8 +151,9 @@ class TokenServerClient(
     }
 
     /**
-     * Runs [exchange] on this connection and disconnects it once, when [exchange] ends or as soon as the caller is
-     * cancelled. Cancelling alone leaves a blocked read waiting for its timeout, and disconnecting makes it throw.
+     * Runs [exchange] on this connection and disconnects it a single time: when [exchange] ends, or as soon as the
+     * caller is cancelled. Cancelling alone leaves a blocked read waiting for its timeout, and disconnecting makes it
+     * throw.
      *
      * @param exchange the blocking write and read.
      * @return what [exchange] returned. It throws what [exchange] threw, or a cancellation once the caller is gone.
