@@ -311,6 +311,8 @@ class PendingActivationPlanTest {
         for (trigger in Trigger.entries) {
             assertNull("$trigger", step("id-1", automatic = true, trigger = trigger))
         }
+        step("id-1", automatic = false)
+        assertNull("after the switch went off and on", step("id-1", automatic = true, trigger = Trigger.SwitchChanged))
     }
 
     @Test
