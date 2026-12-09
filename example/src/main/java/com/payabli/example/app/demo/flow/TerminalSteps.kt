@@ -61,8 +61,8 @@ object TerminalSteps {
                 // stays suspended after it, so reading the session first finished this step and
                 // handed on the one after it while the activation was still running.
                 working == TerminalAction.Activate -> StepStatus.InProgress
-                // Before the recorded success: a device waiting for a code needs one whatever an earlier
-                // activation did, and reading that first hid Activate with nothing else on screen to press.
+                // Before the recorded success: a device waiting for a code needs one, whatever an earlier
+                // activation did. The session cannot tell a refused code from none, so the outcome is read here.
                 session == TerminalSessionState.PendingActivation ->
                     if (activationFailed) StepStatus.Failed else StepStatus.Current
                 // Done and NotNeeded both let the next step run. They say different things to a
@@ -72,9 +72,6 @@ object TerminalSteps {
                 // Before the recorded failure: activating chains an initialize, so a denied reader
                 // surfaces as this call throwing after the code was accepted.
                 readerDenied -> StepStatus.Done
-                // The session cannot tell a refused activation from one that was never needed, so
-                // the outcome is recorded and read here.
-                activationFailed -> StepStatus.Failed
                 else -> StepStatus.NotNeeded
             }
 

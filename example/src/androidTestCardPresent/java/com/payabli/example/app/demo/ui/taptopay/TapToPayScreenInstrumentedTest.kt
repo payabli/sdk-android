@@ -79,23 +79,16 @@ class TapToPayScreenInstrumentedTest {
 
     @Test
     fun everyStoppedSessionOffersAControlThatMovesItOn() {
-        // A session that is not working waits on the operator, so something on screen has to be pressable.
+        // With the device check passed and no action running, something has to be pressable. A charge under way
+        // is left out, since it disables Charge until the session leaves it.
         var shown by mutableStateOf(state())
         compose.setContent {
             PayabliDemoTheme {
                 TapToPayScreen(state = shown, actions = TapToPayActions.none())
             }
         }
-        val waiting =
-            listOf(
-                TerminalSessionState.Idle,
-                TerminalSessionState.PendingActivation,
-                TerminalSessionState.Ready,
-                TerminalSessionState.SessionExpired,
-                TerminalSessionState.Error,
-            )
-        val deadEnds = mutableListOf<String>()
-        waiting.forEach { session ->
+        val wrong = mutableListOf<String>()
+        TerminalSessionState.entries.filterNot { it.isCharging }.forEach { session ->
             val reasons =
                 if (session ==
                     TerminalSessionState.Error
@@ -105,24 +98,30 @@ class TapToPayScreenInstrumentedTest {
                     listOf(null)
                 }
             reasons.forEach { reason ->
-                (0 until (1 shl FLAGS)).forEach { bits ->
-                    shown =
-                        withFlags(
-                            state().copy(
-                                session = session,
-                                isReady = session == TerminalSessionState.Ready,
-                                failureReason = reason,
-                            ),
-                            bits,
+                (0 until (1 shl outcomes.size)).forEach { bits ->
+                    val base =
+                        state().copy(
+                            session = session,
+                            isReady = session == TerminalSessionState.Ready,
+                            failureReason = reason,
                         )
+                    shown =
+                        outcomes.withIndex().fold(base) { it, (bit, record) ->
+                            if (bits shr bit and 1 == 1) record(it) else it
+                        }
                     compose.waitForIdle()
+
+                    val cell = "$session $reason outcomes=$bits"
+                    // Shows the state reached the screen: Recovery is there exactly while the session is stopped.
+                    val recovers = compose.onAllNodes(control(RUN_FULL_SETUP)).count() == 1
+                    if (recovers != (session in STOPPED)) wrong += "$cell recovery=$recovers"
                     val pressable = FORWARD.sumOf { compose.onAllNodes(control(it) and isEnabled()).count() }
-                    if (pressable == 0) deadEnds += "$session $reason flags=$bits"
+                    if (pressable == 0) wrong += "$cell nothing to press"
                 }
             }
         }
 
-        assertEquals(emptyList<String>(), deadEnds)
+        assertEquals(emptyList<String>(), wrong)
     }
 
     @Test
@@ -332,17 +331,14 @@ class TapToPayScreenInstrumentedTest {
         }
     }
 
-    /** Each bit of [bits] sets one outcome the steps read, so every combination of them can be shown. */
-    private fun withFlags(
-        base: TapToPayUiState,
-        bits: Int,
-    ): TapToPayUiState =
-        base.copy(
-            activated = bits and 1 != 0,
-            charged = bits and 2 != 0,
-            chargeFailure = "✗ $DECLINED".takeIf { bits and 4 != 0 },
-            activationFailure = "✗ $ACTIVATION_REFUSED".takeIf { bits and 8 != 0 },
-            setupAskedAgain = bits and 16 != 0,
+    /** The outcomes the steps read, each recorded on its own, so the sweep can show every combination. */
+    private val outcomes: List<(TapToPayUiState) -> TapToPayUiState> =
+        listOf(
+            { it.copy(activated = true) },
+            { it.copy(charged = true) },
+            { it.copy(chargeFailure = "✗ $DECLINED") },
+            { it.copy(activationFailure = "✗ $ACTIVATION_REFUSED") },
+            { it.copy(setupAskedAgain = true) },
         )
 
     /** A device whose check passed, as the screen's preview builds it. */
@@ -371,7 +367,7 @@ class TapToPayScreenInstrumentedTest {
         const val ACTIVATION_REFUSED = "The activation code was refused."
         const val CHARGED = "✓ Charged · txn demo-txn-0001"
         const val CLOSED = "✓ Closed · txn demo-txn-0001"
-        const val FLAGS = 5
+        val STOPPED = setOf(TerminalSessionState.SessionExpired, TerminalSessionState.Error)
         const val SET_UP_FIRST = "Set up the terminal first"
         val FORWARD = listOf(SET_UP, ACTIVATE, "Charge", RUN_FULL_SETUP)
     }

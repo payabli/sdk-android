@@ -136,8 +136,8 @@ fun TapToPayScreen(
                         enabled = !state.isWorking,
                     )
                 }
-                // A diagnostic, not a way forward, so it stays beside Recovery: an errored session is when the
-                // token server is most worth asking about.
+                // A diagnostic, not a way forward, so it stays beside Recovery while this step shows: an errored
+                // session is when the token server is most worth asking about.
                 TokenCheckStep(
                     text = state.tokenProbeText,
                     isChecking = state.isProbingToken,
@@ -292,7 +292,7 @@ private fun CloseSection(
 }
 
 /**
- * The full setup, offered while the session is in a state it repairs. Not a step, so it is a section of its own,
+ * The full setup, offered while the session is expired or errored. Not a step, so it is a section of its own,
  * saying what the setup does about this cause.
  */
 @Composable
