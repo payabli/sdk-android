@@ -120,7 +120,7 @@ class PendingActivationPlanTest {
     @Test
     fun `no step runs for an id sent back to setup, until setup is answered`() {
         step("id-1", automatic = false)
-        plan.setupAsked("id-1")
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
         plan.interrupted(Step.ActivateAutomatically("id-1"))
         plan.reportFailed("id-1")
 
@@ -138,7 +138,7 @@ class PendingActivationPlanTest {
 
     @Test
     fun `an id sent back to setup does not stop another`() {
-        plan.setupAsked("id-1")
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
 
         assertFalse(plan.waitsForSetup("id-2"))
         assertEquals(Step.ActivateAutomatically("id-2"), step("id-2", automatic = true))
@@ -255,7 +255,7 @@ class PendingActivationPlanTest {
     fun `a setup that answers a refusal for setup lets the automatic step run for the id again`() {
         step("id-1", automatic = false)
         plan.codeSent("id-1")
-        plan.setupAsked("id-1")
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
         plan.setupAnswered()
 
         assertEquals(
@@ -271,5 +271,15 @@ class PendingActivationPlanTest {
         plan.setupAnswered()
 
         assertNull(step("id-1", automatic = true, trigger = Trigger.SwitchChanged))
+    }
+
+    @Test
+    fun `a setup that answers a refusal for setup runs the automatic step again in the same mode`() {
+        step("id-1", automatic = true)
+        plan.codeSent("id-1")
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
+        plan.setupAnswered()
+
+        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true, trigger = Trigger.WorkEnded))
     }
 }

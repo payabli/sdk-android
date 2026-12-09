@@ -532,6 +532,22 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `with the switch on, a code refused for setup is fetched again once the terminal is set up again`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+            terminal.startPending()
+            assertTrue(viewModel.uiState.value.setupAskedAgain)
+
+            viewModel.enableTerminal()
+
+            assertEquals("setting up again did not fetch a code", listOf(PENDING_ID, PENDING_ID), activation.issuedFor)
+            assertEquals(listOf("012345", "012345"), terminal.activationCodes)
+        }
+
+    @Test
     fun `a typed code refused for setup stops the plan until the terminal is set up again`() =
         runTest {
             val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
@@ -574,6 +590,11 @@ class TapToPayViewModelTest {
             val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
             val next = model(terminal, automatic = false, plan = shared, activation = activation, setting = setting)
             assertTrue("the next screen does not ask for setup", next.uiState.value.setupAskedAgain)
+            assertEquals(
+                "the setup step lost its reason",
+                "✗ Set the terminal up again",
+                next.uiState.value.activationFailure,
+            )
             assertEquals(StepStatus.Failed, steps(next.uiState.value)[1].status)
             assertEquals(StepStatus.Blocked, activationStep(next.uiState.value).status)
             setting.setEnabled(true)

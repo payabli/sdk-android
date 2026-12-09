@@ -47,6 +47,7 @@ class PendingActivationPlan {
     private var failedReportId: String? = null
     private var interruptedStep: Step? = null
     private var setupAskedId: String? = null
+    private var setupAskedReason: String? = null
     private var codeSentId: String? = null
 
     /**
@@ -105,9 +106,14 @@ class PendingActivationPlan {
      * step runs for it until [setupAnswered]. The session still waits for activation then, under the same ID.
      *
      * @param activationId the session's activation ID after the refusal.
+     * @param reason the refusal's line, which the setup step shows on a screen opened later.
      */
-    fun setupAsked(activationId: String) {
+    fun setupAsked(
+        activationId: String,
+        reason: String?,
+    ) {
         setupAskedId = activationId
+        setupAskedReason = reason
     }
 
     /**
@@ -122,11 +128,14 @@ class PendingActivationPlan {
 
     /**
      * Records that a setup, or an activation that did not ask for one, has ended, so steps run again. A setup that
-     * answers a refusal for setup starts a new wait, so a code sent before it no longer stops the automatic step.
+     * answers a refusal for setup starts a new wait, so its ID counts as not yet handled and no code as sent for it.
      */
     fun setupAnswered() {
-        if (setupAskedId != null && setupAskedId == codeSentId) codeSentId = null
+        val answered = setupAskedId ?: return
+        if (answered == codeSentId) codeSentId = null
+        if (answered == handledId) handledId = null
         setupAskedId = null
+        setupAskedReason = null
     }
 
     /**
@@ -136,6 +145,14 @@ class PendingActivationPlan {
      * @return true while no step may run for it.
      */
     fun waitsForSetup(activationId: String): Boolean = activationId == setupAskedId
+
+    /**
+     * The line of the refusal that sent [activationId] back to setup.
+     *
+     * @param activationId the session's activation ID.
+     * @return the line, or null when no refusal is waiting for setup under that ID.
+     */
+    fun setupReason(activationId: String): String? = setupAskedReason.takeIf { waitsForSetup(activationId) }
 
     /**
      * Whether [activationId] has already been acted on in some mode.

@@ -295,7 +295,12 @@ class TapToPayViewModel(
     private fun evaluate(trigger: PendingActivationPlan.Trigger) {
         val pendingId = terminal.activationId()
         if (pendingId != null && activationPlan.waitsForSetup(pendingId) && !_uiState.value.setupAskedAgain) {
-            _uiState.update { it.copy(setupAskedAgain = true) }
+            _uiState.update {
+                it.copy(
+                    setupAskedAgain = true,
+                    activationFailure = it.activationFailure ?: activationPlan.setupReason(pendingId),
+                )
+            }
         }
         if (_uiState.value.isWorking) return
         when (val step = activationPlan.step(pendingId, automaticActivation.enabled.value, trigger)) {
@@ -576,7 +581,11 @@ class TapToPayViewModel(
         // The plan holds the request too: it outlives this screen, and the session keeps waiting under the same ID.
         if (action == TerminalAction.Activate || action.setsUp) {
             val heldId = terminal.activationId().takeIf { _uiState.value.setupAskedAgain }
-            if (heldId != null) activationPlan.setupAsked(heldId) else activationPlan.setupAnswered()
+            if (heldId != null) {
+                activationPlan.setupAsked(heldId, _uiState.value.activationFailure)
+            } else {
+                activationPlan.setupAnswered()
+            }
         }
     }
 
