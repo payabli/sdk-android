@@ -5,17 +5,25 @@ import com.payabli.example.app.demo.config.TokenServerTarget
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /** The two activation routes over a real server on the loopback interface. */
@@ -168,5 +176,44 @@ class TokenServerActivationTest {
         val description = ActivationIdReport.NotTaken("HTTP 400: device-0003 was not taken").toString()
 
         assertFalse(description, description.contains("device-0003"))
+    }
+
+    @Test
+    fun `a request cancelled while the server holds its answer ends at once, not at the read timeout`() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val requests = AtomicInteger()
+        val started =
+            HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0).apply {
+                createContext("/") { exchange ->
+                    requests.incrementAndGet()
+                    arrived.countDown()
+                    release.await(HOLD_SECONDS, TimeUnit.SECONDS)
+                    exchange.close()
+                }
+                start()
+            }
+        server = started
+        val activation =
+            activationAt(TokenServerTarget("http://127.0.0.1:${started.address.port}", TokenHostSource.Emulator))
+
+        val ended =
+            runBlocking {
+                val call = launch(Dispatchers.IO) { activation.issueCode("entry-1", "device-1") }
+                assertTrue("the request never reached the server", arrived.await(HOLD_SECONDS, TimeUnit.SECONDS))
+                val joined = withTimeoutOrNull(CANCEL_BOUND_MILLIS) { call.cancelAndJoin() }
+                // Answers the held request, so a failing run ends now rather than at the read timeout.
+                release.countDown()
+                joined
+            }
+
+        assertNotNull("the cancelled request waited in its read", ended)
+        assertEquals("the request was sent again", 1, requests.get())
+    }
+
+    private companion object {
+        /** Well under the 60 s the code request reads for, and far over what a disconnect takes. */
+        const val CANCEL_BOUND_MILLIS = 5_000L
+        const val HOLD_SECONDS = 90L
     }
 }

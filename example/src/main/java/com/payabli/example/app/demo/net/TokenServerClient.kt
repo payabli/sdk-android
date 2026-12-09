@@ -1,8 +1,10 @@
 package com.payabli.example.app.demo.net
 
 import com.payabli.example.app.demo.config.TokenServerTarget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -13,6 +15,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.resume
 
 /**
  * Talks to the local token server in `example-server/`.
@@ -99,32 +103,65 @@ class TokenServerClient(
     ): JsonPostResult =
         withContext(ioDispatcher) {
             val url = target.baseUrl + path
-            var connection: HttpURLConnection? = null
             try {
                 val opened = URL(url).openConnection()
                 if (opened !is HttpURLConnection) {
                     return@withContext JsonPostResult.Unreachable("$url is not an http or https address.")
                 }
-                connection = opened
-                opened.requestMethod = "POST"
-                opened.connectTimeout = timeoutMillis
-                opened.readTimeout = timeoutMillis
-                opened.doOutput = true
-                opened.setRequestProperty("Content-Type", "application/json")
-                opened.outputStream.use { it.write(json.encodeToString(JsonObject.serializer(), body).toByteArray()) }
-                val status = opened.responseCode
-                // `errorStream` is null when a failing status carries no body.
-                val stream = if (status in SUCCESS_RANGE) opened.inputStream else opened.errorStream
-                JsonPostResult.Answered(status, stream?.use { readBounded(it) }.orEmpty())
+                opened.exchangeCancellably { it.postedJson(body, timeoutMillis) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: IOException) {
                 JsonPostResult.Unreachable(e.message ?: e.javaClass.simpleName)
             } catch (e: RuntimeException) {
                 // A port out of range arrives as a RuntimeException wrapping the cause that names the port.
                 JsonPostResult.Unreachable(e.cause?.message ?: e.message ?: e.javaClass.simpleName)
-            } finally {
-                connection?.disconnect()
             }
         }
+
+    /**
+     * Sends [body] as JSON and reads the answer, blocking.
+     *
+     * @param body the request body.
+     * @param timeoutMillis the connect timeout and the read timeout, each.
+     * @return the status and the body, empty when there is none or it is over the limit.
+     */
+    private fun HttpURLConnection.postedJson(
+        body: JsonObject,
+        timeoutMillis: Int,
+    ): JsonPostResult {
+        requestMethod = "POST"
+        connectTimeout = timeoutMillis
+        readTimeout = timeoutMillis
+        doOutput = true
+        setRequestProperty("Content-Type", "application/json")
+        outputStream.use { it.write(json.encodeToString(JsonObject.serializer(), body).toByteArray()) }
+        val status = responseCode
+        // `errorStream` is null when a failing status carries no body.
+        val stream = if (status in SUCCESS_RANGE) inputStream else errorStream
+        return JsonPostResult.Answered(status, stream?.use { readBounded(it) }.orEmpty())
+    }
+
+    /**
+     * Runs [exchange] on this connection and disconnects it once, when [exchange] ends or as soon as the caller is
+     * cancelled. Cancelling alone leaves a blocked read waiting for its timeout, and disconnecting makes it throw.
+     *
+     * @param exchange the blocking write and read.
+     * @return what [exchange] returned. It throws what [exchange] threw, or a cancellation once the caller is gone.
+     */
+    private suspend fun <T> HttpURLConnection.exchangeCancellably(exchange: (HttpURLConnection) -> T): T {
+        val disconnected = AtomicBoolean(false)
+        val disconnectOnce = { if (disconnected.compareAndSet(false, true)) disconnect() }
+        val outcome =
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { disconnectOnce() }
+                val result = runCatching { exchange(this) }
+                disconnectOnce()
+                // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
+                continuation.resume(result)
+            }
+        return outcome.getOrThrow()
+    }
 
     private suspend fun request(
         url: String,
@@ -132,7 +169,6 @@ class TokenServerClient(
         onSuccess: (String) -> TokenServerProbe,
     ): TokenServerProbe =
         withContext(ioDispatcher) {
-            var connection: HttpURLConnection? = null
             try {
                 // The launch override takes any value carrying a scheme, so `file://` or `ftp://`
                 // opens a connection that is not an `HttpURLConnection`. A cast throws
@@ -144,8 +180,9 @@ class TokenServerClient(
                         "$url is not an http or https address.",
                     )
                 }
-                connection = opened.prepared(method)
-                outcomeOf(connection, onSuccess)
+                opened.exchangeCancellably { outcomeOf(it.prepared(method), onSuccess) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: IOException) {
                 // The message alone: on a demo screen "Connection refused" is the actionable half,
                 // and a stack trace is not.
@@ -162,8 +199,6 @@ class TokenServerClient(
                 // Broad, because this function's contract is that it returns an outcome. A demo
                 // screen showing what went wrong beats a control that never works again.
                 TokenServerProbe.Unreachable(e.cause?.message ?: e.message ?: e.javaClass.simpleName)
-            } finally {
-                connection?.disconnect()
             }
         }
 
