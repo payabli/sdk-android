@@ -128,7 +128,7 @@ class PendingActivationPlan {
 
     /**
      * Records that a code is being sent for [activationId], typed or fetched, so the automatic step never runs for it
-     * again. The token server answers with the same code while it is valid, and each refusal spends an attempt.
+     * again, and sends at most one code per activation ID.
      *
      * @param activationId the session's activation ID when the code is sent.
      */

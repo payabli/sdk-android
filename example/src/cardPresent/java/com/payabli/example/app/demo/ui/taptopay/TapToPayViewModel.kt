@@ -230,7 +230,7 @@ class TapToPayViewModel(
         val entry = _uiState.value.codeEntry
         if (!entry.isComplete || !claim(TerminalAction.Activate)) return
         _uiState.update { it.copy(codeEntry = ActivationCodeEntry.of(""), sheetMessage = "") }
-        // A typed code is usually the token server's own, which it issues again while that code is valid.
+        // A typed code is usually the token server's own, so it counts as the one code the automatic step may send.
         terminal.activationId()?.let(activationPlan::codeSent)
         viewModelScope.launch {
             val result = terminal.activateDevice(entry.digits).map { "device activated" }
