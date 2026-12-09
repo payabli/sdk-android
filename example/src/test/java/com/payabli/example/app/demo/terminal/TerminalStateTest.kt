@@ -1,5 +1,6 @@
 package com.payabli.example.app.demo.terminal
 
+import com.payabli.example.app.demo.flow.StepStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -49,87 +50,86 @@ class TerminalStateTest {
         assertEquals(labels.size, labels.toSet().size)
     }
 
-    // --- the event buffer ---
-
-    @Test
-    fun `the buffer starts empty`() {
-        assertTrue(EventBuffer().isEmpty)
-    }
-
-    @Test
-    fun `entries are newest first`() {
-        val buffer =
-            EventBuffer()
-                .add(TerminalEvent(TerminalEventCode.AttestationStarted))
-                .add(TerminalEvent(TerminalEventCode.ReaderReady))
-        assertEquals(TerminalEventCode.ReaderReady, buffer.entries.first().code)
-        assertEquals(TerminalEventCode.AttestationStarted, buffer.entries.last().code)
-    }
-
-    @Test
-    fun `the buffer holds exactly the limit without dropping`() {
-        var buffer = EventBuffer(limit = 3)
-        repeat(3) { buffer = buffer.add(TerminalEvent(TerminalEventCode.NfcStarted, "n=$it")) }
-        assertEquals(3, buffer.entries.size)
-        assertEquals("n=0", buffer.entries.last().detail)
-    }
-
-    @Test
-    fun `past the limit the oldest entry is the one dropped`() {
-        var buffer = EventBuffer(limit = 3)
-        repeat(5) { buffer = buffer.add(TerminalEvent(TerminalEventCode.NfcStarted, "n=$it")) }
-        assertEquals(3, buffer.entries.size)
-        assertEquals("n=4", buffer.entries.first().detail)
-        assertEquals("n=2", buffer.entries.last().detail)
-    }
-
-    @Test
-    fun `clearing empties the buffer`() {
-        val buffer = EventBuffer().add(TerminalEvent(TerminalEventCode.ReaderReady)).cleared()
-        assertTrue(buffer.isEmpty)
-    }
-
-    // --- event names ---
-
-    @Test
-    fun `an event that is not a failed step shows its camelCase name and its detail`() {
-        val event = TerminalEvent(TerminalEventCode.NfcFailed, "reason=cardRemovedTooSoon")
-
-        assertEquals("nfcFailed", event.label)
-        assertEquals("reason=cardRemovedTooSoon", event.shownDetail)
-        assertEquals("attestationStarted", TerminalEvent(TerminalEventCode.AttestationStarted).label)
-        assertEquals("devicePendingActivation", TerminalEvent(TerminalEventCode.DevicePendingActivation).label)
-    }
-
-    @Test
-    fun `a failed step names the step in this app's words, then its code, on one line`() {
-        val lines =
-            listOf(
-                TerminalEventCode.SetupFailed,
-                TerminalEventCode.ActivationFailed,
-                TerminalEventCode.UpdateFailed,
-            ).map { TerminalEvent(it, "code=3024") }
-
-        assertEquals(
-            listOf("setup failed · code=3024", "activation failed · code=3024", "charge failed · code=3024"),
-            lines.map { it.label },
-        )
-        assertTrue(lines.all { it.shownDetail.isEmpty() })
-    }
-
     // --- outcome wording ---
 
     @Test
-    fun `a success without detail still names the action`() {
-        assertEquals("✓ Set up the terminal succeeded", TerminalActionOutcome.success(TerminalAction.Initialize))
+    fun `a success sits under its own step, so it names no step`() {
+        assertEquals("✓ Reader ready", TerminalActionOutcome.success(TerminalAction.Initialize))
+        assertEquals("✓ Reader ready", TerminalActionOutcome.success(TerminalAction.Reinitialize))
+        assertEquals("✓ Device activated", TerminalActionOutcome.success(TerminalAction.Activate))
     }
 
     @Test
-    fun `a success with detail appends it`() {
+    fun `a charge's success names the transaction it took`() {
         assertEquals(
-            "✓ Charge: demo-txn-0001",
+            "✓ Charged · txn demo-txn-0001",
             TerminalActionOutcome.success(TerminalAction.Charge, "demo-txn-0001"),
         )
+    }
+
+    // --- the line under a step ---
+
+    @Test
+    fun `a step shows its own action's line`() {
+        listOf(StepStatus.Current, StepStatus.InProgress, StepStatus.Failed).forEach { status ->
+            assertEquals(
+                "$status",
+                "✗ The card was declined.",
+                TerminalActionOutcome.stepLine(status, "✗ The card was declined.") { "The session expired." },
+            )
+        }
+        assertEquals(
+            "✓ Reader ready",
+            TerminalActionOutcome.stepLine(StepStatus.Done, "✓ Reader ready") { "The session expired." },
+        )
+    }
+
+    @Test
+    fun `a finished step drops a failure line, which belongs to the step that cannot happen`() {
+        // The reader refusal: every call the setup step makes succeeds, so it reads done, and its line is the ✗.
+        assertEquals("", TerminalActionOutcome.stepLine(StepStatus.Done, "✗ This device cannot take payments.") { "" })
+    }
+
+    @Test
+    fun `a success line shows only while what it claims still holds`() {
+        listOf(StepStatus.Done, StepStatus.Current, StepStatus.InProgress).forEach { status ->
+            assertEquals(
+                "$status",
+                "",
+                TerminalActionOutcome.stepLine(status, "✓ Reader ready", holds = false) { "The session expired." },
+            )
+        }
+        // A failure line does not claim the state, so it shows whatever holds.
+        assertEquals(
+            "✗ The card was declined.",
+            TerminalActionOutcome.stepLine(StepStatus.Current, "✗ The card was declined.", holds = false) { "" },
+        )
+    }
+
+    @Test
+    fun `a blocked or skipped step shows no line`() {
+        listOf(StepStatus.Blocked, StepStatus.NotNeeded).forEach { status ->
+            listOf("✓ Reader ready", "✗ The card was declined.").forEach { own ->
+                assertEquals("$status $own", "", TerminalActionOutcome.stepLine(status, own) { "The session expired." })
+            }
+        }
+    }
+
+    @Test
+    fun `a step the session failed, with no failure line of its own, shows the session's reason`() {
+        assertEquals(
+            "The session expired.",
+            TerminalActionOutcome.stepLine(StepStatus.Failed, "") { "The session expired." },
+        )
+        assertEquals(
+            "The session expired.",
+            TerminalActionOutcome.stepLine(StepStatus.Failed, "✓ Reader ready") { "The session expired." },
+        )
+    }
+
+    @Test
+    fun `a step that has not failed does not borrow the session's reason`() {
+        assertEquals("", TerminalActionOutcome.stepLine(StepStatus.Current, "") { "The session expired." })
     }
 
     @Test
@@ -288,7 +288,7 @@ class TerminalStateTest {
     @Test
     fun `from picks the right half of the mapping`() {
         assertEquals(
-            "✓ Re-initialize succeeded",
+            "✓ Reader ready",
             TerminalActionOutcome.from(TerminalAction.Reinitialize, Result.success("")),
         )
         assertEquals(

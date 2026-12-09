@@ -24,6 +24,9 @@ import com.payabli.example.app.demo.ui.theme.LocalStatusColors
 /**
  * One step of a flow, numbered. [StepStatus] decides whether it shows
  * its controls.
+ *
+ * @param notice shown in place of [content] while the step hides its controls: a line that has to outlast the
+ *   step's status, such as a warning that a card may have been charged, stays under its own step.
  */
 @Composable
 fun StepRow(
@@ -31,6 +34,7 @@ fun StepRow(
     step: FlowStep,
     modifier: Modifier = Modifier,
     repeatable: Boolean = false,
+    notice: @Composable () -> Unit = {},
     content: @Composable () -> Unit = {},
 ) {
     val tint = step.status.tint()
@@ -84,7 +88,7 @@ fun StepRow(
 
             // A repeatable step keeps its controls once it is done. Taking a payment can be done again;
             // checking the device and activating it cannot, and those hide their controls when finished.
-            if (step.status.showsContent || (repeatable && step.status == StepStatus.Done)) content()
+            if (step.status.showsContent || (repeatable && step.status == StepStatus.Done)) content() else notice()
         }
     }
 }

@@ -1,6 +1,5 @@
 package com.payabli.example.app.demo.terminal
 
-import com.payabli.example.app.demo.flow.StepStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -14,21 +13,9 @@ import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 
 /**
- * Stands in for the card-present SDK until it exists.
- *
- * It walks the real state machine and emits the real event codes, so the screen that watches it is
- * exercising the sequence it will see for real: the chip changes four times, the event list fills in
- * order, and the charge button stays disabled until the reader is prepared.
- *
- * Failures are deterministic and reachable without extra controls, so the error paths on screen are
- * live:
- *  - [charge] fails on an amount that is not greater than zero.
- *  - [activateDevice] fails on [REJECTED_ACTIVATION_CODE].
- *
- * The device starts unregistered, so [initialize] stops at [TerminalSessionState.PendingActivation]
- * and the activation step is asked for. Going straight to ready left that step deriving
- * [StepStatus.NotNeeded], which hides its own control, so the activation
- * path and its failure could not be reached by hand.
+ * Walks the real state machine with no reader, naming each state as the SDK does, from an unregistered device, so
+ * [initialize] stops at [TerminalSessionState.PendingActivation]. [charge] fails on an amount not above zero,
+ * [activateDevice] on [REJECTED_ACTIVATION_CODE], and [close] on an ID no charge here returned.
  *
  * @param stepDelayMillis zero in tests, so the sequence can be asserted without waiting.
  */
@@ -38,10 +25,10 @@ class DemoTerminalController(
     private val _sessionState = MutableStateFlow(TerminalSessionState.Idle)
     override val sessionState: StateFlow<TerminalSessionState> = _sessionState.asStateFlow()
 
-    // replay = 0: a subscriber that arrives late has missed those events, exactly as it would with a
-    // real terminal. extraBufferCapacity keeps emit() from suspending when nothing is listening yet.
-    private val _events = MutableSharedFlow<TerminalEvent>(replay = 0, extraBufferCapacity = 64)
-    override val events: Flow<TerminalEvent> = _events.asSharedFlow()
+    // replay = 0: a subscriber that arrives late has missed those names, exactly as it would with a
+    // real terminal. extraBufferCapacity keeps an emit from failing when nothing is listening yet.
+    private val _sessionStateNames = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
+    override val sessionStateNames: Flow<String> = _sessionStateNames.asSharedFlow()
 
     // Its own flow, updated alongside the state. Deriving it with stateIn needs a scope to collect
     // in, and a scope handed in from outside is a coroutine that never completes: it hangs any test
@@ -55,19 +42,17 @@ class DemoTerminalController(
 
     private var chargeCounter = 0
 
+    /** Every transaction ID a charge returned, which are the payments [close] can find. */
+    private val issued = mutableSetOf<String>()
+
     /** A merchant registers a device once. Until then, starting the terminal asks for a code. */
     private var activated = false
 
     override suspend fun initialize(): Result<Unit> {
-        step(TerminalSessionState.AttestingDevice, TerminalEventCode.AttestationStarted)
-        emit(TerminalEventCode.AttestationCompleted)
-        step(TerminalSessionState.FetchingConfig, TerminalEventCode.ConfigReceived, "entryPoint captured at startup")
-        step(TerminalSessionState.InitializingReader, TerminalEventCode.ReaderInitializing)
-        if (activated) {
-            step(TerminalSessionState.Ready, TerminalEventCode.ReaderReady)
-        } else {
-            step(TerminalSessionState.PendingActivation, TerminalEventCode.DevicePendingActivation)
-        }
+        step(TerminalSessionState.AttestingDevice)
+        step(TerminalSessionState.FetchingConfig)
+        step(TerminalSessionState.InitializingReader)
+        step(if (activated) TerminalSessionState.Ready else TerminalSessionState.PendingActivation)
         return Result.success(Unit)
     }
 
@@ -79,9 +64,9 @@ class DemoTerminalController(
             return Result.failure(IllegalStateException("The terminal is not ready"))
         }
         try {
-            step(TerminalSessionState.OpeningPayment, TerminalEventCode.ChargeInitiated, "amount=$amount")
-            step(TerminalSessionState.WaitingForCard, TerminalEventCode.NfcStarted)
-            step(TerminalSessionState.ClosingPayment, TerminalEventCode.NfcCompleted)
+            step(TerminalSessionState.OpeningPayment)
+            step(TerminalSessionState.WaitingForCard)
+            step(TerminalSessionState.ClosingPayment)
         } catch (withdrawn: CancellationException) {
             // Once the card was asked for, the opened payment is closed even when the caller leaves.
             if (_sessionState.value == TerminalSessionState.WaitingForCard) {
@@ -95,46 +80,47 @@ class DemoTerminalController(
             if (_sessionState.value.isCharging) setState(TerminalSessionState.Ready)
         }
         chargeCounter += 1
-        return Result.success(ChargeReceipt("demo-txn-%04d".format(chargeCounter)))
+        val paymentTransId = "demo-txn-%04d".format(chargeCounter)
+        issued += paymentTransId
+        return Result.success(ChargeReceipt(paymentTransId))
     }
 
     override suspend fun activateDevice(activationCode: String): Result<Unit> {
-        emit(TerminalEventCode.ActivationStarted)
         delay(stepDelayMillis)
         if (activationCode.trim().equals(REJECTED_ACTIVATION_CODE, ignoreCase = true)) {
-            emit(TerminalEventCode.ActivationFailed, "code rejected")
             return Result.failure(IllegalArgumentException("That activation code was rejected"))
         }
-        emit(TerminalEventCode.ActivationCompleted)
         activated = true
-        step(TerminalSessionState.Ready, TerminalEventCode.ReaderReady)
+        // As the SDK does: an accepted code leaves the session idle, and a setup takes it to ready.
+        step(TerminalSessionState.Idle)
         return Result.success(Unit)
+    }
+
+    override suspend fun close(paymentTransId: String): Result<Unit> {
+        delay(stepDelayMillis)
+        return if (paymentTransId in issued) {
+            Result.success(Unit)
+        } else {
+            Result.failure(IllegalArgumentException("No payment has that transaction ID"))
+        }
     }
 
     override fun activationId(): String? =
         DEMO_ACTIVATION_ID.takeIf { _sessionState.value == TerminalSessionState.PendingActivation }
 
-    private suspend fun step(
-        state: TerminalSessionState,
-        code: TerminalEventCode,
-        detail: String = "",
-    ) {
+    private suspend fun step(state: TerminalSessionState) {
         setState(state)
-        emit(code, detail)
         delay(stepDelayMillis)
     }
 
-    /** The one place the state moves, so `isReady` cannot fall out of step with it. */
+    /** The one place the state moves, so `isReady` and the state's name cannot fall out of step with it. */
     private fun setState(state: TerminalSessionState) {
+        val renamed = state.sdkCaseName != _sessionState.value.sdkCaseName
         _sessionState.value = state
         _isReady.value = state == TerminalSessionState.Ready
-    }
-
-    private suspend fun emit(
-        code: TerminalEventCode,
-        detail: String = "",
-    ) {
-        _events.emit(TerminalEvent(code, detail))
+        // Not suspending, since this runs in `finally`, where a suspension meets the cancellation. The buffer keeps
+        // tryEmit from dropping a name while a subscriber keeps up.
+        if (renamed) _sessionStateNames.tryEmit(state.sdkCaseName)
     }
 
     companion object {
@@ -147,3 +133,25 @@ class DemoTerminalController(
         const val REJECTED_ACTIVATION_CODE: String = "REJECT"
     }
 }
+
+/**
+ * The name the SDK gives the state this one stands in for: it has one charging state and calls an error failed.
+ * Written by hand, since `main` sees no SDK type; `DemoStateNamesMatchTheSdkTest` holds it to the real terminal's.
+ */
+internal val TerminalSessionState.sdkCaseName: String
+    get() =
+        when (this) {
+            TerminalSessionState.Idle -> "Idle"
+            TerminalSessionState.AttestingDevice -> "AttestingDevice"
+            TerminalSessionState.FetchingConfig -> "FetchingConfig"
+            TerminalSessionState.InitializingReader -> "InitializingReader"
+            TerminalSessionState.Ready -> "Ready"
+            TerminalSessionState.OpeningPayment,
+            TerminalSessionState.WaitingForCard,
+            TerminalSessionState.ClosingPayment,
+            -> "Charging"
+            TerminalSessionState.SessionExpired -> "SessionExpired"
+            TerminalSessionState.Reinitializing -> "Reinitializing"
+            TerminalSessionState.PendingActivation -> "PendingActivation"
+            TerminalSessionState.Error -> "Failed"
+        }

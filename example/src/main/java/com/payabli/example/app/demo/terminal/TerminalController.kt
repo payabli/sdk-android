@@ -16,7 +16,12 @@ import kotlinx.coroutines.flow.StateFlow
 interface TerminalController {
     val sessionState: StateFlow<TerminalSessionState>
 
-    val events: Flow<TerminalEvent>
+    /**
+     * The SDK's own name for its session state's case, without the payload, each time that name changes.
+     *
+     * Nothing is replayed, so a subscriber does not receive the name already current when it subscribes.
+     */
+    val sessionStateNames: Flow<String>
 
     /** True when a payment can be taken right now. */
     val isReady: StateFlow<Boolean>
@@ -41,8 +46,18 @@ interface TerminalController {
     /** Take a payment. [amount] is in major units. */
     suspend fun charge(amount: java.math.BigDecimal): Result<ChargeReceipt>
 
-    /** Activate this device with a code issued by Payabli. */
+    /**
+     * Activate this device with a code issued by Payabli. Activation leaves the session idle, so the caller sets
+     * the terminal up afterwards.
+     */
     suspend fun activateDevice(activationCode: String): Result<Unit>
+
+    /**
+     * Send the close for a payment by its transaction ID, whatever the session's state.
+     *
+     * @param paymentTransId the payment to close.
+     */
+    suspend fun close(paymentTransId: String): Result<Unit>
 
     /**
      * The id a merchant's backend sends to request this device's activation code. Null unless the session

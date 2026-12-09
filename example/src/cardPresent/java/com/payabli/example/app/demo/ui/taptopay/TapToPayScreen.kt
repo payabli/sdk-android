@@ -7,8 +7,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -24,20 +25,17 @@ import androidx.compose.ui.tooling.preview.PreviewLightDark
 import com.payabli.example.app.demo.config.DemoConfiguration
 import com.payabli.example.app.demo.config.TokenHostDefaults
 import com.payabli.example.app.demo.config.TokenHostResolver
-import com.payabli.example.app.demo.flow.FlowStep
 import com.payabli.example.app.demo.flow.StepStatus
+import com.payabli.example.app.demo.flow.TerminalRecovery
 import com.payabli.example.app.demo.flow.TerminalSteps
 import com.payabli.example.app.demo.preflight.Readiness
-import com.payabli.example.app.demo.terminal.EventBuffer
-import com.payabli.example.app.demo.terminal.TerminalEvent
-import com.payabli.example.app.demo.terminal.TerminalEventCode
+import com.payabli.example.app.demo.terminal.TerminalActionOutcome
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
+import com.payabli.example.app.demo.terminal.TerminalLog
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.terminal.chargeStepFailure
 import com.payabli.example.app.demo.terminal.chipSpecFor
-import com.payabli.example.app.demo.terminal.label
 import com.payabli.example.app.demo.terminal.sessionFailureReason
-import com.payabli.example.app.demo.terminal.shownDetail
 import com.payabli.example.app.demo.ui.components.BorderedButton
 import com.payabli.example.app.demo.ui.components.ContextLine
 import com.payabli.example.app.demo.ui.components.DemoIcons
@@ -47,7 +45,6 @@ import com.payabli.example.app.demo.ui.components.PreviewSurface
 import com.payabli.example.app.demo.ui.components.ProminentButton
 import com.payabli.example.app.demo.ui.components.ReadinessCard
 import com.payabli.example.app.demo.ui.components.RecheckWhenFocused
-import com.payabli.example.app.demo.ui.components.ResultCard
 import com.payabli.example.app.demo.ui.components.SectionHeader
 import com.payabli.example.app.demo.ui.components.StateChip
 import com.payabli.example.app.demo.ui.components.StepRow
@@ -82,6 +79,27 @@ fun TapToPayScreen(
                 state.failureReason == TerminalFailureReason.DeviceIneligible &&
                     state.readiness != Readiness.NotAvailable,
         )
+    // While the screen offers recovery, the full setup is the way forward, so neither the setup button nor
+    // Activate is offered beside it.
+    val recovery = TerminalSteps.recovery(state.readiness, state.session)
+    // Each shows under its step's controls, or in their place once the step is done and hides them.
+    val setupLine =
+        TerminalActionOutcome.stepLine(
+            steps[1].status,
+            state.setupLine,
+            holds = state.session == TerminalSessionState.Ready || state.session.isCharging,
+        ) {
+            state.activationFailure.takeIf { state.setupAskedAgain }
+                ?: sessionFailureReason(state.session, state.failureReason, state.deviceFailure)
+        }
+    val activationLine =
+        TerminalActionOutcome.stepLine(
+            steps[2].status,
+            state.activationLine,
+            holds = state.activated && state.session != TerminalSessionState.PendingActivation,
+        ) {
+            state.activationFailure.orEmpty()
+        }
 
     DemoScreen(
         title = "Tap to Pay",
@@ -108,132 +126,109 @@ fun TapToPayScreen(
             )
         }
 
-        StepRow(index = 2, step = steps[1]) {
+        StepRow(index = 2, step = steps[1], notice = { OutcomeLine(setupLine) }) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
-                FailureReason(
-                    steps[1],
-                    state.activationFailure.takeIf { state.setupAskedAgain }
-                        ?: sessionFailureReason(state.session, state.failureReason, state.deviceFailure),
-                )
-                ProminentButton(
-                    text = "Set up the terminal",
-                    icon = DemoIcons.TapToPay,
-                    onClick = actions.onEnable,
-                    enabled = !state.isWorking,
-                )
+                if (recovery == null) {
+                    ProminentButton(
+                        text = "Set up the terminal",
+                        icon = DemoIcons.TapToPay,
+                        onClick = actions.onEnable,
+                        enabled = !state.isWorking,
+                    )
+                }
+                // A diagnostic, not a way forward, so it stays beside Recovery while this step shows: an errored
+                // session is when the token server is most worth asking about.
                 TokenCheckStep(
                     text = state.tokenProbeText,
                     isChecking = state.isProbingToken,
                     onCheck = actions.onProbeToken,
                     enabled = !state.isWorking,
                 )
+                OutcomeLine(setupLine)
             }
         }
 
-        StepRow(index = 3, step = steps[2]) {
+        StepRow(index = 3, step = steps[2], notice = { OutcomeLine(activationLine) }) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
-                FailureReason(steps[2], state.activationFailure.orEmpty())
-                BorderedButton(
-                    text = "Activate this device",
-                    icon = DemoIcons.Activate,
-                    onClick = actions.onOpenActivation,
-                    enabled = !state.isWorking,
-                )
-                Caption("Payabli issues the code.")
+                if (recovery == null) {
+                    BorderedButton(
+                        text = "Activate this device",
+                        icon = DemoIcons.Activate,
+                        onClick = actions.onOpenActivation,
+                        enabled = !state.isWorking,
+                    )
+                    Caption("Payabli issues the code.")
+                }
+                OutcomeLine(activationLine)
             }
         }
 
-        StepRow(index = 4, step = steps[3], repeatable = true) {
+        StepRow(
+            index = 4,
+            step = steps[3],
+            repeatable = true,
+            // A charge that fails can also stop the session, which blocks this step and hides its controls. A
+            // warning that the card was or may have been charged stays: it is about a payment, not the session.
+            notice = { if (state.chargeWarns) OutcomeLine(state.chargeFailure.orEmpty()) },
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
-                FailureReason(
-                    steps[3],
-                    chargeStepFailure(
-                        state.chargeFailure,
-                        state.session,
-                        state.failureReason,
-                        state.deviceFailure,
-                        state.chargeWarns,
-                    ),
+                PaymentBlock(state, offersSetup = recovery == null, actions.onAmountChange, actions.onCharge)
+                // A failed charge step always reads the session too: an ineligible landing outranks the
+                // charge's own outcome, since the landing is the current failure.
+                OutcomeLine(
+                    if (steps[3].status == StepStatus.Failed) {
+                        chargeStepFailure(
+                            state.chargeFailure,
+                            state.session,
+                            state.failureReason,
+                            state.deviceFailure,
+                            state.chargeWarns,
+                        )
+                    } else {
+                        state.chargeLine
+                    },
                 )
-                PaymentBlock(state, actions.onAmountChange, actions.onCharge)
             }
         }
 
-        Block(title = "Last result") {
-            ResultCard(text = state.resultText, emptyText = "Nothing done yet")
-        }
+        CloseSection(state, actions.onCloseTransactionIdChange, actions.onClose)
 
-        ActivityBlock(state, actions.onClearEvents)
+        if (recovery != null) RecoverySection(recovery, state.isWorking, actions.onEnable)
+
+        LogSection(state.log, actions.onClearLog)
     }
 
     if (state.isActivationOpen) {
         ActivationSheet(state, actions.onActivationCodeChange, actions.onActivate, actions.onDismissActivation)
     }
-
-    if (state.isApprovalOpen) {
-        ApprovalSheet(state, actions.onDismissApproval)
-    }
 }
 
 /**
- * What a merchant looks at when the payment is taken, before going back for the next one.
- *
- * The result line carries the same identifier, and it is one row among four steps and an event list. A
- * payment being approved is the moment the whole screen exists for, so it is said once, on its own.
+ * An action's own result, under the controls that ran it, so a failure states its reason where it happened.
+ * Only a ✗ line reads in the error colour; a session's own reason does not. The line is selectable so a
+ * transaction ID can be copied.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ApprovalSheet(
-    state: TapToPayUiState,
-    onDismiss: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState()
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(Dimens.ScreenPadding),
-            verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing),
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = DemoIcons.Pass,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "Payment approved",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-            // No amount: the SDK rounds to wire scale, so the input is not what was charged.
-            ResultCard(text = state.resultText, emptyText = "")
-            ProminentButton(
-                text = "Take another payment",
-                icon = DemoIcons.TapToPay,
-                onClick = onDismiss,
-                enabled = true,
-            )
-        }
-    }
-}
-
-/** The reason a step failed, beside the controls that retry it. */
-@Composable
-private fun FailureReason(
-    step: FlowStep,
-    text: String,
-) {
-    if (step.status == StepStatus.Failed && text.isNotEmpty()) {
-        ResultCard(text = text, emptyText = "")
+private fun OutcomeLine(text: String) {
+    if (text.isEmpty()) return
+    SelectionContainer {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color =
+                if (TerminalActionOutcome.isFailure(text)) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+        )
     }
 }
 
 @Composable
 private fun PaymentBlock(
     state: TapToPayUiState,
+    offersSetup: Boolean,
     onAmountChange: (String) -> Unit,
     onCharge: () -> Unit,
 ) {
@@ -257,33 +252,96 @@ private fun PaymentBlock(
             onClick = onCharge,
             enabled = !state.isWorking && state.isReady,
         )
-        if (!state.isReady && !state.session.isCharging) {
+        // Beside Recovery the setup button is hidden, and the full setup is the way forward.
+        if (offersSetup && !state.isReady && !state.session.isCharging) {
             Caption("Set up the terminal first. Charging needs a prepared reader.")
         }
     }
 }
 
+/**
+ * Closes a payment by its transaction ID. The close runs whatever the session's state, so it is a section and
+ * not a step. The field starts from the last charge.
+ */
 @Composable
-private fun ActivityBlock(
+private fun CloseSection(
     state: TapToPayUiState,
-    onClearEvents: () -> Unit,
+    onTransactionIdChange: (String) -> Unit,
+    onClose: () -> Unit,
 ) {
-    Block(title = "Activity") {
+    Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
+        SectionHeader(title = "Close a payment")
+        OutlinedTextField(
+            value = state.closeTransactionId,
+            onValueChange = onTransactionIdChange,
+            label = { Text("Transaction ID") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+            // Left editable while an action runs, the ID on screen can stop matching the one being closed.
+            enabled = !state.isWorking,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        BorderedButton(
+            text = "Close payment",
+            icon = DemoIcons.ClosePayment,
+            onClick = onClose,
+            enabled = !state.isWorking && state.closeTransactionId.isNotBlank(),
+        )
+        OutcomeLine(state.closeLine)
+    }
+}
+
+/**
+ * The full setup, offered while the session is expired or errored. Not a step, so it is a section of its own,
+ * saying what the setup does about this cause.
+ */
+@Composable
+private fun RecoverySection(
+    recovery: TerminalRecovery,
+    isWorking: Boolean,
+    onRunFullSetup: () -> Unit,
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(
+            modifier = Modifier.padding(Dimens.ItemSpacing),
+            verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing),
+        ) {
+            SectionHeader(title = "Recovery")
+            Caption(recovery.line)
+            BorderedButton(
+                text = "Run full setup",
+                icon = DemoIcons.Reinitialize,
+                onClick = onRunFullSetup,
+                enabled = !isWorking,
+            )
+        }
+    }
+}
+
+/** The SDK's session state names and the lines failed steps left, newest first. */
+@Composable
+private fun LogSection(
+    log: TerminalLog,
+    onClear: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            SectionHeader(title = "Events")
-            TextButton(onClick = onClearEvents, enabled = !state.events.isEmpty) {
+            SectionHeader(title = "Log")
+            TextButton(onClick = onClear, enabled = !log.isEmpty) {
                 Text("Clear")
             }
         }
-        if (state.events.isEmpty) {
-            Caption("No activity yet")
+        if (log.isEmpty) {
+            Caption("No state changes yet")
         } else {
-            state.events.entries.forEach { event ->
-                EventRow(label = event.label, detail = event.shownDetail)
-            }
+            log.entries.forEach { line -> EventRow(label = line) }
         }
     }
 }
@@ -342,18 +400,6 @@ private fun ActivationIdLine(state: TapToPayUiState) {
 }
 
 @Composable
-private fun Block(
-    title: String,
-    note: String? = null,
-    content: @Composable () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
-        SectionHeader(title = title, note = note)
-        content()
-    }
-}
-
-@Composable
 private fun Caption(text: String) {
     Text(
         text = text,
@@ -362,31 +408,66 @@ private fun Caption(text: String) {
     )
 }
 
+/**
+ * Resolved, not typed out. A preview showing an address the resolver does not choose is a preview of a screen
+ * that cannot happen.
+ */
+private fun previewState(): TapToPayUiState =
+    TapToPayUiState(
+        configuration = DemoConfiguration("test6", "com.payabli.example.app", "", DemoEnvironment.SANDBOX, true),
+        tokenServer =
+            TokenHostResolver.resolve(
+                launchOverride = null,
+                buildSettingHost = "",
+                isEmulator = true,
+                defaults = TokenHostDefaults.fromBuildConfig(),
+            ),
+    )
+
 @PreviewLightDark
 @Composable
 private fun TapToPayScreenPreview() {
     PreviewSurface {
         TapToPayScreen(
             state =
-                TapToPayUiState(
-                    configuration =
-                        DemoConfiguration("test6", "com.payabli.example.app", "", DemoEnvironment.SANDBOX, true),
-                    // Resolved, not typed out. A preview showing an address the resolver does not
-                    // choose is a preview of a screen that cannot happen.
-                    tokenServer =
-                        TokenHostResolver.resolve(
-                            launchOverride = null,
-                            buildSettingHost = "",
-                            isEmulator = true,
-                            defaults = TokenHostDefaults.fromBuildConfig(),
-                        ),
+                previewState().copy(
                     session = TerminalSessionState.Ready,
                     isReady = true,
-                    resultText = "✓ Charge: demo-txn-0001",
-                    events =
-                        EventBuffer()
-                            .add(TerminalEvent(TerminalEventCode.ReaderReady))
-                            .add(TerminalEvent(TerminalEventCode.ChargeInitiated, "amount=1.00")),
+                    activated = true,
+                    charged = true,
+                    setupLine = "✓ Reader ready",
+                    activationLine = "✓ Device activated",
+                    chargeLine = "✓ Charged · txn demo-txn-0001",
+                    closeTransactionId = "demo-txn-0001",
+                    log =
+                        TerminalLog()
+                            .add("PendingActivation")
+                            .add("Ready")
+                            .add("Charging")
+                            .add("Ready"),
+                ),
+            actions = TapToPayActions.none(),
+        )
+    }
+}
+
+/** An expired session: steps 2 and 3 offer nothing, and Recovery offers the full setup. */
+@PreviewLightDark
+@Composable
+private fun TapToPayScreenRecoveryPreview() {
+    PreviewSurface {
+        TapToPayScreen(
+            state =
+                previewState().copy(
+                    session = TerminalSessionState.SessionExpired,
+                    setupLine = "✓ Reader ready",
+                    closeTransactionId = "demo-txn-0002",
+                    closeLine = "✗ That couldn't be completed. Please try again.",
+                    log =
+                        TerminalLog()
+                            .add("Ready")
+                            .add("close failed · code=1020")
+                            .add("SessionExpired"),
                 ),
             actions = TapToPayActions.none(),
         )

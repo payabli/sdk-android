@@ -8,13 +8,13 @@ import com.payabli.example.app.demo.preflight.DeviceFacts
 import com.payabli.example.app.demo.terminal.ChargeReceipt
 import com.payabli.example.app.demo.terminal.DemoTerminalController
 import com.payabli.example.app.demo.terminal.TerminalController
-import com.payabli.example.app.demo.terminal.TerminalEvent
 import com.payabli.example.app.demo.terminal.TerminalFailure
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.terminal.chargeStepFailure
 import com.payabli.example.app.demo.ui.taptopay.TapToPayViewModel
 import com.payabli.example.app.sdk.DemoEnvironment
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -38,10 +38,8 @@ import org.junit.Test
 import java.math.BigDecimal
 
 /**
- * What this screen's view model owns, none of which the controller's own tests can reach: parsing
- * the amount someone typed, turning an action's outcome into the one result line, holding the
- * buttons while an action runs, and keeping the session, the events and the ready flag in step with
- * the terminal.
+ * What the view model owns: parsing the amount, turning each action's outcome into its step's line, holding the
+ * buttons while an action runs, and keeping the session, the log and the ready flag in step with the terminal.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TapToPayViewModelTest {
@@ -98,7 +96,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("twelve pounds")
             viewModel.charge()
 
-            val text = viewModel.uiState.value.resultText
+            val text = viewModel.uiState.value.chargeLine
             assertTrue("reads as a success: $text", text.startsWith("✗"))
             assertFalse("charged anyway", text.contains("demo-txn"))
         }
@@ -111,7 +109,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("   ")
             viewModel.charge()
             assertTrue(
-                viewModel.uiState.value.resultText
+                viewModel.uiState.value.chargeLine
                     .startsWith("✗"),
             )
         }
@@ -124,7 +122,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("twelve pounds")
             viewModel.charge()
 
-            assertEquals("✗ That is not an amount", viewModel.uiState.value.resultText)
+            assertEquals("✗ That is not an amount", viewModel.uiState.value.chargeLine)
         }
 
     /** Started and activated, which is what a charge needs from the demo device. */
@@ -135,16 +133,29 @@ class TapToPayViewModelTest {
     }
 
     @Test
-    fun `a well-formed amount charges and reports the transaction`() =
+    fun `a well-formed amount charges and reports the transaction under its step`() =
         runTest {
             val viewModel = model()
             viewModel.readyTerminal()
             viewModel.setAmount("12.34")
             viewModel.charge()
 
-            val text = viewModel.uiState.value.resultText
-            assertTrue("did not charge: $text", text.contains("demo-txn"))
-            assertTrue(text.startsWith("✓"))
+            assertEquals("✓ Charged · txn demo-txn-0001", viewModel.uiState.value.chargeLine)
+        }
+
+    @Test
+    fun `the screen's state never prints the transaction a charge returned`() =
+        runTest {
+            val viewModel = model()
+            viewModel.readyTerminal()
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            assertFalse(
+                viewModel.uiState.value
+                    .toString()
+                    .contains("demo-txn"),
+            )
         }
 
     @Test
@@ -157,7 +168,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("1.00")
             viewModel.charge()
             assertTrue(
-                viewModel.uiState.value.resultText
+                viewModel.uiState.value.chargeLine
                     .startsWith("✗"),
             )
         }
@@ -196,22 +207,103 @@ class TapToPayViewModelTest {
 
             assertFalse("the sheet stayed open", viewModel.uiState.value.isActivationOpen)
             assertTrue(
-                viewModel.uiState.value.resultText
+                viewModel.uiState.value.activationLine
                     .startsWith("✗"),
             )
         }
 
     @Test
-    fun `an accepted activation code reports the success`() =
+    fun `an accepted activation code reports the success under its step`() =
         runTest {
             val viewModel = model()
             viewModel.enableTerminal()
             viewModel.setActivationCode("ABC123")
             viewModel.activate()
-            assertTrue(
-                viewModel.uiState.value.resultText
-                    .startsWith("✓"),
-            )
+
+            assertEquals("✓ Device activated", viewModel.uiState.value.activationLine)
+        }
+
+    @Test
+    fun `a setup that succeeds says the reader is ready under its step`() =
+        runTest {
+            val viewModel = model()
+            viewModel.enableTerminal()
+
+            assertEquals("✓ Reader ready", viewModel.uiState.value.setupLine)
+        }
+
+    @Test
+    fun `a failed setup's line is its failure, under its own step only`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal(setup = Result.failure(coded("3001"))))
+            viewModel.enableTerminal()
+
+            val state = viewModel.uiState.value
+            assertEquals("✗ a line", state.setupLine)
+            assertEquals("", state.activationLine)
+            assertEquals("", state.chargeLine)
+        }
+
+    @Test
+    fun `a new setup clears what every step said`() =
+        runTest {
+            val viewModel = model()
+            viewModel.readyTerminal()
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+            assertEquals("✓ Device activated", viewModel.uiState.value.activationLine)
+
+            viewModel.enableTerminal()
+
+            val state = viewModel.uiState.value
+            assertEquals("✓ Reader ready", state.setupLine)
+            assertEquals("the activation's line outlived a new setup", "", state.activationLine)
+            assertEquals("the charge's line outlived a new setup", "", state.chargeLine)
+        }
+
+    @Test
+    fun `a new setup clears a failed charge as well as its line`() =
+        runTest {
+            // The step reads the recorded failure, not the line, once the session is ready again, so clearing the
+            // line alone brought the old failure back under a step that is ready to run.
+            val viewModel = model(ScriptedTerminal(charge = Result.failure(coded("3017"))))
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+            assertNotNull(viewModel.uiState.value.chargeFailure)
+
+            viewModel.enableTerminal()
+
+            assertNull("the charge's failure outlived a new setup", viewModel.uiState.value.chargeFailure)
+        }
+
+    @Test
+    fun `a new setup keeps a charge's warning that the card may have been charged`() =
+        runTest {
+            // A setup says nothing about the payment the warning names, so it stays until the next charge.
+            val warned = TerminalFailure("a warning", RuntimeException("refused"), "3021", warnsOfCharge = true)
+            val viewModel = model(ScriptedTerminal(charge = Result.failure(warned)))
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            viewModel.enableTerminal()
+
+            val state = viewModel.uiState.value
+            assertEquals("✗ a warning", state.chargeFailure)
+            assertTrue(state.chargeWarns)
+        }
+
+    @Test
+    fun `a step's line is not another step's`() =
+        runTest {
+            val viewModel = model()
+            viewModel.enableTerminal()
+            viewModel.setActivationCode(DemoTerminalController.REJECTED_ACTIVATION_CODE)
+            viewModel.activate()
+
+            val state = viewModel.uiState.value
+            assertEquals("✓ Reader ready", state.setupLine)
+            assertEquals("✗ That activation code was rejected", state.activationLine)
+            assertEquals("", state.chargeLine)
         }
 
     @Test
@@ -274,7 +366,7 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `an ineligible device's line is collected and is the result line`() =
+    fun `an ineligible device's line is collected and is the setup step's line`() =
         runTest {
             val viewModel = model(terminal = RefusedDeviceTerminal())
             viewModel.enableTerminal()
@@ -286,22 +378,26 @@ class TapToPayViewModelTest {
             )
             assertEquals(
                 "✗ This device isn't set up for Tap to Pay. Contact Payabli support with the device ID.",
-                state.resultText,
+                state.setupLine,
             )
         }
 
     @Test
-    fun `a failed charge's outcome survives a refused initialize, and the landing outranks it`() =
+    fun `a failed charge's warning survives a refused initialize, and the landing outranks it`() =
         runTest {
-            val viewModel = model(terminal = RefusedDeviceTerminal())
+            // A plain failure is cleared by the setup, as every step's line is. A warning that the card may have
+            // been charged is what has to survive it.
+            val warning = "This payment may have gone through. Check before charging again."
+            val refused = TerminalFailure(warning, RuntimeException("refused"), warnsOfCharge = true)
+            val viewModel = model(terminal = RefusedDeviceTerminal(chargeFailure = refused))
             viewModel.setAmount("12.34")
             viewModel.charge()
             viewModel.enableTerminal()
 
             val state = viewModel.uiState.value
-            assertNotNull("the charge's outcome was dropped", state.chargeFailure)
+            assertNotNull("the charge's warning was dropped", state.chargeFailure)
             assertEquals(
-                "This device isn't set up for Tap to Pay. Contact Payabli support with the device ID.",
+                "✗ $warning\nThis device isn't set up for Tap to Pay. Contact Payabli support with the device ID.",
                 chargeStepFailure(
                     state.chargeFailure,
                     state.session,
@@ -342,7 +438,7 @@ class TapToPayViewModelTest {
             viewModel.setAmount("12.34")
             viewModel.charge()
 
-            assertEquals("✗ not reached", viewModel.uiState.value.resultText)
+            assertEquals("✗ not reached", viewModel.uiState.value.chargeLine)
         }
 
     @Test
@@ -375,15 +471,368 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `events arrive and can be cleared`() =
+    fun `log lines arrive and can be cleared`() =
         runTest {
             val viewModel = model()
             viewModel.enableTerminal()
-            assertFalse("nothing was recorded", viewModel.uiState.value.events.isEmpty)
+            assertFalse("nothing was recorded", viewModel.uiState.value.log.isEmpty)
 
-            viewModel.clearEvents()
-            assertTrue(viewModel.uiState.value.events.isEmpty)
+            viewModel.clearLog()
+            assertTrue(viewModel.uiState.value.log.isEmpty)
         }
+
+    // --- the log ---
+
+    @Test
+    fun `a session state name the terminal reports is added to the log`() =
+        runTest {
+            val terminal = ScriptedTerminal()
+            val viewModel = model(terminal)
+
+            terminal.names.emit("FetchingConfig")
+
+            assertEquals(listOf("FetchingConfig"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `the state already current when the screen opens is not logged`() =
+        runTest {
+            val terminal = DemoTerminalController(stepDelayMillis = 0)
+            terminal.initialize()
+            val viewModel = model(terminal)
+
+            assertEquals(emptyList<String>(), viewModel.uiState.value.log.entries)
+
+            viewModel.setActivationCode("ANY-CODE")
+            viewModel.activate()
+            assertEquals(
+                listOf("Ready", "InitializingReader", "FetchingConfig", "AttestingDevice", "Idle"),
+                viewModel.uiState.value.log.entries,
+            )
+        }
+
+    @Test
+    fun `a setup that ends waiting for activation logs each state and no failure`() =
+        runTest {
+            val viewModel = model()
+
+            viewModel.enableTerminal()
+
+            assertEquals(
+                listOf("PendingActivation", "InitializingReader", "FetchingConfig", "AttestingDevice"),
+                viewModel.uiState.value.log.entries,
+            )
+        }
+
+    @Test
+    fun `a failed setup writes its line to the log once`() =
+        runTest {
+            val terminal = ScriptedTerminal(setup = Result.failure(coded("3001")))
+            val viewModel = model(terminal)
+
+            viewModel.enableTerminal()
+
+            assertEquals(listOf("setup failed · code=3001"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `a refused activation writes its line to the log once`() =
+        runTest {
+            val terminal = ScriptedTerminal(activation = Result.failure(coded("3024")))
+            val viewModel = model(terminal)
+
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+
+            assertEquals(listOf("activation failed · code=3024"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `an accepted activation sets the terminal up once, and a refused one does not`() =
+        runTest {
+            val accepted = ScriptedTerminal()
+            model(accepted).apply {
+                setActivationCode("123456")
+                activate()
+            }
+            assertEquals(1, accepted.setups)
+
+            val refused = ScriptedTerminal(activation = Result.failure(coded("3024")))
+            model(refused).apply {
+                setActivationCode("123456")
+                activate()
+            }
+            assertEquals(0, refused.setups)
+        }
+
+    @Test
+    fun `the setup an accepted activation runs says the reader is ready under the setup step`() =
+        runTest {
+            // A screen opened over a device already waiting for a code has run no setup of its own.
+            val viewModel = model(ScriptedTerminal())
+
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+
+            assertEquals("✓ Reader ready", viewModel.uiState.value.setupLine)
+        }
+
+    @Test
+    fun `a setup that fails after an accepted activation writes its line to the log and to the setup step`() =
+        runTest {
+            val terminal = ScriptedTerminal(setup = Result.failure(coded("3016")))
+            val viewModel = model(terminal)
+
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+
+            val state = viewModel.uiState.value
+            assertEquals(listOf("setup failed · code=3016"), state.log.entries)
+            assertEquals("✗ a line", state.setupLine)
+            assertTrue("the accepted code was reported as refused", state.activated)
+            assertEquals(null, state.activationFailure)
+        }
+
+    @Test
+    fun `a failed charge writes its line to the log once`() =
+        runTest {
+            val terminal = ScriptedTerminal(charge = Result.failure(coded("3020")))
+            val viewModel = model(terminal)
+
+            viewModel.setAmount("1.00")
+            viewModel.charge()
+
+            assertEquals(listOf("charge failed · code=3020"), viewModel.uiState.value.log.entries)
+        }
+
+    @Test
+    fun `an amount that will not parse writes no log line, since nothing was sent`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal())
+
+            viewModel.setAmount("twelve pounds")
+            viewModel.charge()
+
+            assertTrue(viewModel.uiState.value.log.isEmpty)
+        }
+
+    private fun coded(
+        code: String,
+        paymentTransId: String? = null,
+    ) = TerminalFailure("a line", RuntimeException("refused"), code, paymentTransId = paymentTransId)
+
+    // --- closing a payment ---
+
+    @Test
+    fun `a close by ID that succeeds says so and adds no log line`() =
+        runTest {
+            val terminal = ScriptedTerminal()
+            val viewModel = model(terminal)
+
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+
+            assertEquals(listOf("txn-0009"), terminal.closed)
+            assertEquals("✓ Closed · txn txn-0009", viewModel.uiState.value.closeLine)
+            assertTrue("a successful close was logged", viewModel.uiState.value.log.isEmpty)
+        }
+
+    @Test
+    fun `a close that fails puts its code first in the log and shows its failure`() =
+        runTest {
+            val terminal = ScriptedTerminal(close = Result.failure(coded("3046")))
+            val viewModel = model(terminal)
+            terminal.names.emit("Ready")
+
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+
+            assertEquals(listOf("close failed · code=3046", "Ready"), viewModel.uiState.value.log.entries)
+            assertEquals("✗ a line", viewModel.uiState.value.closeLine)
+        }
+
+    @Test
+    fun `a close sends the ID without the space around it`() =
+        runTest {
+            val terminal = ScriptedTerminal()
+            val viewModel = model(terminal)
+
+            viewModel.setCloseTransactionId("  txn-0009 ")
+            viewModel.close()
+
+            assertEquals(listOf("txn-0009"), terminal.closed)
+            assertEquals("✓ Closed · txn txn-0009", viewModel.uiState.value.closeLine)
+        }
+
+    @Test
+    fun `a blank ID closes nothing`() =
+        runTest {
+            val terminal = ScriptedTerminal()
+            val viewModel = model(terminal)
+
+            viewModel.setCloseTransactionId("   ")
+            viewModel.close()
+
+            assertEquals(emptyList<String>(), terminal.closed)
+            assertEquals("", viewModel.uiState.value.closeLine)
+        }
+
+    @Test
+    fun `a close does not start while another action is running`() =
+        runTest {
+            val held = CompletableDeferred<Result<ChargeReceipt>>()
+            val terminal = ScriptedTerminal(heldCharge = held)
+            val viewModel = model(terminal)
+            viewModel.setAmount("1.00")
+            viewModel.charge()
+
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+            held.complete(Result.success(ChargeReceipt("txn-0001")))
+
+            assertEquals(emptyList<String>(), terminal.closed)
+        }
+
+    @Test
+    fun `a charge that succeeds fills the close field with its transaction ID`() =
+        runTest {
+            val viewModel = model()
+            viewModel.readyTerminal()
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            assertEquals("demo-txn-0001", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `a charge that fails naming a payment fills the close field with it`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal(charge = Result.failure(coded("3047", paymentTransId = "txn-0007"))))
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            assertEquals("txn-0007", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `a charge that fails naming no payment leaves the close field empty`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal(charge = Result.failure(coded("3020"))))
+            viewModel.setCloseTransactionId("txn-earlier")
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+
+            assertEquals("", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `a charge clears the close field as it starts`() =
+        runTest {
+            val held = CompletableDeferred<Result<ChargeReceipt>>()
+            val viewModel = model(ScriptedTerminal(heldCharge = held))
+            viewModel.setCloseTransactionId("txn-earlier")
+            viewModel.setAmount("12.34")
+
+            viewModel.charge()
+
+            assertEquals("", viewModel.uiState.value.closeTransactionId)
+            held.complete(Result.success(ChargeReceipt("txn-0001")))
+            assertEquals("txn-0001", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `an amount that will not parse leaves the close field alone, since no charge started`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal())
+            viewModel.setCloseTransactionId("txn-earlier")
+            viewModel.setAmount("twelve pounds")
+            viewModel.charge()
+
+            assertEquals("txn-earlier", viewModel.uiState.value.closeTransactionId)
+        }
+
+    @Test
+    fun `the screen's state never prints the payment being closed`() =
+        runTest {
+            val viewModel = model(ScriptedTerminal())
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+
+            assertFalse(
+                viewModel.uiState.value
+                    .toString()
+                    .contains("txn-0009"),
+            )
+        }
+
+    // --- what an action clears as it starts, read while it runs, since its end overwrites the same lines ---
+
+    @Test
+    fun `a setup clears every step's line as it starts`() =
+        runTest {
+            val held = CompletableDeferred<Result<Unit>>()
+            val viewModel =
+                model(
+                    ScriptedTerminal(
+                        charge = Result.failure(coded("3017")),
+                        setupAnswers = ArrayDeque(listOf(answered(Result.failure(coded("3016"))), held)),
+                    ),
+                )
+            viewModel.enableTerminal()
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+            assertEquals("✗ a line", viewModel.uiState.value.setupLine)
+            assertEquals("✗ a line", viewModel.uiState.value.chargeLine)
+
+            viewModel.enableTerminal()
+
+            val running = viewModel.uiState.value
+            assertEquals("the last setup's line sat under the one running", "", running.setupLine)
+            assertEquals("the charge's line sat beside a new setup", "", running.chargeLine)
+            held.complete(Result.success(Unit))
+        }
+
+    @Test
+    fun `a charge clears its own line as it starts`() =
+        runTest {
+            val held = CompletableDeferred<Result<ChargeReceipt>>()
+            val viewModel =
+                model(
+                    ScriptedTerminal(
+                        chargeAnswers = ArrayDeque(listOf(answered(Result.failure(coded("3017"))), held)),
+                    ),
+                )
+            viewModel.setAmount("12.34")
+            viewModel.charge()
+            assertEquals("✗ a line", viewModel.uiState.value.chargeLine)
+
+            viewModel.charge()
+
+            assertEquals("the last charge's line sat under the one running", "", viewModel.uiState.value.chargeLine)
+            held.complete(Result.success(ChargeReceipt("txn-0002")))
+        }
+
+    @Test
+    fun `a close clears its own line as it starts`() =
+        runTest {
+            val held = CompletableDeferred<Result<Unit>>()
+            val viewModel =
+                model(
+                    ScriptedTerminal(
+                        closeAnswers = ArrayDeque(listOf(answered(Result.failure(coded("3022"))), held)),
+                    ),
+                )
+            viewModel.setCloseTransactionId("txn-0009")
+            viewModel.close()
+            assertEquals("✗ a line", viewModel.uiState.value.closeLine)
+
+            viewModel.close()
+
+            assertEquals("the last close's line sat under the one running", "", viewModel.uiState.value.closeLine)
+            held.complete(Result.success(Unit))
+        }
+
+    private fun <T> answered(result: Result<T>): CompletableDeferred<Result<T>> = CompletableDeferred(result)
 
     // --- the token probe ---
 
@@ -409,7 +858,7 @@ private class RefusedDeviceTerminal(
     override val sessionState: StateFlow<TerminalSessionState> = session.asStateFlow()
 
     // Nothing is emitted, so a subscriber that arrives late has missed nothing.
-    override val events: Flow<TerminalEvent> = MutableSharedFlow(extraBufferCapacity = 64)
+    override val sessionStateNames: Flow<String> = MutableSharedFlow(extraBufferCapacity = 64)
     override val isReady: StateFlow<Boolean> = MutableStateFlow(false)
 
     private val reason = MutableStateFlow<TerminalFailureReason?>(TerminalFailureReason.DeviceIneligible)
@@ -434,6 +883,57 @@ private class RefusedDeviceTerminal(
 
     override suspend fun activateDevice(activationCode: String): Result<Unit> =
         Result.failure(RuntimeException("not reached"))
+
+    override suspend fun close(paymentTransId: String): Result<Unit> = Result.failure(RuntimeException("not reached"))
+
+    override fun activationId(): String? = null
+}
+
+/**
+ * A terminal whose every action answers what the test set, and whose state names the test emits.
+ *
+ * @param heldCharge when set, a charge waits for it, so a test can look at the screen mid-charge.
+ */
+private class ScriptedTerminal(
+    private val setup: Result<Unit> = Result.success(Unit),
+    private val activation: Result<Unit> = Result.success(Unit),
+    private val charge: Result<ChargeReceipt> = Result.success(ChargeReceipt("txn-0001")),
+    private val close: Result<Unit> = Result.success(Unit),
+    private val heldCharge: CompletableDeferred<Result<ChargeReceipt>>? = null,
+    /** Answers for the first setups, charges and closes, in order, so a test can read the state mid-action. */
+    private val setupAnswers: ArrayDeque<CompletableDeferred<Result<Unit>>> = ArrayDeque(),
+    private val chargeAnswers: ArrayDeque<CompletableDeferred<Result<ChargeReceipt>>> = ArrayDeque(),
+    private val closeAnswers: ArrayDeque<CompletableDeferred<Result<Unit>>> = ArrayDeque(),
+) : TerminalController {
+    val names = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
+
+    /** Every ID a close was sent for, in order. */
+    val closed = mutableListOf<String>()
+
+    /** How many times the terminal was set up. */
+    var setups = 0
+        private set
+
+    override val sessionStateNames: Flow<String> = names
+    override val sessionState: StateFlow<TerminalSessionState> = MutableStateFlow(TerminalSessionState.Idle)
+    override val isReady: StateFlow<Boolean> = MutableStateFlow(false)
+    override val failureReason: StateFlow<TerminalFailureReason?> = MutableStateFlow(null)
+    override val deviceFailure: StateFlow<String?> = MutableStateFlow(null)
+
+    override suspend fun initialize(): Result<Unit> {
+        setups++
+        return setupAnswers.removeFirstOrNull()?.await() ?: setup
+    }
+
+    override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> =
+        chargeAnswers.removeFirstOrNull()?.await() ?: heldCharge?.await() ?: charge
+
+    override suspend fun activateDevice(activationCode: String): Result<Unit> = activation
+
+    override suspend fun close(paymentTransId: String): Result<Unit> {
+        closed += paymentTransId
+        return closeAnswers.removeFirstOrNull()?.await() ?: close
+    }
 
     override fun activationId(): String? = null
 }

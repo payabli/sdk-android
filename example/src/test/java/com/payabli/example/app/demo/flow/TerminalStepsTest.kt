@@ -135,6 +135,26 @@ class TerminalStepsTest {
     }
 
     @Test
+    fun `a device waiting for a code is asked for one, whatever an earlier activation did`() {
+        val asked =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = false,
+                activated = true,
+            )
+        assertEquals(StepStatus.Current, asked[2].status)
+        val refused =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = true,
+                activated = true,
+            )
+        assertEquals(StepStatus.Failed, refused[2].status)
+    }
+
+    @Test
     fun `a refused activation keeps its own step and blocks the charge`() {
         val sequence = TerminalSteps.forCharging(Readiness.Ready, TerminalSessionState.PendingActivation, true)
         assertEquals(StepStatus.Failed, sequence[2].status)
@@ -309,7 +329,7 @@ class TerminalStepsTest {
 
     @Test
     fun `only the step an action belongs to reports it`() {
-        everyState.filter { it.working != null }.forEach { combination ->
+        everyState.filter { it.working in stepActions }.forEach { combination ->
             val working = steps(combination).withIndex().filter { it.value.status == StepStatus.InProgress }
             working.forEach { (index, _) ->
                 val expected =
@@ -338,7 +358,7 @@ class TerminalStepsTest {
                 TerminalAction.Activate to 2,
                 TerminalAction.Charge to 3,
             )
-        everyState.filter { it.working != null }.forEach { combination ->
+        everyState.filter { it.working in stepActions }.forEach { combination ->
             val sequence = steps(combination)
             val index = owner.getValue(combination.working!!)
             val step = sequence[index]
@@ -353,6 +373,20 @@ class TerminalStepsTest {
             }
         }
     }
+
+    @Test
+    fun `a close in flight belongs to no step, so it moves none`() {
+        everyState.filter { it.working == TerminalAction.Close }.forEach { combination ->
+            assertEquals(
+                "$combination",
+                steps(combination.copy(working = null)).map { it.status },
+                steps(combination).map { it.status },
+            )
+        }
+    }
+
+    /** The actions a step runs. A close runs whatever the session's state, so it is not one. */
+    private val stepActions = TerminalAction.entries - TerminalAction.Close
 
     @Test
     fun `charging is only ever offered by a ready terminal`() {

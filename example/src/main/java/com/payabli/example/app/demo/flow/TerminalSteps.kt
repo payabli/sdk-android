@@ -25,12 +25,7 @@ object TerminalSteps {
         charged: Boolean = false,
         setupAskedAgain: Boolean = false,
     ): List<FlowStep> {
-        val device =
-            when (readiness) {
-                Readiness.Ready -> StepStatus.Done
-                Readiness.ActionNeeded -> StepStatus.Current
-                Readiness.NotAvailable -> StepStatus.Failed
-            }
+        val device = deviceStatus(readiness)
 
         val enable =
             when {
@@ -66,6 +61,10 @@ object TerminalSteps {
                 // stays suspended after it, so reading the session first finished this step and
                 // handed on the one after it while the activation was still running.
                 working == TerminalAction.Activate -> StepStatus.InProgress
+                // Before the recorded success: a device waiting for a code needs one, whatever an earlier
+                // activation did. The session cannot tell a refused code from none, so the outcome is read here.
+                session == TerminalSessionState.PendingActivation ->
+                    if (activationFailed) StepStatus.Failed else StepStatus.Current
                 // Done and NotNeeded both let the next step run. They say different things to a
                 // reader, and only the caller knows which happened.
                 activated -> StepStatus.Done
@@ -73,10 +72,6 @@ object TerminalSteps {
                 // Before the recorded failure: activating chains an initialize, so a denied reader
                 // surfaces as this call throwing after the code was accepted.
                 readerDenied -> StepStatus.Done
-                // The session cannot tell a refused activation from one that was never needed, so
-                // the outcome is recorded and read here.
-                activationFailed -> StepStatus.Failed
-                session == TerminalSessionState.PendingActivation -> StepStatus.Current
                 else -> StepStatus.NotNeeded
             }
 
@@ -119,6 +114,33 @@ object TerminalSteps {
         )
     }
 
+    /**
+     * What the screen offers to recover from, or null when it offers nothing. Not a step: it shows once the device
+     * check is done, while the session is expired or errored for any reason, since nothing else then starts a setup.
+     *
+     * @param readiness what the device check found.
+     * @param session where the session has got to.
+     * @return [TerminalRecovery.SessionExpired] for an expired session, [TerminalRecovery.SessionErrored] for one
+     *   that failed, and null otherwise.
+     */
+    fun recovery(
+        readiness: Readiness,
+        session: TerminalSessionState,
+    ): TerminalRecovery? =
+        when {
+            deviceStatus(readiness) != StepStatus.Done -> null
+            session == TerminalSessionState.SessionExpired -> TerminalRecovery.SessionExpired
+            session == TerminalSessionState.Error -> TerminalRecovery.SessionErrored
+            else -> null
+        }
+
+    private fun deviceStatus(readiness: Readiness): StepStatus =
+        when (readiness) {
+            Readiness.Ready -> StepStatus.Done
+            Readiness.ActionNeeded -> StepStatus.Current
+            Readiness.NotAvailable -> StepStatus.Failed
+        }
+
     /** The session is doing something and the app is waiting on it. */
     private val WORKING =
         setOf(
@@ -134,4 +156,27 @@ object TerminalSteps {
             TerminalSessionState.Error,
             TerminalSessionState.SessionExpired,
         )
+}
+
+/**
+ * What the screen is recovering from. Both share one control, the full setup, so the line is keyed on the cause.
+ *
+ * @property line what the full setup does about this cause.
+ */
+enum class TerminalRecovery(
+    val line: String,
+) {
+    /** The session expired holding its attested identity. */
+    SessionExpired(
+        "The session expired. This runs the full setup, attesting again only if the attested identity is gone.",
+    ),
+
+    /**
+     * The session errored. Some paths clear the attested identity and some keep it, and which ran is not
+     * knowable from outside, so the setup that works for both runs.
+     */
+    SessionErrored(
+        "The session errored. This runs the full setup, re-using the attested identity when it is still held " +
+            "and attesting again when it is not.",
+    ),
 }
