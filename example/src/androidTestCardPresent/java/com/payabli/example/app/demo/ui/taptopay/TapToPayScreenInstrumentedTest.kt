@@ -126,6 +126,43 @@ class TapToPayScreenInstrumentedTest {
     }
 
     @Test
+    fun aDeviceAwaitingActivationDoesNotSayItsReaderIsReady() {
+        // The pair to the ready reader: the same finished step 2 and line, while the session still owes a code.
+        show(state().copy(session = TerminalSessionState.PendingActivation, setupLine = READER_READY))
+
+        compose.onAllNodes(hasText(READER_READY)).assertCountEquals(0)
+    }
+
+    @Test
+    fun aRefusedReaderDoesNotSayItWasReadyAfterAGoodSetup() {
+        // Step 2 reads done for a refused reader, and the line the setup left before the refusal is no longer true.
+        show(
+            state().copy(
+                session = TerminalSessionState.Error,
+                failureReason = TerminalFailureReason.DeviceIneligible,
+                setupLine = READER_READY,
+            ),
+        )
+
+        compose.onAllNodes(hasText(READER_READY)).assertCountEquals(0)
+    }
+
+    @Test
+    fun anActivationWhoseSetupErroredDoesNotSayTheReaderIsReady() {
+        // Step 2 reads done while the activation runs, and the setup it chains has already left the session errored.
+        show(
+            state().copy(
+                session = TerminalSessionState.Error,
+                failureReason = TerminalFailureReason.ServiceUnavailable,
+                workingAction = TerminalAction.Activate,
+                setupLine = READER_READY,
+            ),
+        )
+
+        compose.onAllNodes(hasText(READER_READY)).assertCountEquals(0)
+    }
+
+    @Test
     fun anActivatedDeviceSaysSoUnderTheFinishedActivationStep() {
         show(
             state().copy(
@@ -194,7 +231,6 @@ class TapToPayScreenInstrumentedTest {
             state().copy(
                 session = TerminalSessionState.Ready,
                 chargeFailure = "✗ $DECLINED",
-                chargeLine = "✗ $DECLINED",
             ),
         )
 

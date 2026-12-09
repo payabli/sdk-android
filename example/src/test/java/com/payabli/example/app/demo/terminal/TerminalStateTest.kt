@@ -91,6 +91,22 @@ class TerminalStateTest {
     }
 
     @Test
+    fun `a success line shows only while what it claims still holds`() {
+        listOf(StepStatus.Done, StepStatus.Current, StepStatus.InProgress).forEach { status ->
+            assertEquals(
+                "$status",
+                "",
+                TerminalActionOutcome.stepLine(status, "✓ Reader ready", holds = false) { "The session expired." },
+            )
+        }
+        // A failure line does not claim the state, so it shows whatever holds.
+        assertEquals(
+            "✗ The card was declined.",
+            TerminalActionOutcome.stepLine(StepStatus.Current, "✗ The card was declined.", holds = false) { "" },
+        )
+    }
+
+    @Test
     fun `a blocked or skipped step shows no line`() {
         listOf(StepStatus.Blocked, StepStatus.NotNeeded).forEach { status ->
             listOf("✓ Reader ready", "✗ The card was declined.").forEach { own ->

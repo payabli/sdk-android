@@ -68,25 +68,33 @@ object TerminalActionOutcome {
 
     /**
      * The line under a step: its own action's last line, or the session's reason when the step failed and that
-     * line does not say why. A finished step keeps only a success line, since a failure under it belongs to a
-     * later step, as a refused reader does; a blocked or skipped step shows none.
+     * line does not say why. A finished step drops a failure, which belongs to a later step, as a refused reader
+     * does; a success shows only while [holds]; a blocked or skipped step shows none.
      *
      * @param status the step's status.
      * @param own the line the step's own action last left, or empty.
+     * @param holds whether what a success line claims is still true of the session.
      * @param stateLine the session's reason for the failure.
      * @return the line the step shows, or empty for none.
      */
     fun stepLine(
         status: StepStatus,
         own: String,
+        holds: Boolean = true,
         stateLine: () -> String,
-    ): String =
-        when (status) {
-            StepStatus.Failed -> if (own.startsWith(FAILED)) own else stateLine()
-            StepStatus.Done -> if (own.startsWith(SUCCEEDED)) own else ""
-            StepStatus.Blocked, StepStatus.NotNeeded -> ""
-            StepStatus.Current, StepStatus.InProgress -> own
-        }
+    ): String {
+        val line =
+            when (status) {
+                StepStatus.Failed -> if (isFailure(own)) own else stateLine()
+                StepStatus.Done -> if (own.startsWith(SUCCEEDED)) own else ""
+                StepStatus.Blocked, StepStatus.NotNeeded -> ""
+                StepStatus.Current, StepStatus.InProgress -> own
+            }
+        return if (line.startsWith(SUCCEEDED) && !holds) "" else line
+    }
+
+    /** Whether [line] reports a failure, which the screen draws in the error colour. */
+    fun isFailure(line: String): Boolean = line.startsWith(FAILED)
 
     private const val SUCCEEDED = "✓"
     private const val FAILED = "✗"

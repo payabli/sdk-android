@@ -84,12 +84,18 @@ fun TapToPayScreen(
     val recovery = TerminalSteps.recovery(state.readiness, state.session, state.failureReason)
     // Each shows under its step's controls, or in their place once the step is done and hides them.
     val setupLine =
-        TerminalActionOutcome.stepLine(steps[1].status, state.setupLine) {
+        TerminalActionOutcome.stepLine(
+            steps[1].status,
+            state.setupLine,
+            holds = state.session == TerminalSessionState.Ready || state.session.isCharging,
+        ) {
             state.activationFailure.takeIf { state.setupAskedAgain }
                 ?: sessionFailureReason(state.session, state.failureReason, state.deviceFailure)
         }
     val activationLine =
-        TerminalActionOutcome.stepLine(steps[2].status, state.activationLine) { state.activationFailure.orEmpty() }
+        TerminalActionOutcome.stepLine(steps[2].status, state.activationLine, holds = state.activated) {
+            state.activationFailure.orEmpty()
+        }
 
     DemoScreen(
         title = "Tap to Pay",
@@ -206,7 +212,7 @@ private fun OutcomeLine(text: String) {
             text = text,
             style = MaterialTheme.typography.bodySmall,
             color =
-                if (text.startsWith("✗")) {
+                if (TerminalActionOutcome.isFailure(text)) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
