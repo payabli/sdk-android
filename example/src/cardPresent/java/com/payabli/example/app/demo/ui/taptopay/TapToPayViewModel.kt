@@ -538,6 +538,8 @@ class TapToPayViewModel(
                 workingAction = action,
                 activationPath = if (action.setsUp) "" else it.activationPath,
                 activationNote = if (action.setsUp || action == TerminalAction.Activate) "" else it.activationNote,
+                // A setup starts a new session, which this screen has not activated.
+                activated = it.activated && !action.setsUp,
             )
         }
         return true

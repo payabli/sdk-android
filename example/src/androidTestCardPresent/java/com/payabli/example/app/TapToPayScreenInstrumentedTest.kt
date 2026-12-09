@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -22,6 +25,7 @@ import com.payabli.example.app.demo.ui.taptopay.TapToPayUiState
 import com.payabli.example.app.demo.ui.theme.PayabliDemoTheme
 import com.payabli.example.app.sdk.DemoEnvironment
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -67,6 +71,46 @@ class TapToPayScreenInstrumentedTest {
 
             compose.onNodeWithText(PATH).performScrollTo()
             assertEquals("${case.session}", 1, compose.onAllNodesWithText(PATH).fetchSemanticsNodes().size)
+        }
+    }
+
+    @Test
+    fun everyStateTheScreenRestsInOffersAControlThatMovesItOn() {
+        render()
+        val working =
+            setOf(
+                TerminalSessionState.AttestingDevice,
+                TerminalSessionState.FetchingConfig,
+                TerminalSessionState.InitializingReader,
+                TerminalSessionState.Reinitializing,
+            )
+        val resting = TerminalSessionState.entries.filterNot { it.isCharging || it in working }
+        for (session in resting) {
+            for (activated in listOf(false, true)) {
+                for (setupAskedAgain in listOf(false, true)) {
+                    for (failure in listOf(null, SETUP_LINE)) {
+                        val case = "$session activated=$activated setupAskedAgain=$setupAskedAgain failure=$failure"
+                        show(
+                            state.copy(
+                                session = session,
+                                isReady = session == TerminalSessionState.Ready,
+                                activated = activated,
+                                setupAskedAgain = setupAskedAgain,
+                                activationFailure = failure,
+                            ),
+                        )
+
+                        val controls =
+                            MOVING_ON.sumOf { text ->
+                                compose
+                                    .onAllNodes(hasText(text) and hasClickAction() and isEnabled())
+                                    .fetchSemanticsNodes()
+                                    .size
+                            }
+                        assertTrue("no enabled control moves on from $case", controls > 0)
+                    }
+                }
+            }
         }
     }
 
@@ -145,5 +189,6 @@ class TapToPayScreenInstrumentedTest {
         const val NOTE = "✓ Activation ID reported to the token server"
         const val SHEET_LINE = "✗ The token server issued no code: HTTP 404"
         const val SETUP_LINE = "✗ Set the terminal up again"
+        val MOVING_ON = listOf("Set up the terminal", "Activate this device", "Charge")
     }
 }

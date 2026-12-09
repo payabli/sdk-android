@@ -165,6 +165,18 @@ class TapToPayViewModelTest {
     }
 
     @Test
+    fun `a setup starts a new session that has not been activated yet`() =
+        runTest {
+            val viewModel = model(automatic = false)
+            viewModel.readyTerminal()
+            assertTrue(viewModel.uiState.value.activated)
+
+            viewModel.enableTerminal()
+
+            assertFalse("an activation from the last session still counts", viewModel.uiState.value.activated)
+        }
+
+    @Test
     fun `a well-formed amount charges and reports the transaction`() =
         runTest {
             val viewModel = model(automatic = false)
