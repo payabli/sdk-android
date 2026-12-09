@@ -587,10 +587,11 @@ class TapToPayViewModel(
         // The plan holds the request too: it outlives this screen, and the session keeps waiting under the same ID.
         if (action == TerminalAction.Activate || action.setsUp) {
             val heldId = terminal.activationId().takeIf { _uiState.value.setupAskedAgain }
-            if (heldId != null) {
-                activationPlan.setupAsked(heldId, _uiState.value.activationFailure)
-            } else {
-                activationPlan.setupAnswered(setUp = action.setsUp)
+            when {
+                heldId != null -> activationPlan.setupAsked(heldId, _uiState.value.activationFailure)
+                // A setup that failed answers nothing, so a refusal for setup still holds its ID.
+                action.setsUp && result.isFailure -> Unit
+                else -> activationPlan.setupAnswered(setUp = action.setsUp)
             }
         }
     }

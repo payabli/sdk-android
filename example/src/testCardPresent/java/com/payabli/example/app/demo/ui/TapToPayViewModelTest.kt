@@ -579,6 +579,26 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `a setup that fails keeps a refusal for setup holding the automatic step`() =
+        runTest {
+            val terminal =
+                PendingDeviceTerminal(
+                    refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true),
+                )
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+            terminal.startPending()
+            assertTrue(viewModel.uiState.value.setupAskedAgain)
+
+            terminal.setupFailure = TerminalFailure("The service could not be reached", RuntimeException())
+            viewModel.enableTerminal()
+
+            assertEquals("fetched a code after a setup that failed", listOf(PENDING_ID), activation.issuedFor)
+            assertTrue("the setup step stopped asking for setup", viewModel.uiState.value.setupAskedAgain)
+            assertEquals(StepStatus.Blocked, activationStep(viewModel.uiState.value).status)
+        }
+
+    @Test
     fun `a typed code refused after a refusal for setup does not send the automatic code again`() =
         runTest {
             val terminal =
@@ -1455,6 +1475,9 @@ private class PendingDeviceTerminal(
 
     val activationCodes = mutableListOf<String>()
 
+    /** What a setup answers once the session waits again; null for success. */
+    var setupFailure: Throwable? = null
+
     /** The wait ended in the device itself, before [sessionState] says so. */
     private var waitEnded = false
 
@@ -1469,7 +1492,7 @@ private class PendingDeviceTerminal(
         session.value = TerminalSessionState.AttestingDevice
         session.value = TerminalSessionState.PendingActivation
         setupHold?.await()
-        return Result.success(Unit)
+        return setupFailure?.let { Result.failure(it) } ?: Result.success(Unit)
     }
 
     override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> =
