@@ -22,6 +22,7 @@ import com.payabli.example.app.demo.terminal.TerminalFailure
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.terminal.chargeStepFailure
+import com.payabli.example.app.demo.ui.taptopay.ActivationCodeEntry
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan
 import com.payabli.example.app.demo.ui.taptopay.TapToPayUiState
 import com.payabli.example.app.demo.ui.taptopay.TapToPayViewModel
@@ -573,6 +574,27 @@ class TapToPayViewModelTest {
             viewModel.enableTerminal()
 
             assertEquals("setting up again did not resume the plan", listOf(PENDING_ID), activation.issuedFor)
+        }
+
+    @Test
+    fun `a typed code refused after a refusal for setup does not send the automatic code again`() =
+        runTest {
+            val terminal =
+                PendingDeviceTerminal(
+                    refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true),
+                )
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+            terminal.startPending()
+            assertTrue(viewModel.uiState.value.setupAskedAgain)
+
+            terminal.refusal = TerminalFailure("The code isn't right", RuntimeException())
+            viewModel.openActivation()
+            viewModel.setActivationCode("111111")
+            viewModel.activate()
+
+            assertEquals("the automatic code was fetched again", listOf(PENDING_ID), activation.issuedFor)
+            assertEquals(listOf("012345", "111111"), terminal.activationCodes)
         }
 
     @Test
@@ -1236,6 +1258,30 @@ class TapToPayViewModelTest {
             )
         }
 
+    @Test
+    fun `the state's description carries no code, activation id or token server line`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val viewModel = model(terminal, automatic = false, activation = FakeTokenServerActivation())
+            terminal.startPending()
+            val line = "✗ The token server issued no code: HTTP 404: device $PENDING_ID"
+
+            val description =
+                viewModel.uiState.value
+                    .copy(
+                        codeEntry = ActivationCodeEntry.of("012345"),
+                        activationId = PENDING_ID,
+                        sheetMessage = line,
+                        activationNote = line,
+                        activationFailure = line,
+                        resultText = line,
+                    ).toString()
+
+            for (secret in listOf("012345", PENDING_ID, "HTTP 404")) {
+                assertFalse("the description carries $secret: $description", description.contains(secret))
+            }
+        }
+
     private companion object {
         const val PENDING_ID = "pending-1"
     }
@@ -1327,7 +1373,7 @@ private class FakeTokenServerActivation(
  *   [sessionState] is not published and still reads waiting.
  */
 private class PendingDeviceTerminal(
-    private val refusal: Throwable? = null,
+    var refusal: Throwable? = null,
     val setupHold: CompletableDeferred<Unit>? = null,
     val activationHold: CompletableDeferred<Unit>? = null,
     private val refusalEndsWait: Boolean = false,

@@ -139,11 +139,13 @@ class PendingActivationPlan {
     /**
      * Records that a setup, or an activation that did not ask for one, has ended, so steps run again. A setup that
      * answers a refusal for setup starts a new wait, so its ID counts as not yet handled and no code as sent for it.
+     *
+     * @param setUp whether a setup ended, rather than an activation.
      */
-    fun setupAnswered() {
+    fun setupAnswered(setUp: Boolean) {
         val answered = setupAskedId ?: return
-        if (answered == codeSentId) codeSentId = null
-        if (answered == handledId) handledId = null
+        if (setUp && answered == codeSentId) codeSentId = null
+        if (setUp && answered == handledId) handledId = null
         setupAskedId = null
         setupAskedReason = null
     }

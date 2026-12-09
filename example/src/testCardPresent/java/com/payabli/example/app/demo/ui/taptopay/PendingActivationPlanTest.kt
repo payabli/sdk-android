@@ -130,7 +130,7 @@ class PendingActivationPlanTest {
         }
         assertTrue(plan.waitsForSetup("id-1"))
 
-        plan.setupAnswered()
+        plan.setupAnswered(setUp = true)
 
         assertFalse(plan.waitsForSetup("id-1"))
         assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true, Trigger.SwitchChanged))
@@ -256,7 +256,7 @@ class PendingActivationPlanTest {
         step("id-1", automatic = false)
         plan.codeSent("id-1")
         plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
-        plan.setupAnswered()
+        plan.setupAnswered(setUp = true)
 
         assertEquals(
             Step.ActivateAutomatically("id-1"),
@@ -268,7 +268,7 @@ class PendingActivationPlanTest {
     fun `an activation or setup that asked for no setup keeps a sent code's id stopped`() {
         step("id-1", automatic = false)
         plan.codeSent("id-1")
-        plan.setupAnswered()
+        plan.setupAnswered(setUp = true)
 
         assertNull(step("id-1", automatic = true, trigger = Trigger.SwitchChanged))
     }
@@ -278,7 +278,7 @@ class PendingActivationPlanTest {
         step("id-1", automatic = true)
         plan.codeSent("id-1")
         plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
-        plan.setupAnswered()
+        plan.setupAnswered(setUp = true)
 
         assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true, trigger = Trigger.WorkEnded))
     }
@@ -299,5 +299,17 @@ class PendingActivationPlanTest {
         plan.answered(Step.ReportActivationId("id-1"))
 
         assertEquals(step, step("id-1", automatic = true, trigger = Trigger.Appeared))
+    }
+
+    @Test
+    fun `an activation that ends a refusal for setup without one keeps a sent code's id stopped`() {
+        step("id-1", automatic = true)
+        plan.codeSent("id-1")
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
+        plan.setupAnswered(setUp = false)
+
+        for (trigger in Trigger.entries) {
+            assertNull("$trigger", step("id-1", automatic = true, trigger = trigger))
+        }
     }
 }

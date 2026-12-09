@@ -582,7 +582,7 @@ class TapToPayViewModel(
             if (heldId != null) {
                 activationPlan.setupAsked(heldId, _uiState.value.activationFailure)
             } else {
-                activationPlan.setupAnswered()
+                activationPlan.setupAnswered(setUp = action.setsUp)
             }
         }
     }
