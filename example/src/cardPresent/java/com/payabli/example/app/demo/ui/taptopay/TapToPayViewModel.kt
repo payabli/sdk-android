@@ -251,7 +251,11 @@ class TapToPayViewModel(
     /** Fills the sheet's boxes with this device's code from the local token server. */
     fun getActivationCode() {
         if (_uiState.value.isWorking) return
-        val activationId = terminal.activationId() ?: return
+        val activationId = terminal.activationId()
+        if (activationId == null) {
+            _uiState.update { it.copy(sheetMessage = "✗ This device is not waiting for an activation code") }
+            return
+        }
         _uiState.update { it.copy(sheetMessage = "", isFetchingCode = true) }
         viewModelScope.launch {
             try {
@@ -365,7 +369,10 @@ class TapToPayViewModel(
         if (!ActivationCodeEntry.isCode(code)) {
             return askForCode("✗ The token server's code is not six digits, so it was not sent")
         }
-        activationPlan.codeSent(step.activationId)
+        if (!activationPlan.claimCodeSend(step.activationId)) {
+            release(path = PATH_WAITING)
+            return
+        }
         val result = terminal.activateDevice(code).map { "device activated" }
         record(TerminalAction.Activate, result)
         val failure = result.exceptionOrNull()
@@ -375,6 +382,7 @@ class TapToPayViewModel(
                 asksForAnotherCode(failure) ->
                     it.copy(
                         activationPath = PATH_WAITING,
+                        codeEntry = ActivationCodeEntry.of(""),
                         sheetMessage = TerminalActionOutcome.failure(failure),
                         isActivationOpen = true,
                         activationId = terminal.activationId(),

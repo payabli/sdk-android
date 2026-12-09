@@ -312,4 +312,14 @@ class PendingActivationPlanTest {
             assertNull("$trigger", step("id-1", automatic = true, trigger = trigger))
         }
     }
+
+    @Test
+    fun `only the first claim on an id's automatic send is granted, and a typed code takes it`() {
+        assertTrue(plan.claimCodeSend("id-1"))
+        assertFalse(plan.claimCodeSend("id-1"))
+        assertTrue(plan.claimCodeSend("id-2"))
+
+        plan.codeSent("id-3")
+        assertFalse(plan.claimCodeSend("id-3"))
+    }
 }

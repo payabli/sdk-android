@@ -127,6 +127,19 @@ class PendingActivationPlan {
     }
 
     /**
+     * Takes the one automatic send for [activationId], as [codeSent] records it, unless a code was already sent for it.
+     * Two screens can run the automatic step at once while one is leaving, and only one of them sends.
+     *
+     * @param activationId the session's activation ID when the code is sent.
+     * @return whether the caller may send the code.
+     */
+    fun claimCodeSend(activationId: String): Boolean {
+        if (activationId == codeSentId) return false
+        codeSentId = activationId
+        return true
+    }
+
+    /**
      * Records that a code is being sent for [activationId], typed or fetched, so the automatic step never runs for it
      * again, and sends at most one code per activation ID.
      *

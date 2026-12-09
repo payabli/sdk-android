@@ -32,6 +32,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1127,6 +1129,63 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `two screens alive at once over one plan send the automatic code once`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(activationHold = CompletableDeferred())
+            val shared = PendingActivationPlan()
+            val firstCode = CompletableDeferred<TokenServerCodeAnswer>()
+            val leaving =
+                model(terminal, automatic = true, plan = shared, activation = FakeTokenServerActivation(firstCode))
+            terminal.startPending()
+            val secondCode = CompletableDeferred<TokenServerCodeAnswer>()
+            val arriving = FakeTokenServerActivation(secondCode)
+            val next = model(terminal, automatic = true, plan = shared, activation = arriving)
+
+            firstCode.complete(TokenServerCodeAnswer.Code("012345"))
+            secondCode.complete(TokenServerCodeAnswer.Code("012345"))
+            terminal.activationHold?.complete(Unit)
+
+            assertEquals("the code was sent by both screens", listOf("012345"), terminal.activationCodes)
+            assertFalse(next.uiState.value.isWorking)
+            assertFalse(leaving.uiState.value.isWorking)
+        }
+
+    @Test
+    fun `an automatic code refused while the session waits leaves the boxes empty`() =
+        runTest {
+            val refusal = TerminalFailure("The code isn't right", RuntimeException())
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val setting = AutomaticActivationSetting(initial = false)
+            val viewModel = model(terminal, automatic = false, activation = activation, setting = setting)
+            terminal.startPending()
+            viewModel.getActivationCode()
+            assertEquals("012345", viewModel.uiState.value.codeEntry.digits)
+
+            setting.setEnabled(true)
+
+            assertEquals(listOf("012345"), terminal.activationCodes)
+            assertTrue(viewModel.uiState.value.isActivationOpen)
+            assertEquals("the refused code is still in the boxes", "", viewModel.uiState.value.codeEntry.digits)
+        }
+
+    @Test
+    fun `get activation code says why when the device is not waiting for one`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation()
+            val viewModel = model(terminal, automatic = false, activation = activation)
+
+            viewModel.getActivationCode()
+
+            assertTrue(activation.issuedFor.isEmpty())
+            assertEquals(
+                "✗ This device is not waiting for an activation code",
+                viewModel.uiState.value.sheetMessage,
+            )
+        }
+
+    @Test
     fun `an automatic fetch cut off by the screen going away is made by the next screen`() =
         runTest {
             val terminal = PendingDeviceTerminal()
@@ -1358,9 +1417,16 @@ private class FakeTokenServerActivation(
         return answer(report)
     }
 
-    /** Waits for [deferred]; with [outlivesCaller], past the caller's cancellation, as a blocking request does. */
-    private suspend fun <T> answer(deferred: CompletableDeferred<T>): T =
-        if (outlivesCaller) withContext(NonCancellable) { deferred.await() } else deferred.await()
+    /**
+     * Waits for [deferred]. With [outlivesCaller] the wait goes on past the caller's cancellation, as a blocking
+     * request does, and then throws that cancellation, as the client's `withContext` does.
+     */
+    private suspend fun <T> answer(deferred: CompletableDeferred<T>): T {
+        if (!outlivesCaller) return deferred.await()
+        val value = withContext(NonCancellable) { deferred.await() }
+        currentCoroutineContext().ensureActive()
+        return value
+    }
 }
 
 /**
