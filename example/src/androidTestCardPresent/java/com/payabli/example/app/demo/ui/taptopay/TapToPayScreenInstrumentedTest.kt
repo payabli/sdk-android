@@ -24,7 +24,7 @@ import org.junit.runner.RunWith
  * A control is matched by its text and its click action, because the steps' titles share those texts.
  */
 @RunWith(AndroidJUnit4::class)
-class TapToPayScreenRecoveryInstrumentedTest {
+class TapToPayScreenInstrumentedTest {
     @get:Rule
     val compose = createComposeRule()
 
