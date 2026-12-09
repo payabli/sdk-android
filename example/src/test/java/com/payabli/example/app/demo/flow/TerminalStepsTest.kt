@@ -135,6 +135,26 @@ class TerminalStepsTest {
     }
 
     @Test
+    fun `a device waiting for a code is asked for one, whatever an earlier activation did`() {
+        val asked =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = false,
+                activated = true,
+            )
+        assertEquals(StepStatus.Current, asked[2].status)
+        val refused =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = true,
+                activated = true,
+            )
+        assertEquals(StepStatus.Failed, refused[2].status)
+    }
+
+    @Test
     fun `a refused activation keeps its own step and blocks the charge`() {
         val sequence = TerminalSteps.forCharging(Readiness.Ready, TerminalSessionState.PendingActivation, true)
         assertEquals(StepStatus.Failed, sequence[2].status)

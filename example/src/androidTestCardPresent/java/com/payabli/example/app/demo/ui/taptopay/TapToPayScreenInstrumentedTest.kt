@@ -76,6 +76,54 @@ class TapToPayScreenInstrumentedTest {
     }
 
     @Test
+    fun everyStoppedSessionOffersAControlThatMovesItOn() {
+        // A session that is not working waits on the operator, so something on screen has to be pressable.
+        var shown by mutableStateOf(state())
+        compose.setContent {
+            PayabliDemoTheme {
+                TapToPayScreen(state = shown, actions = TapToPayActions.none())
+            }
+        }
+        val waiting =
+            listOf(
+                TerminalSessionState.Idle,
+                TerminalSessionState.PendingActivation,
+                TerminalSessionState.Ready,
+                TerminalSessionState.SessionExpired,
+                TerminalSessionState.Error,
+            )
+        val deadEnds = mutableListOf<String>()
+        waiting.forEach { session ->
+            val reasons =
+                if (session ==
+                    TerminalSessionState.Error
+                ) {
+                    TerminalFailureReason.entries + null
+                } else {
+                    listOf(null)
+                }
+            reasons.forEach { reason ->
+                (0 until (1 shl FLAGS)).forEach { bits ->
+                    shown =
+                        withFlags(
+                            state().copy(
+                                session = session,
+                                isReady = session == TerminalSessionState.Ready,
+                                failureReason = reason,
+                            ),
+                            bits,
+                        )
+                    compose.waitForIdle()
+                    val pressable = FORWARD.sumOf { compose.onAllNodes(control(it) and isEnabled()).count() }
+                    if (pressable == 0) deadEnds += "$session $reason flags=$bits"
+                }
+            }
+        }
+
+        assertEquals(emptyList<String>(), deadEnds)
+    }
+
+    @Test
     fun anActivationWhoseSetupErroredDoesNotOfferActivateBesideRecovery() {
         // The setup an accepted code runs fails while the activation still holds the screen: step 3 is working,
         // which shows its content, and the errored session is one Recovery repairs.
@@ -97,6 +145,21 @@ class TapToPayScreenInstrumentedTest {
 
         compose.onAllNodes(control(ACTIVATE)).assertCountEquals(1)
         compose.onAllNodes(control(RUN_FULL_SETUP)).assertCountEquals(0)
+    }
+
+    @Test
+    fun aDeviceAskedForACodeAgainOffersActivateAndDoesNotSayItIsActivated() {
+        // An earlier activation succeeded, and the device is now waiting for a code again.
+        show(
+            state().copy(
+                session = TerminalSessionState.PendingActivation,
+                activated = true,
+                activationLine = DEVICE_ACTIVATED,
+            ),
+        )
+
+        compose.onAllNodes(control(ACTIVATE)).assertCountEquals(1)
+        compose.onAllNodes(hasText(DEVICE_ACTIVATED)).assertCountEquals(0)
     }
 
     @Test
@@ -267,6 +330,19 @@ class TapToPayScreenInstrumentedTest {
         }
     }
 
+    /** Each bit of [bits] sets one outcome the steps read, so every combination of them can be shown. */
+    private fun withFlags(
+        base: TapToPayUiState,
+        bits: Int,
+    ): TapToPayUiState =
+        base.copy(
+            activated = bits and 1 != 0,
+            charged = bits and 2 != 0,
+            chargeFailure = "✗ $DECLINED".takeIf { bits and 4 != 0 },
+            activationFailure = "✗ $ACTIVATION_REFUSED".takeIf { bits and 8 != 0 },
+            setupAskedAgain = bits and 16 != 0,
+        )
+
     /** A device whose check passed, as the screen's preview builds it. */
     private fun state(): TapToPayUiState =
         TapToPayUiState(
@@ -293,5 +369,7 @@ class TapToPayScreenInstrumentedTest {
         const val ACTIVATION_REFUSED = "The activation code was refused."
         const val CHARGED = "✓ Charged · txn demo-txn-0001"
         const val CLOSED = "✓ Closed · txn demo-txn-0001"
+        const val FLAGS = 5
+        val FORWARD = listOf(SET_UP, ACTIVATE, "Charge", RUN_FULL_SETUP)
     }
 }

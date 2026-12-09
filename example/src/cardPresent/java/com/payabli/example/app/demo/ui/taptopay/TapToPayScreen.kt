@@ -93,7 +93,11 @@ fun TapToPayScreen(
                 ?: sessionFailureReason(state.session, state.failureReason, state.deviceFailure)
         }
     val activationLine =
-        TerminalActionOutcome.stepLine(steps[2].status, state.activationLine, holds = state.activated) {
+        TerminalActionOutcome.stepLine(
+            steps[2].status,
+            state.activationLine,
+            holds = state.activated && state.session != TerminalSessionState.PendingActivation,
+        ) {
             state.activationFailure.orEmpty()
         }
 
