@@ -81,7 +81,7 @@ fun TapToPayScreen(
         )
     // While the screen offers recovery, the full setup is the way forward, so neither the setup button nor
     // Activate is offered beside it.
-    val recovery = TerminalSteps.recovery(state.readiness, state.session, state.failureReason)
+    val recovery = TerminalSteps.recovery(state.readiness, state.session)
     // Each shows under its step's controls, or in their place once the step is done and hides them.
     val setupLine =
         TerminalActionOutcome.stepLine(

@@ -2,7 +2,6 @@ package com.payabli.example.app.demo.flow
 
 import com.payabli.example.app.demo.preflight.Readiness
 import com.payabli.example.app.demo.terminal.TerminalAction
-import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 
 /**
@@ -116,24 +115,22 @@ object TerminalSteps {
     }
 
     /**
-     * What the screen offers to recover from, or null when it offers nothing. Not a step: it shows only once the
-     * device check is done, while the session is in a state the full setup repairs.
+     * What the screen offers to recover from, or null when it offers nothing. Not a step: it shows once the device
+     * check is done, while the session is expired or errored for any reason, since nothing else then starts a setup.
      *
      * @param readiness what the device check found.
      * @param session where the session has got to.
-     * @param failureReason why it failed, or null when it has not or named no reason.
      * @return [TerminalRecovery.SessionExpired] for an expired session, [TerminalRecovery.SessionErrored] for one
-     *   that failed for a reason a setup can repair, and null otherwise.
+     *   that failed, and null otherwise.
      */
     fun recovery(
         readiness: Readiness,
         session: TerminalSessionState,
-        failureReason: TerminalFailureReason?,
     ): TerminalRecovery? =
         when {
             deviceStatus(readiness) != StepStatus.Done -> null
             session == TerminalSessionState.SessionExpired -> TerminalRecovery.SessionExpired
-            session == TerminalSessionState.Error && failureReason !in REFUSED -> TerminalRecovery.SessionErrored
+            session == TerminalSessionState.Error -> TerminalRecovery.SessionErrored
             else -> null
         }
 
@@ -143,17 +140,6 @@ object TerminalSteps {
             Readiness.ActionNeeded -> StepStatus.Current
             Readiness.NotAvailable -> StepStatus.Failed
         }
-
-    /**
-     * The failures no setup repairs: the phone, the configuration or the SDK has to change. The step that
-     * failed shows why, and is retried from its own row once someone has changed what it names.
-     */
-    private val REFUSED =
-        setOf(
-            TerminalFailureReason.DeviceIneligible,
-            TerminalFailureReason.ConfigurationRejected,
-            TerminalFailureReason.SdkInternalError,
-        )
 
     /** The session is doing something and the app is waiting on it. */
     private val WORKING =

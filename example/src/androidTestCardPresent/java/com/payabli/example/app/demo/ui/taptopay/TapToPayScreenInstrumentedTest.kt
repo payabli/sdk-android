@@ -1,9 +1,14 @@
 package com.payabli.example.app.demo.ui.taptopay
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteractionCollection
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.payabli.example.app.demo.config.DemoConfiguration
@@ -14,6 +19,7 @@ import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.ui.theme.PayabliDemoTheme
 import com.payabli.example.app.sdk.DemoEnvironment
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,17 +57,22 @@ class TapToPayScreenInstrumentedTest {
     }
 
     @Test
-    fun aRefusedSessionOffersTheSetupButtonAndNoRecovery() {
-        // The same failed step 2, for a reason no setup repairs, so Recovery does not apply.
-        show(
-            state().copy(
-                session = TerminalSessionState.Error,
-                failureReason = TerminalFailureReason.ConfigurationRejected,
-            ),
-        )
+    fun aSessionErroredForAnyReasonOffersTheFullSetupAndNotTheSetupButton() {
+        // A refused reader included: its setup step reads done and its charge step cannot charge, so without
+        // Recovery nothing on screen starts a setup.
+        var shown by mutableStateOf(state())
+        compose.setContent {
+            PayabliDemoTheme {
+                TapToPayScreen(state = shown, actions = TapToPayActions.none())
+            }
+        }
+        (TerminalFailureReason.entries + null).forEach { reason ->
+            shown = state().copy(session = TerminalSessionState.Error, failureReason = reason)
+            compose.waitForIdle()
 
-        compose.onAllNodes(control(SET_UP)).assertCountEquals(1)
-        compose.onAllNodes(control(RUN_FULL_SETUP)).assertCountEquals(0)
+            assertEquals("$reason", 1, compose.onAllNodes(control(RUN_FULL_SETUP) and isEnabled()).count())
+            assertEquals("$reason", 0, compose.onAllNodes(control(SET_UP)).count())
+        }
     }
 
     @Test
@@ -245,6 +256,8 @@ class TapToPayScreenInstrumentedTest {
     }
 
     private fun control(text: String): SemanticsMatcher = hasText(text) and hasClickAction()
+
+    private fun SemanticsNodeInteractionCollection.count(): Int = fetchSemanticsNodes().size
 
     private fun show(state: TapToPayUiState) {
         compose.setContent {
