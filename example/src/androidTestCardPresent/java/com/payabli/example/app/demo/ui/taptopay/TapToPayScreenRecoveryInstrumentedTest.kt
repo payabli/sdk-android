@@ -19,8 +19,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Beside Recovery, steps 2 and 3 offer neither the setup button nor Activate, and the token check stays. Each case
- * sits beside one where the same step offers its control, so the pair shows Recovery is what hid it.
+ * What each step offers and says: beside Recovery, steps 2 and 3 offer neither the setup button nor Activate, and a
+ * finished step keeps its ✓ line. Each case sits beside its pair, so the pair shows what decided it.
  * A control is matched by its text and its click action, because the steps' titles share those texts.
  */
 @RunWith(AndroidJUnit4::class)
@@ -118,6 +118,55 @@ class TapToPayScreenRecoveryInstrumentedTest {
         compose.onAllNodes(hasText(DECLINED, substring = true)).assertCountEquals(0)
     }
 
+    @Test
+    fun aReadyReaderSaysSoUnderTheFinishedSetupStep() {
+        show(state().copy(session = TerminalSessionState.Ready, setupLine = READER_READY))
+
+        compose.onAllNodes(hasText(READER_READY)).assertCountEquals(1)
+    }
+
+    @Test
+    fun anActivatedDeviceSaysSoUnderTheFinishedActivationStep() {
+        show(
+            state().copy(
+                session = TerminalSessionState.Ready,
+                setupLine = READER_READY,
+                activated = true,
+                activationLine = DEVICE_ACTIVATED,
+            ),
+        )
+
+        compose.onAllNodes(hasText(DEVICE_ACTIVATED)).assertCountEquals(1)
+    }
+
+    @Test
+    fun aSetupFailureShowsUnderTheFailedSetupStep() {
+        // The pair to the refused reader below: the same line, under a step that did fail.
+        show(
+            state().copy(
+                session = TerminalSessionState.Error,
+                failureReason = TerminalFailureReason.ServiceUnavailable,
+                setupLine = "✗ $SETUP_FAILED",
+            ),
+        )
+
+        compose.onAllNodes(hasText("✗ $SETUP_FAILED")).assertCountEquals(1)
+    }
+
+    @Test
+    fun aRefusedReaderIsNotReportedUnderTheFinishedSetupStep() {
+        // Every call the setup makes succeeds, so step 2 reads done, and the refusal is step 4's to report.
+        show(
+            state().copy(
+                session = TerminalSessionState.Error,
+                failureReason = TerminalFailureReason.DeviceIneligible,
+                setupLine = "✗ $SETUP_FAILED",
+            ),
+        )
+
+        compose.onAllNodes(hasText("✗ $SETUP_FAILED")).assertCountEquals(0)
+    }
+
     private fun control(text: String): SemanticsMatcher = hasText(text) and hasClickAction()
 
     private fun show(state: TapToPayUiState) {
@@ -148,5 +197,8 @@ class TapToPayScreenRecoveryInstrumentedTest {
         const val CHECK_TOKEN = "Check token endpoint"
         const val WARNING = "This payment may have gone through. Check before charging again."
         const val DECLINED = "The payment was declined."
+        const val READER_READY = "✓ Reader ready"
+        const val DEVICE_ACTIVATED = "✓ Device activated"
+        const val SETUP_FAILED = "Setup could not finish."
     }
 }

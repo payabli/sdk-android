@@ -82,6 +82,14 @@ fun TapToPayScreen(
     // While the screen offers recovery, the full setup is the way forward, so neither the setup button nor
     // Activate is offered beside it.
     val recovery = TerminalSteps.recovery(state.readiness, state.session, state.failureReason)
+    // Each shows under its step's controls, or in their place once the step is done and hides them.
+    val setupLine =
+        TerminalActionOutcome.stepLine(steps[1].status, state.setupLine) {
+            state.activationFailure.takeIf { state.setupAskedAgain }
+                ?: sessionFailureReason(state.session, state.failureReason, state.deviceFailure)
+        }
+    val activationLine =
+        TerminalActionOutcome.stepLine(steps[2].status, state.activationLine) { state.activationFailure.orEmpty() }
 
     DemoScreen(
         title = "Tap to Pay",
@@ -108,7 +116,7 @@ fun TapToPayScreen(
             )
         }
 
-        StepRow(index = 2, step = steps[1]) {
+        StepRow(index = 2, step = steps[1], notice = { OutcomeLine(setupLine) }) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
                 if (recovery == null) {
                     ProminentButton(
@@ -126,16 +134,11 @@ fun TapToPayScreen(
                     onCheck = actions.onProbeToken,
                     enabled = !state.isWorking,
                 )
-                OutcomeLine(
-                    TerminalActionOutcome.stepLine(steps[1].status, state.setupLine) {
-                        state.activationFailure.takeIf { state.setupAskedAgain }
-                            ?: sessionFailureReason(state.session, state.failureReason, state.deviceFailure)
-                    },
-                )
+                OutcomeLine(setupLine)
             }
         }
 
-        StepRow(index = 3, step = steps[2]) {
+        StepRow(index = 3, step = steps[2], notice = { OutcomeLine(activationLine) }) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
                 if (recovery == null) {
                     BorderedButton(
@@ -146,11 +149,7 @@ fun TapToPayScreen(
                     )
                     Caption("Payabli issues the code.")
                 }
-                OutcomeLine(
-                    TerminalActionOutcome.stepLine(steps[2].status, state.activationLine) {
-                        state.activationFailure.orEmpty()
-                    },
-                )
+                OutcomeLine(activationLine)
             }
         }
 

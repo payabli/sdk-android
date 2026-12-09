@@ -71,7 +71,7 @@ class TerminalStateTest {
 
     @Test
     fun `a step shows its own action's line`() {
-        listOf(StepStatus.Current, StepStatus.InProgress, StepStatus.Done, StepStatus.Failed).forEach { status ->
+        listOf(StepStatus.Current, StepStatus.InProgress, StepStatus.Failed).forEach { status ->
             assertEquals(
                 "$status",
                 "✗ The card was declined.",
@@ -82,6 +82,21 @@ class TerminalStateTest {
             "✓ Reader ready",
             TerminalActionOutcome.stepLine(StepStatus.Done, "✓ Reader ready") { "The session expired." },
         )
+    }
+
+    @Test
+    fun `a finished step drops a failure line, which belongs to the step that cannot happen`() {
+        // The reader refusal: every call the setup step makes succeeds, so it reads done, and its line is the ✗.
+        assertEquals("", TerminalActionOutcome.stepLine(StepStatus.Done, "✗ This device cannot take payments.") { "" })
+    }
+
+    @Test
+    fun `a blocked or skipped step shows no line`() {
+        listOf(StepStatus.Blocked, StepStatus.NotNeeded).forEach { status ->
+            listOf("✓ Reader ready", "✗ The card was declined.").forEach { own ->
+                assertEquals("$status $own", "", TerminalActionOutcome.stepLine(status, own) { "The session expired." })
+            }
+        }
     }
 
     @Test

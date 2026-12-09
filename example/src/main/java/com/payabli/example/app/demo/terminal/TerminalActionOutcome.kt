@@ -38,10 +38,10 @@ object TerminalActionOutcome {
         detail: String = "",
     ): String =
         when (action) {
-            TerminalAction.Initialize, TerminalAction.Reinitialize -> "✓ Reader ready"
-            TerminalAction.Activate -> "✓ Device activated"
-            TerminalAction.Charge -> "✓ Charged · txn $detail"
-            TerminalAction.Close -> "✓ Closed · txn $detail"
+            TerminalAction.Initialize, TerminalAction.Reinitialize -> "$SUCCEEDED Reader ready"
+            TerminalAction.Activate -> "$SUCCEEDED Device activated"
+            TerminalAction.Charge -> "$SUCCEEDED Charged · txn $detail"
+            TerminalAction.Close -> "$SUCCEEDED Closed · txn $detail"
         }
 
     /**
@@ -67,8 +67,9 @@ object TerminalActionOutcome {
         )
 
     /**
-     * The line under a step: its own action's last line, unless the step failed and that line does not say
-     * why, as when a session state change failed it.
+     * The line under a step: its own action's last line, or the session's reason when the step failed and that
+     * line does not say why. A finished step keeps only a success line, since a failure under it belongs to a
+     * later step, as a refused reader does; a blocked or skipped step shows none.
      *
      * @param status the step's status.
      * @param own the line the step's own action last left, or empty.
@@ -79,7 +80,14 @@ object TerminalActionOutcome {
         status: StepStatus,
         own: String,
         stateLine: () -> String,
-    ): String = if (status == StepStatus.Failed && !own.startsWith(FAILED)) stateLine() else own
+    ): String =
+        when (status) {
+            StepStatus.Failed -> if (own.startsWith(FAILED)) own else stateLine()
+            StepStatus.Done -> if (own.startsWith(SUCCEEDED)) own else ""
+            StepStatus.Blocked, StepStatus.NotNeeded -> ""
+            StepStatus.Current, StepStatus.InProgress -> own
+        }
 
+    private const val SUCCEEDED = "✓"
     private const val FAILED = "✗"
 }
