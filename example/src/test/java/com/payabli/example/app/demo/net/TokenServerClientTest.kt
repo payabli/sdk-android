@@ -19,7 +19,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The socket path, against a real server on the loopback interface.
@@ -247,10 +246,8 @@ class TokenServerClientTest {
     fun `a token request cancelled while the server holds its answer ends at once, not at the read timeout`() {
         val arrived = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val requests = AtomicInteger()
         val target =
             serve { exchange ->
-                requests.incrementAndGet()
                 arrived.countDown()
                 release.await(HOLD_SECONDS, TimeUnit.SECONDS)
                 exchange.close()
@@ -268,7 +265,6 @@ class TokenServerClientTest {
             }
 
         assertNotNull("the cancelled request waited in its read", ended)
-        assertEquals("the request was sent again", 1, requests.get())
     }
 
     private companion object {

@@ -4,6 +4,7 @@ import com.payabli.example.app.demo.config.TokenServerTarget
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -14,6 +15,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
@@ -88,12 +90,12 @@ class TokenServerClient(
     /**
      * Posts [body] as JSON to [path] on the token server and returns what it answered, parsing nothing.
      *
-     * Never throws: an address that is not http, a port out of range and a refused connection are each
-     * [JsonPostResult.Unreachable].
+     * Throws only the caller's cancellation: an address that is not http, a port out of range, a refused connection
+     * and an answer not complete by the deadline are each [JsonPostResult.Unreachable].
      *
      * @param path the route from the server's root, such as `/payabli/activation-code`.
      * @param body the request body.
-     * @param timeoutMillis the connect timeout and the read timeout, each.
+     * @param timeoutMillis the read timeout. The connect timeout is at most 5 s, and the call ends after both.
      * @return the status and body the server answered with, or why nothing answered.
      */
     internal suspend fun postJson(
@@ -108,7 +110,9 @@ class TokenServerClient(
                 if (opened !is HttpURLConnection) {
                     return@withContext JsonPostResult.Unreachable("$url is not an http or https address.")
                 }
-                opened.exchangeCancellably { it.postedJson(body, timeoutMillis) }
+                val connectMillis = minOf(TIMEOUT_MILLIS, timeoutMillis)
+                val deadline = Deadline(connectMillis.toLong() + timeoutMillis)
+                opened.exchangeCancellably { it.postedJson(body, connectMillis, timeoutMillis, deadline) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: IOException) {
@@ -123,23 +127,27 @@ class TokenServerClient(
      * Sends [body] as JSON and reads the answer, blocking.
      *
      * @param body the request body.
-     * @param timeoutMillis the connect timeout and the read timeout, each.
+     * @param connectMillis the connect timeout.
+     * @param readMillis the read timeout.
+     * @param deadline when the whole exchange must have ended.
      * @return the status and the body, empty when there is none or it is over the limit.
      */
     private fun HttpURLConnection.postedJson(
         body: JsonObject,
-        timeoutMillis: Int,
+        connectMillis: Int,
+        readMillis: Int,
+        deadline: Deadline,
     ): JsonPostResult {
         requestMethod = "POST"
-        connectTimeout = timeoutMillis
-        readTimeout = timeoutMillis
+        connectTimeout = connectMillis
+        readTimeout = readMillis
         doOutput = true
         setRequestProperty("Content-Type", "application/json")
         outputStream.use { it.write(json.encodeToString(JsonObject.serializer(), body).toByteArray()) }
         val status = responseCode
         // `errorStream` is null when a failing status carries no body.
         val stream = if (status in SUCCESS_RANGE) inputStream else errorStream
-        return JsonPostResult.Answered(status, stream?.use { readBounded(it) }.orEmpty())
+        return JsonPostResult.Answered(status, stream?.use { readBounded(it, deadline) }.orEmpty())
     }
 
     /**
@@ -154,13 +162,36 @@ class TokenServerClient(
         val disconnectOnce = { if (disconnected.compareAndSet(false, true)) disconnect() }
         val outcome =
             suspendCancellableCoroutine { continuation ->
-                continuation.invokeOnCancellation { disconnectOnce() }
+                // Off the cancelling thread, which is the main thread when a screen goes away.
+                continuation.invokeOnCancellation { ioDispatcher.asExecutor().execute { disconnectOnce() } }
+                if (!continuation.isActive) return@suspendCancellableCoroutine
                 val result = runCatching { exchange(this) }
                 disconnectOnce()
                 // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
                 continuation.resume(result)
             }
         return outcome.getOrThrow()
+    }
+
+    /**
+     * When an exchange must have ended. A read timeout restarts with every byte, so a server sending one now and then
+     * never reaches it; the body's read loop checks this instead.
+     *
+     * @param budgetMillis how long the exchange may take, from now.
+     */
+    private class Deadline(
+        private val budgetMillis: Long,
+    ) {
+        private val endsAt = System.nanoTime() + budgetMillis * NANOS_PER_MILLI
+
+        /** Throws once the budget is spent, as a timeout, which the callers report as unreachable. */
+        fun check() {
+            if (System.nanoTime() - endsAt > 0) {
+                throw SocketTimeoutException(
+                    "The token server sent no complete answer within ${budgetMillis / MILLIS_PER_SECOND} s.",
+                )
+            }
+        }
     }
 
     private suspend fun request(
@@ -180,7 +211,8 @@ class TokenServerClient(
                         "$url is not an http or https address.",
                     )
                 }
-                opened.exchangeCancellably { outcomeOf(it.prepared(method), onSuccess) }
+                val deadline = Deadline(REQUEST_DEADLINE_MILLIS)
+                opened.exchangeCancellably { outcomeOf(it.prepared(method), onSuccess, deadline) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: IOException) {
@@ -218,11 +250,12 @@ class TokenServerClient(
     private fun outcomeOf(
         connection: HttpURLConnection,
         onSuccess: (String) -> TokenServerProbe,
+        deadline: Deadline,
     ): TokenServerProbe {
         val code = connection.responseCode
         if (code !in SUCCESS_RANGE) return TokenServerProbe.HttpStatus(code)
         val body =
-            connection.inputStream.use { readBounded(it) }
+            connection.inputStream.use { readBounded(it, deadline) }
                 ?: return TokenServerProbe.Malformed("the body was over $MAX_BODY_BYTES bytes")
         return onSuccess(body)
     }
@@ -232,15 +265,20 @@ class TokenServerClient(
      * Hand-rolled because `InputStream.readNBytes` is API 33, above this module's floor.
      *
      * @param stream the response body.
+     * @param deadline when the exchange must have ended, checked after each read.
      * @return the body as UTF-8 text, or null when it is over the limit.
      */
-    private fun readBounded(stream: InputStream): String? {
+    private fun readBounded(
+        stream: InputStream,
+        deadline: Deadline,
+    ): String? {
         val sink = ByteArrayOutputStream()
         val buffer = ByteArray(READ_CHUNK_BYTES)
         var total = 0
         while (true) {
             val read = stream.read(buffer)
             if (read < 0) break
+            deadline.check()
             total += read
             if (total > MAX_BODY_BYTES) return null
             sink.write(buffer, 0, read)
@@ -250,6 +288,9 @@ class TokenServerClient(
 
     private companion object {
         const val TIMEOUT_MILLIS = 5_000
+        const val REQUEST_DEADLINE_MILLIS = 2L * TIMEOUT_MILLIS
+        const val MILLIS_PER_SECOND = 1_000L
+        const val NANOS_PER_MILLI = 1_000_000L
         const val MAX_BODY_BYTES = 64 * 1024
         const val READ_CHUNK_BYTES = 8 * 1024
         val SUCCESS_RANGE = 200..299

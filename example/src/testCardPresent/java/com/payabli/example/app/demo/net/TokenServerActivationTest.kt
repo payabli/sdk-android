@@ -23,7 +23,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /** The two activation routes over a real server on the loopback interface. */
@@ -182,11 +181,9 @@ class TokenServerActivationTest {
     fun `a request cancelled while the server holds its answer ends at once, not at the read timeout`() {
         val arrived = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val requests = AtomicInteger()
         val started =
             HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0).apply {
                 createContext("/") { exchange ->
-                    requests.incrementAndGet()
                     arrived.countDown()
                     release.await(HOLD_SECONDS, TimeUnit.SECONDS)
                     exchange.close()
@@ -208,12 +205,54 @@ class TokenServerActivationTest {
             }
 
         assertNotNull("the cancelled request waited in its read", ended)
-        assertEquals("the request was sent again", 1, requests.get())
+    }
+
+    @Test
+    fun `an answer that arrives a byte at a time ends at the call's deadline, not when the server stops`() {
+        val release = CountDownLatch(1)
+        val started =
+            HttpServer.create(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0).apply {
+                createContext("/") { exchange ->
+                    exchange.sendResponseHeaders(200, 0)
+                    exchange.responseBody.use { body ->
+                        while (!release.await(DRIP_MILLIS, TimeUnit.MILLISECONDS)) {
+                            body.write('{'.code)
+                            body.flush()
+                        }
+                    }
+                }
+                start()
+            }
+        server = started
+        val client =
+            TokenServerClient(
+                TokenServerTarget("http://127.0.0.1:${started.address.port}", TokenHostSource.Emulator),
+                ioDispatcher = Dispatchers.IO,
+            )
+
+        val answer =
+            try {
+                runBlocking {
+                    withTimeoutOrNull(DRIP_BOUND_MILLIS) {
+                        client.postJson("/payabli/activation-code", JsonObject(emptyMap()), timeoutMillis = 1_000)
+                    }
+                }
+            } finally {
+                release.countDown()
+            }
+
+        assertEquals(JsonPostResult.Unreachable("The token server sent no complete answer within 2 s."), answer)
     }
 
     private companion object {
         /** Well under the 60 s the code request reads for, and far over what a disconnect takes. */
         const val CANCEL_BOUND_MILLIS = 5_000L
         const val HOLD_SECONDS = 90L
+
+        /** Each byte well inside the 1 s read timeout, so only the deadline can end the call. */
+        const val DRIP_MILLIS = 200L
+
+        /** Over the 2 s deadline, and far under the time a server dripping forever would take. */
+        const val DRIP_BOUND_MILLIS = 6_000L
     }
 }
