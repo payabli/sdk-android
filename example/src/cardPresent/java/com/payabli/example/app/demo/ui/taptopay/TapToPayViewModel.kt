@@ -211,18 +211,19 @@ class TapToPayViewModel(
     }
 
     /**
-     * Sets the terminal up once a code is accepted. A failure here is the setup step's, never the activation's:
-     * the code is spent the moment it is accepted, so reporting the activation as refused would send someone to
-     * spend a code that no longer exists.
+     * Sets the terminal up once a code is accepted, and writes the setup step's line either way. A failure here is
+     * the setup step's, never the activation's: the code is spent once accepted, so reporting the activation as
+     * refused would send someone to spend a code that no longer exists.
      */
     private suspend fun setUpAfterActivation() {
-        terminal.initialize().onFailure { failure ->
-            _uiState.update {
-                it.copy(
-                    setupLine = TerminalActionOutcome.failure(failure),
-                    log = it.log.add("${TerminalAction.Initialize.step} failed · ${failureEventDetail(failure)}"),
-                )
-            }
+        val result = terminal.initialize()
+        val failureLine =
+            result.exceptionOrNull()?.let { "${TerminalAction.Initialize.step} failed · ${failureEventDetail(it)}" }
+        _uiState.update {
+            it.copy(
+                setupLine = TerminalActionOutcome.from(TerminalAction.Initialize, result.map { "" }),
+                log = failureLine?.let(it.log::add) ?: it.log,
+            )
         }
     }
 

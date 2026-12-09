@@ -566,6 +566,18 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `the setup an accepted activation runs says the reader is ready under the setup step`() =
+        runTest {
+            // A screen opened over a device already waiting for a code has run no setup of its own.
+            val viewModel = model(ScriptedTerminal())
+
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+
+            assertEquals("✓ Reader ready", viewModel.uiState.value.setupLine)
+        }
+
+    @Test
     fun `a setup that fails after an accepted activation writes its line to the log and to the setup step`() =
         runTest {
             val terminal = ScriptedTerminal(setup = Result.failure(coded("3016")))
