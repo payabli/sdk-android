@@ -860,14 +860,14 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `the switch turned on during a typed activation runs the automatic path once it ends`() =
+    fun `the switch turned on during a typed activation fetches nothing once it is refused`() =
         runTest {
             val terminal =
                 PendingDeviceTerminal(
                     refusal = TerminalFailure("That code was refused", RuntimeException()),
                     activationHold = CompletableDeferred(),
                 )
-            val activation = FakeTokenServerActivation(code = CompletableDeferred())
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("123456"))
             val setting = AutomaticActivationSetting(initial = false)
             val viewModel = model(terminal, automatic = false, activation = activation, setting = setting)
             terminal.startPending()
@@ -878,8 +878,68 @@ class TapToPayViewModelTest {
             assertTrue("fetched while the typed code was being sent", activation.issuedFor.isEmpty())
             terminal.activationHold?.complete(Unit)
 
-            assertEquals(listOf(PENDING_ID), activation.issuedFor)
-            activation.code.complete(TokenServerCodeAnswer.NoCode("HTTP 404"))
+            assertTrue("fetched a code after one was sent for the id", activation.issuedFor.isEmpty())
+            assertEquals(listOf("123456"), terminal.activationCodes)
+            assertTrue("the sheet closed on the refusal", viewModel.uiState.value.isActivationOpen)
+        }
+
+    @Test
+    fun `with the switch on, a refused code is not sent again when the switch goes off and on`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("That code was refused", RuntimeException()))
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val setting = AutomaticActivationSetting(initial = true)
+            val viewModel = model(terminal, automatic = true, activation = activation, setting = setting)
+            terminal.startPending()
+            assertTrue(viewModel.uiState.value.isActivationOpen)
+
+            setting.setEnabled(false)
+            assertEquals("the switch turned off did not report the id", listOf(PENDING_ID), activation.reportedFor)
+            setting.setEnabled(true)
+            viewModel.openActivation()
+
+            assertEquals("fetched the refused code again", listOf(PENDING_ID), activation.issuedFor)
+            assertEquals("sent the refused code again", listOf("012345"), terminal.activationCodes)
+            assertEquals("Waiting for the activation code", viewModel.uiState.value.activationPath)
+        }
+
+    @Test
+    fun `a typed code refused on a still pending session stops the automatic step the switch turns on`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("That code was refused", RuntimeException()))
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("123456"))
+            val setting = AutomaticActivationSetting(initial = false)
+            val viewModel = model(terminal, automatic = false, activation = activation, setting = setting)
+            terminal.startPending()
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+
+            setting.setEnabled(true)
+
+            assertTrue("fetched a code after one was sent for the id", activation.issuedFor.isEmpty())
+            assertEquals(listOf("123456"), terminal.activationCodes)
+        }
+
+    @Test
+    fun `a refused code is not sent again by the next screen when the switch goes off and on`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("That code was refused", RuntimeException()))
+            val shared = PendingActivationPlan()
+            val setting = AutomaticActivationSetting(initial = true)
+            val first = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val gone = model(terminal, automatic = true, plan = shared, activation = first, setting = setting)
+            terminal.startPending()
+            assertEquals(listOf("012345"), terminal.activationCodes)
+            gone.viewModelScope.cancel()
+
+            val second = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val next = model(terminal, automatic = true, plan = shared, activation = second, setting = setting)
+            setting.setEnabled(false)
+            setting.setEnabled(true)
+            next.openActivation()
+
+            assertTrue("the next screen fetched the refused code again", second.issuedFor.isEmpty())
+            assertEquals("sent the refused code again", listOf("012345"), terminal.activationCodes)
         }
 
     @Test

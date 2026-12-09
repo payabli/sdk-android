@@ -230,6 +230,8 @@ class TapToPayViewModel(
         val entry = _uiState.value.codeEntry
         if (!entry.isComplete || !claim(TerminalAction.Activate)) return
         _uiState.update { it.copy(codeEntry = ActivationCodeEntry.of(""), sheetMessage = "") }
+        // A typed code is usually the token server's own, which it issues again while that code is valid.
+        terminal.activationId()?.let(activationPlan::codeSent)
         viewModelScope.launch {
             val result = terminal.activateDevice(entry.digits).map { "device activated" }
             record(TerminalAction.Activate, result)
@@ -359,6 +361,7 @@ class TapToPayViewModel(
         if (!ActivationCodeEntry.isCode(code)) {
             return askForCode("✗ The token server's code is not six digits, so it was not sent")
         }
+        activationPlan.codeSent(step.activationId)
         val result = terminal.activateDevice(code).map { "device activated" }
         record(TerminalAction.Activate, result)
         val failure = result.exceptionOrNull()

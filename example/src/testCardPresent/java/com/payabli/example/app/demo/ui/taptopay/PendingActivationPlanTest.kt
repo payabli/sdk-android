@@ -223,4 +223,53 @@ class PendingActivationPlanTest {
             assertFalse(step.toString(), step.toString().contains("id-0001"))
         }
     }
+
+    @Test
+    fun `no trigger fetches a code for an id a code was sent for, whatever the switch did since`() {
+        step("id-1", automatic = true)
+        plan.codeSent("id-1")
+        assertEquals(Step.ReportActivationId("id-1"), step("id-1", automatic = false, trigger = Trigger.SwitchChanged))
+        plan.interrupted(Step.ActivateAutomatically("id-1"))
+
+        for (trigger in Trigger.entries) {
+            assertNull(trigger.name, step("id-1", automatic = true, trigger = trigger))
+        }
+    }
+
+    @Test
+    fun `a code sent while the switch is off stops the automatic step turned on after it`() {
+        step("id-1", automatic = false)
+        plan.codeSent("id-1")
+
+        assertNull(step("id-1", automatic = true, trigger = Trigger.SwitchChanged))
+    }
+
+    @Test
+    fun `a code sent for one id does not stop the automatic step for another`() {
+        plan.codeSent("id-1")
+
+        assertEquals(Step.ActivateAutomatically("id-2"), step("id-2", automatic = true))
+    }
+
+    @Test
+    fun `a setup that answers a refusal for setup lets the automatic step run for the id again`() {
+        step("id-1", automatic = false)
+        plan.codeSent("id-1")
+        plan.setupAsked("id-1")
+        plan.setupAnswered()
+
+        assertEquals(
+            Step.ActivateAutomatically("id-1"),
+            step("id-1", automatic = true, trigger = Trigger.SwitchChanged),
+        )
+    }
+
+    @Test
+    fun `an activation or setup that asked for no setup keeps a sent code's id stopped`() {
+        step("id-1", automatic = false)
+        plan.codeSent("id-1")
+        plan.setupAnswered()
+
+        assertNull(step("id-1", automatic = true, trigger = Trigger.SwitchChanged))
+    }
 }

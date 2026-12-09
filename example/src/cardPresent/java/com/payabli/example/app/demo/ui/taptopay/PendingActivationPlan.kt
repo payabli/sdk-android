@@ -3,7 +3,7 @@ package com.payabli.example.app.demo.ui.taptopay
 /**
  * What the Tap to Pay screen does for a session waiting for an activation code, once per activation ID and mode, from
  * the main thread. A failed report or a step cut off before any answer runs again, turning the switch acts in the new
- * mode, and nothing runs for an ID a refusal sent back to setup.
+ * mode, nothing runs for an ID sent back to setup, and nothing is fetched for an ID a code was sent for.
  */
 class PendingActivationPlan {
     /** What to run. */
@@ -47,6 +47,7 @@ class PendingActivationPlan {
     private var failedReportId: String? = null
     private var interruptedStep: Step? = null
     private var setupAskedId: String? = null
+    private var codeSentId: String? = null
 
     /**
      * Decides what to run, and records it as run.
@@ -63,6 +64,7 @@ class PendingActivationPlan {
     ): Step? {
         val activationId = pendingActivationId ?: return null
         if (waitsForSetup(activationId)) return null
+        if (activatesAutomatically && activationId == codeSentId) return null
         val next =
             when (activatesAutomatically) {
                 true -> Step.ActivateAutomatically(activationId)
@@ -108,8 +110,22 @@ class PendingActivationPlan {
         setupAskedId = activationId
     }
 
-    /** Records that a setup, or an activation that did not ask for one, has ended, so steps run again. */
+    /**
+     * Records that a code is being sent for [activationId], typed or fetched, so the automatic step never runs for it
+     * again. The token server answers with the same code while it is valid, and each refusal spends an attempt.
+     *
+     * @param activationId the session's activation ID when the code is sent.
+     */
+    fun codeSent(activationId: String) {
+        codeSentId = activationId
+    }
+
+    /**
+     * Records that a setup, or an activation that did not ask for one, has ended, so steps run again. A setup that
+     * answers a refusal for setup starts a new wait, so a code sent before it no longer stops the automatic step.
+     */
     fun setupAnswered() {
+        if (setupAskedId != null && setupAskedId == codeSentId) codeSentId = null
         setupAskedId = null
     }
 
