@@ -5,8 +5,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -112,7 +115,7 @@ class TokenServerClient(
                 }
                 val connectMillis = minOf(TIMEOUT_MILLIS, timeoutMillis)
                 val deadline = Deadline(connectMillis.toLong() + timeoutMillis)
-                opened.exchangeCancellably { it.postedJson(body, connectMillis, timeoutMillis, deadline) }
+                opened.exchangeCancellably(deadline) { it.postedJson(body, connectMillis, timeoutMillis, deadline) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: IOException) {
@@ -151,48 +154,63 @@ class TokenServerClient(
     }
 
     /**
-     * Runs [exchange] on this connection and disconnects it a single time: when [exchange] ends, or as soon as the
-     * caller is cancelled. Cancelling alone leaves a blocked read waiting for its timeout, and disconnecting makes it
+     * Runs [exchange] on this connection and disconnects it a single time: when [exchange] ends, as soon as the caller
+     * is cancelled, or when [deadline] runs out. A blocked read outlives a cancellation, and disconnecting makes it
      * throw.
      *
+     * @param deadline when the whole exchange must have ended, headers included.
      * @param exchange the blocking write and read.
-     * @return what [exchange] returned. It throws what [exchange] threw, or a cancellation once the caller is gone.
+     * @return what [exchange] returned. It throws what [exchange] threw, a [SocketTimeoutException] at the deadline,
+     *   or a cancellation once the caller is gone.
      */
-    private suspend fun <T> HttpURLConnection.exchangeCancellably(exchange: (HttpURLConnection) -> T): T {
+    private suspend fun <T> HttpURLConnection.exchangeCancellably(
+        deadline: Deadline,
+        exchange: (HttpURLConnection) -> T,
+    ): T {
         val disconnected = AtomicBoolean(false)
         val disconnectOnce = { if (disconnected.compareAndSet(false, true)) disconnect() }
         val outcome =
-            suspendCancellableCoroutine { continuation ->
-                // Off the cancelling thread, which is the main thread when a screen goes away.
-                continuation.invokeOnCancellation { ioDispatcher.asExecutor().execute { disconnectOnce() } }
-                if (!continuation.isActive) return@suspendCancellableCoroutine
-                val result = runCatching { exchange(this) }
-                disconnectOnce()
-                // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
-                continuation.resume(result)
+            withTimeoutOrNull(deadline.budgetMillis) {
+                suspendCancellableCoroutine { continuation ->
+                    // Off the cancelling thread, which is the main thread when a screen goes away.
+                    continuation.invokeOnCancellation { ioDispatcher.asExecutor().execute { disconnectOnce() } }
+                    if (!continuation.isActive) return@suspendCancellableCoroutine
+                    val result = runCatching { exchange(this@exchangeCancellably) }
+                    disconnectOnce()
+                    // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
+                    continuation.resume(result)
+                }
             }
+        if (outcome == null) {
+            // The caller's own cancellation wins over reporting the deadline.
+            currentCoroutineContext().ensureActive()
+            throw deadline.expired()
+        }
         return outcome.getOrThrow()
     }
 
     /**
      * When an exchange must have ended. A read timeout restarts with every byte, so a server sending one now and then
-     * never reaches it; the body's read loop checks this instead.
+     * never reaches it. The exchange disconnects at this deadline, and the body's read loop checks it too, since a
+     * disconnect can wait for a read in progress to return.
      *
      * @param budgetMillis how long the exchange may take, from now.
      */
     private class Deadline(
-        private val budgetMillis: Long,
+        val budgetMillis: Long,
     ) {
         private val endsAt = System.nanoTime() + budgetMillis * NANOS_PER_MILLI
 
         /** Throws once the budget is spent, as a timeout, which the callers report as unreachable. */
         fun check() {
-            if (System.nanoTime() - endsAt > 0) {
-                throw SocketTimeoutException(
-                    "The token server sent no complete answer within ${budgetMillis / MILLIS_PER_SECOND} s.",
-                )
-            }
+            if (System.nanoTime() - endsAt > 0) throw expired()
         }
+
+        /** The timeout the callers report as unreachable. */
+        fun expired(): SocketTimeoutException =
+            SocketTimeoutException(
+                "The token server sent no complete answer within ${budgetMillis / MILLIS_PER_SECOND} s.",
+            )
     }
 
     private suspend fun request(
@@ -213,7 +231,7 @@ class TokenServerClient(
                     )
                 }
                 val deadline = Deadline(REQUEST_DEADLINE_MILLIS)
-                opened.exchangeCancellably { outcomeOf(it.prepared(method), onSuccess, deadline) }
+                opened.exchangeCancellably(deadline) { outcomeOf(it.prepared(method), onSuccess, deadline) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: IOException) {

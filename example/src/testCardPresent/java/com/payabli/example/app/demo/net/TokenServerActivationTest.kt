@@ -21,9 +21,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /** The two activation routes over a real server on the loopback interface. */
 class TokenServerActivationTest {
@@ -208,6 +210,44 @@ class TokenServerActivationTest {
     }
 
     @Test
+    fun `headers that arrive a byte at a time end at the call's deadline, not when the server stops`() {
+        val release = CountDownLatch(1)
+        val listener = ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))
+        val dripping =
+            thread(isDaemon = true) {
+                listener.accept().use { socket ->
+                    socket.getInputStream().read(ByteArray(READ_REQUEST_BYTES))
+                    val out = socket.getOutputStream()
+                    out.write("HTTP/1.1 200 OK\r\nX-Slow: ".toByteArray())
+                    while (!release.await(DRIP_MILLIS, TimeUnit.MILLISECONDS)) {
+                        out.write('a'.code)
+                        out.flush()
+                    }
+                }
+            }
+        val client =
+            TokenServerClient(
+                TokenServerTarget("http://127.0.0.1:${listener.localPort}", TokenHostSource.Emulator),
+                ioDispatcher = Dispatchers.IO,
+            )
+
+        val answer =
+            try {
+                runBlocking {
+                    withTimeoutOrNull(DRIP_BOUND_MILLIS) {
+                        client.postJson("/payabli/activation-code", JsonObject(emptyMap()), timeoutMillis = 1_000)
+                    }
+                }
+            } finally {
+                release.countDown()
+                listener.close()
+                dripping.join(DRIP_BOUND_MILLIS)
+            }
+
+        assertEquals(JsonPostResult.Unreachable("The token server sent no complete answer within 2 s."), answer)
+    }
+
+    @Test
     fun `an answer that arrives a byte at a time ends at the call's deadline, not when the server stops`() {
         val release = CountDownLatch(1)
         val started =
@@ -254,5 +294,8 @@ class TokenServerActivationTest {
 
         /** Over the 2 s deadline, and far under the time a server dripping forever would take. */
         const val DRIP_BOUND_MILLIS = 6_000L
+
+        /** Enough for the whole request, which the dripping server reads once and ignores. */
+        const val READ_REQUEST_BYTES = 8 * 1024
     }
 }
