@@ -115,7 +115,9 @@ class TokenServerClient(
                 }
                 val connectMillis = minOf(TIMEOUT_MILLIS, timeoutMillis)
                 val deadline = Deadline(connectMillis.toLong() + timeoutMillis)
-                opened.exchangeCancellably(deadline) { it.postedJson(body, connectMillis, timeoutMillis, deadline) }
+                opened.exchangeCancellably(deadline, { forJson(connectMillis, timeoutMillis) }) {
+                    it.postedJson(body, deadline)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: IOException) {
@@ -127,25 +129,33 @@ class TokenServerClient(
         }
 
     /**
-     * Sends [body] as JSON and reads the answer, blocking.
+     * Sets this connection up to post JSON.
      *
-     * @param body the request body.
      * @param connectMillis the connect timeout.
      * @param readMillis the read timeout.
-     * @param deadline when the whole exchange must have ended.
-     * @return the status and the body, empty when there is none or it is over the limit.
      */
-    private fun HttpURLConnection.postedJson(
-        body: JsonObject,
+    private fun HttpURLConnection.forJson(
         connectMillis: Int,
         readMillis: Int,
-        deadline: Deadline,
-    ): JsonPostResult {
+    ) {
         requestMethod = "POST"
         connectTimeout = connectMillis
         readTimeout = readMillis
         doOutput = true
         setRequestProperty("Content-Type", "application/json")
+    }
+
+    /**
+     * Sends [body] as JSON on this connection, set up by [forJson], and reads the answer, blocking.
+     *
+     * @param body the request body.
+     * @param deadline when the whole exchange must have ended.
+     * @return the status and the body, empty when there is none or it is over the limit.
+     */
+    private fun HttpURLConnection.postedJson(
+        body: JsonObject,
+        deadline: Deadline,
+    ): JsonPostResult {
         outputStream.use { it.write(json.encodeToString(JsonObject.serializer(), body).toByteArray()) }
         val status = responseCode
         // `errorStream` is null when a failing status carries no body.
@@ -159,12 +169,14 @@ class TokenServerClient(
      * throw.
      *
      * @param deadline when the whole exchange must have ended, headers included.
+     * @param configure sets the connection up before it connects.
      * @param exchange the blocking write and read.
      * @return what [exchange] returned. It throws what [exchange] threw, a [SocketTimeoutException] at the deadline,
      *   or a cancellation once the caller is gone.
      */
     private suspend fun <T> HttpURLConnection.exchangeCancellably(
         deadline: Deadline,
+        configure: HttpURLConnection.() -> Unit,
         exchange: (HttpURLConnection) -> T,
     ): T {
         val disconnected = AtomicBoolean(false)
@@ -172,10 +184,19 @@ class TokenServerClient(
         val outcome =
             withTimeoutOrNull(deadline.budgetMillis) {
                 suspendCancellableCoroutine { continuation ->
-                    // Off the cancelling thread, which is the main thread when a screen goes away.
-                    continuation.invokeOnCancellation { ioDispatcher.asExecutor().execute { disconnectOnce() } }
-                    if (!continuation.isActive) return@suspendCancellableCoroutine
-                    val result = runCatching { exchange(this@exchangeCancellably) }
+                    val result =
+                        runCatching {
+                            configure()
+                            connect()
+                            // Armed once connected, since a disconnect before then does nothing, and run off the
+                            // cancelling thread, which is the main thread when a screen goes away. A caller already
+                            // gone has it run at once, and nothing is sent.
+                            continuation.invokeOnCancellation {
+                                ioDispatcher.asExecutor().execute { disconnectOnce() }
+                            }
+                            if (!continuation.isActive) throw CancellationException("The caller went away.")
+                            exchange(this@exchangeCancellably)
+                        }
                     disconnectOnce()
                     // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
                     continuation.resume(result)
@@ -231,7 +252,10 @@ class TokenServerClient(
                     )
                 }
                 val deadline = Deadline(REQUEST_DEADLINE_MILLIS)
-                opened.exchangeCancellably(deadline) { outcomeOf(it.prepared(method), onSuccess, deadline) }
+                opened.exchangeCancellably(
+                    deadline,
+                    { prepare(method) },
+                ) { outcomeOf(it.sent(method), onSuccess, deadline) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: IOException) {
@@ -254,16 +278,17 @@ class TokenServerClient(
         }
 
     /** Configured and, for a POST, sent: the flag is what makes `HttpURLConnection` send at all. */
-    private fun HttpURLConnection.prepared(method: String): HttpURLConnection =
+    private fun HttpURLConnection.prepare(method: String) {
+        requestMethod = method
+        connectTimeout = TIMEOUT_MILLIS
+        readTimeout = TIMEOUT_MILLIS
+        doOutput = method == "POST"
+    }
+
+    private fun HttpURLConnection.sent(method: String): HttpURLConnection =
         apply {
-            requestMethod = method
-            connectTimeout = TIMEOUT_MILLIS
-            readTimeout = TIMEOUT_MILLIS
-            if (method == "POST") {
-                // The server accepts an empty body on this route.
-                doOutput = true
-                outputStream.use { it.write(ByteArray(0)) }
-            }
+            // The server accepts an empty body on this route.
+            if (method == "POST") outputStream.use { it.write(ByteArray(0)) }
         }
 
     private fun outcomeOf(
