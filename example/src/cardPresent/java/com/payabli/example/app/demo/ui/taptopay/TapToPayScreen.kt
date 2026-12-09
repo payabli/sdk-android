@@ -339,7 +339,8 @@ private fun ActivityBlock(
 
 /**
  * Half height, with the activation ID, six digit boxes over one field, and the line under them. **Get activation
- * code** shows while the boxes are empty, **Activate** once there are digits. Dismissible while an activation runs.
+ * code** shows while the boxes are empty and there is an activation ID, **Activate** otherwise. Dismissible while an
+ * activation runs.
  *
  * @param state what the sheet shows.
  * @param actions what its controls call.
