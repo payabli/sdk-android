@@ -164,15 +164,14 @@ class TokenServerClient(
     }
 
     /**
-     * Runs [exchange] on this connection and disconnects it a single time: when [exchange] ends, as soon as the caller
-     * is cancelled, or when [deadline] runs out. A blocked read outlives a cancellation, and disconnecting makes it
-     * throw.
+     * Runs [exchange] and disconnects a single time: when it ends, when the caller is cancelled, or at [deadline]. A
+     * blocked read outlives a cancellation, and disconnecting makes it throw.
      *
      * @param deadline when the whole exchange must have ended, headers included.
      * @param configure sets the connection up before it connects.
      * @param exchange the blocking write and read.
-     * @return what [exchange] returned. It throws what [exchange] threw, a [SocketTimeoutException] at the deadline,
-     *   or a cancellation once the caller is gone.
+     * @return what [exchange] returned. Throws what it threw, a [SocketTimeoutException] at the deadline, or a
+     *   cancellation once the caller is gone.
      */
     private suspend fun <T> HttpURLConnection.exchangeCancellably(
         deadline: Deadline,
