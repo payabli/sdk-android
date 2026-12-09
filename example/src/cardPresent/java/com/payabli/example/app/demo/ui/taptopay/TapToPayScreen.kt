@@ -172,7 +172,7 @@ fun TapToPayScreen(
             notice = { if (state.chargeWarns) OutcomeLine(state.chargeFailure.orEmpty()) },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(Dimens.ItemSpacing)) {
-                PaymentBlock(state, actions.onAmountChange, actions.onCharge)
+                PaymentBlock(state, offersSetup = recovery == null, actions.onAmountChange, actions.onCharge)
                 // A failed charge step always reads the session too: an ineligible landing outranks the
                 // charge's own outcome, since the landing is the current failure.
                 OutcomeLine(
@@ -228,6 +228,7 @@ private fun OutcomeLine(text: String) {
 @Composable
 private fun PaymentBlock(
     state: TapToPayUiState,
+    offersSetup: Boolean,
     onAmountChange: (String) -> Unit,
     onCharge: () -> Unit,
 ) {
@@ -251,7 +252,8 @@ private fun PaymentBlock(
             onClick = onCharge,
             enabled = !state.isWorking && state.isReady,
         )
-        if (!state.isReady && !state.session.isCharging) {
+        // Beside Recovery the setup button is hidden, and the full setup is the way forward.
+        if (offersSetup && !state.isReady && !state.session.isCharging) {
             Caption("Set up the terminal first. Charging needs a prepared reader.")
         }
     }

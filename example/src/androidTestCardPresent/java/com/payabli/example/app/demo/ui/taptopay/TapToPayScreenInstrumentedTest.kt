@@ -72,6 +72,8 @@ class TapToPayScreenInstrumentedTest {
 
             assertEquals("$reason", 1, compose.onAllNodes(control(RUN_FULL_SETUP) and isEnabled()).count())
             assertEquals("$reason", 0, compose.onAllNodes(control(SET_UP)).count())
+            // Nor does step 4 send anyone to the setup button it hides.
+            assertEquals("$reason", 0, compose.onAllNodes(hasText(SET_UP_FIRST, substring = true)).count())
         }
     }
 
@@ -370,6 +372,7 @@ class TapToPayScreenInstrumentedTest {
         const val CHARGED = "✓ Charged · txn demo-txn-0001"
         const val CLOSED = "✓ Closed · txn demo-txn-0001"
         const val FLAGS = 5
+        const val SET_UP_FIRST = "Set up the terminal first"
         val FORWARD = listOf(SET_UP, ACTIVATE, "Charge", RUN_FULL_SETUP)
     }
 }
