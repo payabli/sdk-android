@@ -134,7 +134,7 @@ class TapToPayViewModel(
         }
         viewModelScope.launch {
             terminal.sessionState.collect { state ->
-                _uiState.update { it.copy(session = state) }
+                _uiState.update { it.withSession(state) }
                 evaluate(PendingActivationPlan.Trigger.SessionChanged)
             }
         }
@@ -594,6 +594,19 @@ class TapToPayViewModel(
                 else -> activationPlan.setupAnswered(setUp = action.setsUp)
             }
         }
+    }
+
+    /**
+     * This state over [session]. A line saying a code is awaited or being fetched goes once the session stops waiting
+     * for one, since whatever ended the wait names its own path.
+     *
+     * @param session the terminal's session state.
+     * @return the state with [session].
+     */
+    private fun TapToPayUiState.withSession(session: TerminalSessionState): TapToPayUiState {
+        val awaitsCode = activationPath == PATH_WAITING || activationPath == PATH_FETCHING
+        val ended = awaitsCode && session != TerminalSessionState.PendingActivation
+        return copy(session = session, activationPath = if (ended) "" else activationPath)
     }
 
     companion object {

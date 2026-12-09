@@ -1168,6 +1168,7 @@ class TapToPayViewModelTest {
             assertEquals("the code was sent by both screens", listOf("012345"), terminal.activationCodes)
             assertFalse(next.uiState.value.isWorking)
             assertFalse(leaving.uiState.value.isWorking)
+            assertEquals("the screen still says a code is awaited", "", next.uiState.value.activationPath)
         }
 
     @Test
