@@ -167,6 +167,47 @@ class TapToPayScreenRecoveryInstrumentedTest {
         compose.onAllNodes(hasText("✗ $SETUP_FAILED")).assertCountEquals(0)
     }
 
+    @Test
+    fun aRefusedActivationSaysSoUnderTheActivationStep() {
+        show(
+            state().copy(
+                session = TerminalSessionState.PendingActivation,
+                activationFailure = ACTIVATION_REFUSED,
+                activationLine = "✗ $ACTIVATION_REFUSED",
+            ),
+        )
+
+        compose.onAllNodes(hasText("✗ $ACTIVATION_REFUSED")).assertCountEquals(1)
+    }
+
+    @Test
+    fun aChargeSaysWhatItTookUnderTheChargeStep() {
+        show(state().copy(session = TerminalSessionState.Ready, charged = true, chargeLine = CHARGED))
+
+        compose.onAllNodes(hasText(CHARGED)).assertCountEquals(1)
+    }
+
+    @Test
+    fun aPlainChargeFailureShowsUnderTheFailedChargeStep() {
+        // The pair to the blocked step above: the same failure, while the session is still ready.
+        show(
+            state().copy(
+                session = TerminalSessionState.Ready,
+                chargeFailure = "✗ $DECLINED",
+                chargeLine = "✗ $DECLINED",
+            ),
+        )
+
+        compose.onAllNodes(hasText("✗ $DECLINED")).assertCountEquals(1)
+    }
+
+    @Test
+    fun aCloseSaysWhatItClosedUnderTheCloseSection() {
+        show(state().copy(session = TerminalSessionState.Ready, closeLine = CLOSED))
+
+        compose.onAllNodes(hasText(CLOSED)).assertCountEquals(1)
+    }
+
     private fun control(text: String): SemanticsMatcher = hasText(text) and hasClickAction()
 
     private fun show(state: TapToPayUiState) {
@@ -200,5 +241,8 @@ class TapToPayScreenRecoveryInstrumentedTest {
         const val READER_READY = "✓ Reader ready"
         const val DEVICE_ACTIVATED = "✓ Device activated"
         const val SETUP_FAILED = "Setup could not finish."
+        const val ACTIVATION_REFUSED = "The activation code was refused."
+        const val CHARGED = "✓ Charged · txn demo-txn-0001"
+        const val CLOSED = "✓ Closed · txn demo-txn-0001"
     }
 }
