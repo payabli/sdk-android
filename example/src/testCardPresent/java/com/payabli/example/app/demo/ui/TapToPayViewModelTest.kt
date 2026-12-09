@@ -29,6 +29,7 @@ import com.payabli.example.app.sdk.DemoEnvironment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -40,6 +41,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1120,6 +1122,49 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `an automatic fetch still running after its screen went away is made again by the next screen at once`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val shared = PendingActivationPlan()
+            val held = CompletableDeferred<TokenServerCodeAnswer>()
+            val first = FakeTokenServerActivation(code = held, outlivesCaller = true)
+            val gone = model(terminal, automatic = true, plan = shared, activation = first)
+            terminal.startPending()
+
+            gone.viewModelScope.cancel()
+            val second = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            model(terminal, automatic = true, plan = shared, activation = second)
+            assertEquals("the next screen waited for the cut-off request", listOf(PENDING_ID), second.issuedFor)
+
+            held.complete(TokenServerCodeAnswer.Code("012345"))
+            val third = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            model(terminal, automatic = true, plan = shared, activation = third)
+            assertTrue("the cut-off request's end marked the step again", third.issuedFor.isEmpty())
+            assertEquals(listOf("012345"), terminal.activationCodes)
+        }
+
+    @Test
+    fun `a report still running after its screen went away is sent again by the next screen at once`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val shared = PendingActivationPlan()
+            val held = CompletableDeferred<ActivationIdReport>()
+            val first = FakeTokenServerActivation(report = held, outlivesCaller = true)
+            val gone = model(terminal, automatic = false, plan = shared, activation = first)
+            terminal.startPending()
+
+            gone.viewModelScope.cancel()
+            val second = FakeTokenServerActivation()
+            model(terminal, automatic = false, plan = shared, activation = second)
+            assertEquals("the next screen waited for the cut-off report", listOf(PENDING_ID), second.reportedFor)
+
+            held.complete(ActivationIdReport.Reported)
+            val third = FakeTokenServerActivation()
+            model(terminal, automatic = false, plan = shared, activation = third)
+            assertTrue("the cut-off report's end marked the step again", third.reportedFor.isEmpty())
+        }
+
+    @Test
     fun `an automatic code cut off while it is sent is not sent again by the next screen`() =
         runTest {
             val terminal = PendingDeviceTerminal(activationHold = CompletableDeferred())
@@ -1244,6 +1289,7 @@ private class FakeTokenServerActivation(
     var code: CompletableDeferred<TokenServerCodeAnswer> =
         CompletableDeferred(TokenServerCodeAnswer.NoCode("HTTP 404")),
     var report: CompletableDeferred<ActivationIdReport> = CompletableDeferred(ActivationIdReport.Reported),
+    private val outlivesCaller: Boolean = false,
 ) : TokenServerActivation {
     constructor(code: TokenServerCodeAnswer) : this(code = CompletableDeferred(code))
 
@@ -1255,7 +1301,7 @@ private class FakeTokenServerActivation(
         deviceId: String,
     ): TokenServerCodeAnswer {
         issuedFor += deviceId
-        return code.await()
+        return answer(code)
     }
 
     override suspend fun reportId(
@@ -1263,8 +1309,12 @@ private class FakeTokenServerActivation(
         deviceId: String,
     ): ActivationIdReport {
         reportedFor += deviceId
-        return report.await()
+        return answer(report)
     }
+
+    /** Waits for [deferred]; with [outlivesCaller], past the caller's cancellation, as a blocking request does. */
+    private suspend fun <T> answer(deferred: CompletableDeferred<T>): T =
+        if (outlivesCaller) withContext(NonCancellable) { deferred.await() } else deferred.await()
 }
 
 /**

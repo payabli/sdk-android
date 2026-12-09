@@ -90,7 +90,7 @@ class PendingActivationPlanTest {
             listOf(true, false).forEach { automatic ->
                 val fresh = PendingActivationPlan()
                 val step = fresh.step("id-1", automatic, Trigger.SessionChanged)!!
-                fresh.interrupted(step)
+                fresh.awaitingAnswer(step)
 
                 assertNull("$trigger, work ending", fresh.step("id-1", automatic, Trigger.WorkEnded))
                 assertEquals("$trigger", step, fresh.step("id-1", automatic, trigger))
@@ -103,7 +103,7 @@ class PendingActivationPlanTest {
     fun `an interrupted step in one mode does not run the other again`() {
         step("id-1", automatic = true)
 
-        plan.interrupted(Step.ReportActivationId("id-1"))
+        plan.awaitingAnswer(Step.ReportActivationId("id-1"))
 
         assertNull(step("id-1", automatic = true, Trigger.Appeared))
     }
@@ -112,7 +112,7 @@ class PendingActivationPlanTest {
     fun `an interrupted step for another id does not run this one again`() {
         step("id-2", automatic = true)
 
-        plan.interrupted(Step.ActivateAutomatically("id-1"))
+        plan.awaitingAnswer(Step.ActivateAutomatically("id-1"))
 
         assertNull(step("id-2", automatic = true, Trigger.Appeared))
     }
@@ -121,7 +121,7 @@ class PendingActivationPlanTest {
     fun `no step runs for an id sent back to setup, until setup is answered`() {
         step("id-1", automatic = false)
         plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
-        plan.interrupted(Step.ActivateAutomatically("id-1"))
+        plan.awaitingAnswer(Step.ActivateAutomatically("id-1"))
         plan.reportFailed("id-1")
 
         Trigger.entries.forEach { trigger ->
@@ -229,7 +229,7 @@ class PendingActivationPlanTest {
         step("id-1", automatic = true)
         plan.codeSent("id-1")
         assertEquals(Step.ReportActivationId("id-1"), step("id-1", automatic = false, trigger = Trigger.SwitchChanged))
-        plan.interrupted(Step.ActivateAutomatically("id-1"))
+        plan.awaitingAnswer(Step.ActivateAutomatically("id-1"))
 
         for (trigger in Trigger.entries) {
             assertNull(trigger.name, step("id-1", automatic = true, trigger = trigger))
@@ -281,5 +281,23 @@ class PendingActivationPlanTest {
         plan.setupAnswered()
 
         assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true, trigger = Trigger.WorkEnded))
+    }
+
+    @Test
+    fun `a step the token server answered is not run again by the next screen`() {
+        val step = step("id-1", automatic = true)!!
+        plan.awaitingAnswer(step)
+        plan.answered(step)
+
+        assertNull(step("id-1", automatic = true, trigger = Trigger.Appeared))
+    }
+
+    @Test
+    fun `an answer to another step leaves the step awaiting its answer`() {
+        val step = step("id-1", automatic = true)!!
+        plan.awaitingAnswer(step)
+        plan.answered(Step.ReportActivationId("id-1"))
+
+        assertEquals(step, step("id-1", automatic = true, trigger = Trigger.Appeared))
     }
 }

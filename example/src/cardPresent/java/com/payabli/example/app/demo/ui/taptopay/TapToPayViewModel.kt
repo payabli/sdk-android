@@ -326,17 +326,16 @@ class TapToPayViewModel(
     private fun activateAutomatically(step: PendingActivationPlan.Step.ActivateAutomatically) {
         if (!claim(TerminalAction.Activate)) return
         _uiState.update { it.copy(activationPath = PATH_FETCHING) }
+        // No code has been sent before the token server answers, so until then the next screen may fetch one.
+        activationPlan.awaitingAnswer(step)
         viewModelScope.launch {
-            var answered = false
             var settled = false
             try {
                 val answer = tokenServerActivation.issueCode(configuration.entryPoint, step.activationId)
-                answered = true
+                activationPlan.answered(step)
                 completeAutomaticActivation(step, answer)
                 settled = true
             } finally {
-                // No code has been sent before the token server answers, so the next screen may fetch one.
-                if (!answered) activationPlan.interrupted(step)
                 if (!settled) release(path = "")
             }
             evaluate(PendingActivationPlan.Trigger.WorkEnded)
@@ -394,11 +393,11 @@ class TapToPayViewModel(
      */
     private fun reportActivationId(step: PendingActivationPlan.Step.ReportActivationId) {
         _uiState.update { it.copy(activationPath = PATH_WAITING, isReportingId = true) }
+        activationPlan.awaitingAnswer(step)
         viewModelScope.launch {
-            var answered = false
             try {
                 val report = tokenServerActivation.reportId(configuration.entryPoint, step.activationId)
-                answered = true
+                activationPlan.answered(step)
                 val note =
                     when (report) {
                         ActivationIdReport.Reported -> "✓ Activation ID reported to the token server"
@@ -422,7 +421,6 @@ class TapToPayViewModel(
                     }
                 }
             } finally {
-                if (!answered) activationPlan.interrupted(step)
                 _uiState.update { it.copy(isReportingId = false) }
             }
             evaluate(PendingActivationPlan.Trigger.WorkEnded)

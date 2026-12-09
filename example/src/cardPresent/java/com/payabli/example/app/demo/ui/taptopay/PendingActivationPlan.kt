@@ -45,7 +45,7 @@ class PendingActivationPlan {
     private var handledId: String? = null
     private var handledAutomatically = false
     private var failedReportId: String? = null
-    private var interruptedStep: Step? = null
+    private var unansweredStep: Step? = null
     private var setupAskedId: String? = null
     private var setupAskedReason: String? = null
     private var codeSentId: String? = null
@@ -73,12 +73,12 @@ class PendingActivationPlan {
             }
         val isHandled = activationId == handledId && activatesAutomatically == handledAutomatically
         val retriesReport = !activatesAutomatically && failedReportId == activationId && trigger != Trigger.WorkEnded
-        val resumes = next == interruptedStep && trigger != Trigger.WorkEnded
+        val resumes = next == unansweredStep && trigger != Trigger.WorkEnded
         if (isHandled && !retriesReport && !resumes) return null
         handledId = activationId
         handledAutomatically = activatesAutomatically
         failedReportId = null
-        interruptedStep = null
+        unansweredStep = null
         return next
     }
 
@@ -92,13 +92,23 @@ class PendingActivationPlan {
     }
 
     /**
-     * Records that [step] stopped before anything answered it, because the screen running it went away, so the next
-     * trigger other than work ending runs it again, as a failed report is sent again.
+     * Records that [step] has no answer yet, so if the screen running it goes away, the next trigger other than work
+     * ending runs it again, as a failed report is sent again. Recorded before the request, because a request cut off
+     * by its screen can still be running when the next screen asks.
      *
-     * @param step the step that stopped: a report, or an automatic step whose code was never sent.
+     * @param step a report, or an automatic step whose code has not been fetched.
      */
-    fun interrupted(step: Step) {
-        interruptedStep = step
+    fun awaitingAnswer(step: Step) {
+        unansweredStep = step
+    }
+
+    /**
+     * Records that the token server answered [step], so no later screen runs it again.
+     *
+     * @param step the step [awaitingAnswer] recorded.
+     */
+    fun answered(step: Step) {
+        if (unansweredStep == step) unansweredStep = null
     }
 
     /**
