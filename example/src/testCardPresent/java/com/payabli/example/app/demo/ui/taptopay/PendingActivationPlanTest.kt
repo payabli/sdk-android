@@ -38,7 +38,7 @@ class PendingActivationPlanTest {
     fun `the automatic path runs once per id whatever triggers it`() {
         step("id-1", automatic = true)
 
-        listOf(Trigger.Appeared, Trigger.SessionChanged, Trigger.WorkEnded, Trigger.CodeRequested).forEach { trigger ->
+        for (trigger in Trigger.entries) {
             assertNull("$trigger", step("id-1", automatic = true, trigger))
         }
     }
@@ -47,8 +47,9 @@ class PendingActivationPlanTest {
     fun `a successful report is not sent again`() {
         step("id-1", automatic = false)
 
-        assertNull(step("id-1", automatic = false, Trigger.Appeared))
-        assertNull(step("id-1", automatic = false, Trigger.CodeRequested))
+        for (trigger in Trigger.entries) {
+            assertNull("$trigger", step("id-1", automatic = false, trigger))
+        }
     }
 
     @Test
@@ -289,7 +290,9 @@ class PendingActivationPlanTest {
         plan.awaitingAnswer(step)
         plan.answered(step)
 
-        assertNull(step("id-1", automatic = true, trigger = Trigger.Appeared))
+        for (trigger in Trigger.entries) {
+            assertNull("$trigger", step("id-1", automatic = true, trigger = trigger))
+        }
     }
 
     @Test
