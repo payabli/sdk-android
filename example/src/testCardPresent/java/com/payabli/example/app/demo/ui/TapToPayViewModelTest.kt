@@ -1218,6 +1218,33 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `an automatic code refused for setup on a leaving screen asks for setup on the screen that stays`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal, activationHold = CompletableDeferred())
+            val shared = PendingActivationPlan()
+            model(
+                terminal,
+                automatic = true,
+                plan = shared,
+                activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+            )
+            terminal.startPending()
+            val staying =
+                model(
+                    terminal,
+                    automatic = true,
+                    plan = shared,
+                    activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+                )
+            assertFalse(staying.uiState.value.setupAskedAgain)
+
+            terminal.activationHold?.complete(Unit)
+
+            assertTrue("the staying screen did not ask for setup", staying.uiState.value.setupAskedAgain)
+        }
+
+    @Test
     fun `a screen opened after an automatic refusal shows it while the session still waits`() =
         runTest {
             val terminal = PendingDeviceTerminal(refusal = TerminalFailure("The code isn't right", RuntimeException()))

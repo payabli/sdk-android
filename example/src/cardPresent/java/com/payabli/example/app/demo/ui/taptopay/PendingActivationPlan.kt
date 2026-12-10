@@ -54,6 +54,10 @@ class PendingActivationPlan {
     private var setupAskedReason: String? = null
     private val codeSentIds = mutableSetOf<String>()
     private val refusals = MutableStateFlow<AutomaticRefusal?>(null)
+    private val setupAsks = MutableStateFlow(0)
+
+    /** How many refusals have asked for setup, so every screen alive checks again when one does. */
+    val setupAskCount: StateFlow<Int> = setupAsks.asStateFlow()
 
     /**
      * The latest automatic code refused while the session took another, so every screen shows it, and not only the one
@@ -147,6 +151,7 @@ class PendingActivationPlan {
     ) {
         setupAskedId = activationId
         setupAskedReason = reason
+        setupAsks.value += 1
     }
 
     /**

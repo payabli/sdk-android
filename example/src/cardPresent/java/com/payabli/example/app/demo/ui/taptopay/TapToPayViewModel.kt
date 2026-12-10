@@ -163,6 +163,10 @@ class TapToPayViewModel(
         viewModelScope.launch {
             activationPlan.automaticRefusal.collect { refusal -> refusal?.let(::showRefusal) }
         }
+        // A refusal asking for setup on another screen holds this one back too, and its setup step asks to be run.
+        viewModelScope.launch {
+            activationPlan.setupAskCount.drop(1).collect { evaluate(PendingActivationPlan.Trigger.WorkEnded) }
+        }
     }
 
     fun setAmount(text: String) = _uiState.update { it.copy(amountText = text) }
