@@ -195,8 +195,8 @@ class TokenServerClient(
                             continuation.throwIfGone()
                             exchange(this@exchangeCancellably)
                         }
-                    // Every time, and not once: a write after the cancellation's disconnect connects again, and this
-                    // ends that connection too.
+                    // Also after a cancellation: a write after its disconnect connects again, and that connection is
+                    // ended here once its read returns, at the read timeout at most.
                     hangUp()
                     // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
                     continuation.resume(result)
