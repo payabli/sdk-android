@@ -162,7 +162,7 @@ class PendingActivationPlan {
 
     /**
      * Records that a code is being sent for [activationId], typed or fetched, so the automatic step never runs for it
-     * again, and sends at most one code per activation ID.
+     * again. Typed codes are not limited: the operator can send another after this one.
      *
      * @param activationId the session's activation ID when the code is sent.
      */
