@@ -336,12 +336,11 @@ class PendingActivationPlanTest {
     fun `the same refusal twice reaches the screens twice`() =
         runTest(UnconfinedTestDispatcher()) {
             val seen = mutableListOf<String>()
-            val collecting = launch { plan.automaticRefusal.drop(1).collect { seen += it?.line.orEmpty() } }
+            backgroundScope.launch { plan.automaticRefusal.drop(1).collect { seen += it?.line.orEmpty() } }
 
             plan.automaticCodeRefused("✗ The code isn't right")
             plan.automaticCodeRefused("✗ The code isn't right")
 
             assertEquals(listOf("✗ The code isn't right", "✗ The code isn't right"), seen)
-            collecting.cancel()
         }
 }
