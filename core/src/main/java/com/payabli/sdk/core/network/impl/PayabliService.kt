@@ -179,7 +179,7 @@ internal class PayabliService private constructor(
             // leave a cancelled call looking complete.
             throwIfCancelled(continuation)
             logger.error(
-                e,
+                RedactedCause.chainOf(e),
                 methodField(decorated),
                 routeField(decorated),
                 LogField.safe("errorCode", PayabliErrorType.NETWORK_ERROR),

@@ -1,4 +1,4 @@
-package com.payabli.example.app
+package com.payabli.example.app.demo.ui.taptopay
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,10 +18,6 @@ import com.payabli.example.app.demo.config.TokenHostSource
 import com.payabli.example.app.demo.config.TokenServerTarget
 import com.payabli.example.app.demo.terminal.TerminalAction
 import com.payabli.example.app.demo.terminal.TerminalSessionState
-import com.payabli.example.app.demo.ui.taptopay.ActivationCodeEntry
-import com.payabli.example.app.demo.ui.taptopay.TapToPayActions
-import com.payabli.example.app.demo.ui.taptopay.TapToPayScreen
-import com.payabli.example.app.demo.ui.taptopay.TapToPayUiState
 import com.payabli.example.app.demo.ui.theme.PayabliDemoTheme
 import com.payabli.example.app.sdk.DemoEnvironment
 import org.junit.Assert.assertEquals
@@ -32,7 +28,7 @@ import org.junit.runner.RunWith
 
 /** What the Tap to Pay screen and its activation sheet draw, read from the rendered screen. */
 @RunWith(AndroidJUnit4::class)
-class TapToPayScreenInstrumentedTest {
+class TapToPayActivationScreenInstrumentedTest {
     @get:Rule
     val compose = createComposeRule()
 
@@ -189,6 +185,6 @@ class TapToPayScreenInstrumentedTest {
         const val NOTE = "✓ Activation ID reported to the token server"
         const val SHEET_LINE = "✗ The token server issued no code: HTTP 404"
         const val SETUP_LINE = "✗ Set the terminal up again"
-        val MOVING_ON = listOf("Set up the terminal", "Activate this device", "Charge")
+        val MOVING_ON = listOf("Set up the terminal", "Activate this device", "Charge", "Run full setup")
     }
 }
