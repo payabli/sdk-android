@@ -47,7 +47,6 @@ import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -970,7 +969,22 @@ class TapToPayViewModelTest {
             terminal.startPending()
 
             assertEquals(listOf("012345"), terminal.activationCodes)
-            assertNotEquals("Activated automatically from the token server", viewModel.uiState.value.activationPath)
+            assertEquals("Waiting for the activation code", viewModel.uiState.value.activationPath)
+            assertFalse(viewModel.uiState.value.isActivationOpen)
+        }
+
+    @Test
+    fun `a typed code whose setup waits again under the same id does not say it activated`() =
+        runTest {
+            val terminal = PendingDeviceTerminal().apply { waitAfterActivation = PENDING_ID }
+            val viewModel = model(terminal, automatic = false, activation = FakeTokenServerActivation())
+            terminal.startPending()
+
+            viewModel.setActivationCode("012345")
+            viewModel.activate()
+
+            assertEquals(listOf("012345"), terminal.activationCodes)
+            assertEquals("Waiting for the activation code", viewModel.uiState.value.activationPath)
         }
 
     @Test
@@ -1001,13 +1015,13 @@ class TapToPayViewModelTest {
             assertTrue(leaving.uiState.value.isWorking)
 
             leaving.viewModelScope.cancel()
+            // The device waits again under the ID whose code was spent, so only the plan's mark stops a resend.
+            terminal.startPending()
             val next = model(terminal, automatic = true, plan = shared, activation = activation)
             next.onAppear()
 
             assertEquals("the spent code was fetched again", listOf(PENDING_ID), activation.issuedFor)
             assertEquals("the spent code was sent again", listOf("012345"), terminal.activationCodes)
-            assertFalse("the next screen is held by the cut-off setup", next.uiState.value.isWorking)
-
             terminal.holdAfterActivation?.complete(Unit)
             next.enableTerminal()
 
