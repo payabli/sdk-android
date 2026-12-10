@@ -164,4 +164,15 @@ class TapToPayFailureForScreenTest {
 
         assertEquals("This phone's Android version is too old for Tap to Pay.", shown)
     }
+
+    @Test
+    fun `a setup reads as done only when the SDK hands off to activation and the session waits`() {
+        val handoff = PayabliGenericException(PayabliErrorType.DEVICE_PENDING_ACTIVATION, "a reason").forScreen()
+        val refused = PayabliGenericException(PayabliErrorType.DEVICE_HARDWARE_UNSUPPORTED, "a reason").forScreen()
+
+        assertTrue(handsOffToActivation(handoff, sessionWaits = true))
+        assertFalse("a handoff with no wait is a failure", handsOffToActivation(handoff, sessionWaits = false))
+        assertFalse("an earlier wait hid a refused setup", handsOffToActivation(refused, sessionWaits = true))
+        assertFalse(handsOffToActivation(IllegalStateException("no session"), sessionWaits = true))
+    }
 }

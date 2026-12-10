@@ -88,7 +88,8 @@ class TapToPayTerminal(
     override suspend fun initialize(): Result<Unit> =
         attempt(failedAs = null) { terminal().initialize() }
             .recoverCatching { failure ->
-                if (terminal?.sessionState?.value !is TapToPaySessionState.PendingActivation) {
+                val waits = terminal?.sessionState?.value is TapToPaySessionState.PendingActivation
+                if (!handsOffToActivation(failure, waits)) {
                     emit(TerminalEventCode.SetupFailed, failureEventDetail(failure))
                     throw failure
                 }
@@ -385,3 +386,19 @@ internal fun openAmountAfter(
         TapToPayCapture.NOT_CHARGED -> open
         null -> open.takeUnless { attemptFor(amount, it) == PayabliAttempt.Retry }
     }
+
+/**
+ * Whether a failed setup is the handoff to activation: the SDK said the device owes a code and the session waits for
+ * one. A setup refused before it ran, such as an eligibility check, leaves an earlier wait standing and is a failure.
+ *
+ * @param failure what the setup failed with, as the screen reads it.
+ * @param sessionWaits whether the session waits for activation now.
+ * @return true when the setup should read as done.
+ */
+internal fun handsOffToActivation(
+    failure: Throwable,
+    sessionWaits: Boolean,
+): Boolean {
+    val type = ((failure as? TerminalFailure)?.cause as? PayabliException)?.type
+    return sessionWaits && type == PayabliErrorType.DEVICE_PENDING_ACTIVATION
+}

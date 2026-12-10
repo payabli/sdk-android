@@ -59,7 +59,7 @@ class PendingActivationPlan {
     private val revisions = MutableStateFlow(0)
 
     /**
-     * Counts the changes a screen shows: a refusal recorded or retired, a hold for setup asked or answered. Every
+     * Counts the changes a screen shows: a refusal recorded or retired, a hold for setup asked, failed or answered. Every
      * screen alive reads the plan again on each, so a screen that did not cause the change shows it too. One change
      * counts once, after the plan holds all of it.
      */
@@ -157,8 +157,8 @@ class PendingActivationPlan {
     }
 
     /**
-     * Whether a refusal asked for setup and nothing has answered it since, whatever the session waits under now. Every
-     * screen's setup step reads this.
+     * Whether a refusal asked for setup and nothing has answered it since, whatever the session waits under now. A
+     * screen's setup step reads [showsHold].
      */
     val holdsForSetup: Boolean get() = heldForSetup
 
