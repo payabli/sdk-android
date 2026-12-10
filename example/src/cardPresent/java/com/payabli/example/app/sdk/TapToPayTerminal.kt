@@ -82,14 +82,13 @@ class TapToPayTerminal(
      *
      * `initialize` throws for it, because the reader did not come up. The screen reads that as setup having
      * failed while the step list has already moved on to activation, so the same state was reported two
-     * ways at once. The session is what says which happened, and the demo controller answers success here
-     * for the same reason.
+     * ways at once. The failure and the session together say which happened, and the demo controller answers
+     * success here for the same reason.
      */
     override suspend fun initialize(): Result<Unit> =
         attempt(failedAs = null) { terminal().initialize() }
             .recoverCatching { failure ->
-                val waits = terminal?.sessionState?.value is TapToPaySessionState.PendingActivation
-                if (!handsOffToActivation(failure, waits)) {
+                if (!handsOffToActivation(failure, terminal?.sessionState?.value)) {
                     emit(TerminalEventCode.SetupFailed, failureEventDetail(failure))
                     throw failure
                 }
@@ -388,17 +387,19 @@ internal fun openAmountAfter(
     }
 
 /**
- * Whether a failed setup is the handoff to activation: the SDK said the device owes a code and the session waits for
- * one. A setup refused before it ran, such as an eligibility check, leaves an earlier wait standing and is a failure.
+ * Whether a failed setup is the handoff to activation: the SDK raised one of the types it lands a wait for, and the
+ * session waits. Both types arise only after the SDK resets the session. A setup that never reached the SDK, or was
+ * abandoned before it ran, fails with another type and can leave an earlier wait standing.
  *
  * @param failure what the setup failed with, as the screen reads it.
- * @param sessionWaits whether the session waits for activation now.
+ * @param session the session's state now, or null when there is no session.
  * @return true when the setup should read as done.
  */
 internal fun handsOffToActivation(
     failure: Throwable,
-    sessionWaits: Boolean,
+    session: TapToPaySessionState?,
 ): Boolean {
     val type = ((failure as? TerminalFailure)?.cause as? PayabliException)?.type
-    return sessionWaits && type == PayabliErrorType.DEVICE_PENDING_ACTIVATION
+    return session is TapToPaySessionState.PendingActivation &&
+        (type == PayabliErrorType.DEVICE_PENDING_ACTIVATION || type == PayabliErrorType.PERMISSION_DENIED)
 }
