@@ -122,6 +122,9 @@ class TapToPayViewModel(
     /** The plan's refusal this screen last opened the sheet on, so a later trigger does not open it again. */
     private var shownRefusal: PendingActivationPlan.AutomaticRefusal? = null
 
+    /** Whether this screen has shown the plan's hold for setup, which [record] does not set. */
+    private var shownHold = false
+
     private val _uiState =
         MutableStateFlow(TapToPayUiState(configuration = configuration, tokenServer = tokenServer))
     val uiState: StateFlow<TapToPayUiState> = _uiState.asStateFlow()
@@ -413,12 +416,29 @@ class TapToPayViewModel(
      * @param pendingId the session's activation ID while it waits for activation, otherwise null.
      */
     private fun showPlan(pendingId: String?) {
+        pendingId?.let(activationPlan::sessionWaits)
         val held = activationPlan.holdsForSetup
         val asked = _uiState.value.setupAskedAgain
         when {
-            held && !asked -> _uiState.update { it.heldForSetup(activationPlan.holdReason) }
-            !held && asked -> _uiState.update { it.copy(setupAskedAgain = false, activationFailure = null) }
+            held && !shownHold -> _uiState.update { it.heldForSetup(activationPlan.holdReason) }
+            // A setup that failed here cleared the step. While the session still waits, the plan's hold is the reason;
+            // once it does not, the session's own failure is.
+            held && !asked && pendingId != null ->
+                _uiState.update {
+                    it.copy(
+                        setupAskedAgain = true,
+                        activationFailure = activationPlan.holdReason,
+                    )
+                }
+            !held && asked ->
+                _uiState.update {
+                    it.copy(
+                        setupAskedAgain = false,
+                        activationFailure = null,
+                    )
+                }
         }
+        shownHold = held
         if (pendingId == null || activationPlan.waitsForSetup(pendingId)) return
         val refusal = activationPlan.refusalFor(pendingId)
         if (refusal != null && refusal !== shownRefusal) {

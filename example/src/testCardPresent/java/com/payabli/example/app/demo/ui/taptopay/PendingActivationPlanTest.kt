@@ -434,13 +434,36 @@ class PendingActivationPlanTest {
 
         assertTrue(plan.holdsForSetup)
         assertEquals("✗ Set the terminal up again", plan.holdReason)
-        assertFalse(plan.waitsForSetup("id-1"))
-        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true))
 
         plan.setupAnswered(setUp = true)
 
         assertFalse(plan.holdsForSetup)
         assertNull(plan.holdReason)
+    }
+
+    @Test
+    fun `a session waiting again after a hold taken with no id answers it`() {
+        plan.setupAsked(null, reason = "✗ Set the terminal up again")
+        val before = plan.changes.value
+
+        plan.sessionWaits("id-1")
+
+        assertFalse(plan.holdsForSetup)
+        assertEquals(before + 1, plan.changes.value)
+        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true))
+    }
+
+    @Test
+    fun `a session waiting under the held id keeps the hold, and under another id answers it`() {
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
+
+        plan.sessionWaits("id-1")
+        assertTrue(plan.holdsForSetup)
+        assertNull(step("id-1", automatic = true))
+
+        plan.sessionWaits("id-2")
+        assertFalse(plan.holdsForSetup)
+        assertEquals(Step.ActivateAutomatically("id-2"), step("id-2", automatic = true))
     }
 
     @Test

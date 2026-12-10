@@ -253,6 +253,16 @@ class PendingActivationPlan {
     }
 
     /**
+     * Records that the session waits under [activationId]. A wait under another ID than the hold's, or after a hold
+     * taken once the session stopped waiting, is a new one, which only a setup starts, so it answers the hold.
+     *
+     * @param activationId the session's activation ID while it waits for activation.
+     */
+    fun sessionWaits(activationId: String) {
+        if (heldForSetup && activationId != setupAskedId) setupAnswered(setUp = true)
+    }
+
+    /**
      * Whether a refusal sent [activationId] back to setup, and nothing has answered it since.
      *
      * @param activationId the session's activation ID.
