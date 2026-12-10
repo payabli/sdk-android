@@ -1443,7 +1443,7 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `a failed setup that ends the wait shows its own failure on every screen, not the hold's reason`() =
+    fun `a failed setup that ends the wait drops the hold's reason on every screen`() =
         runTest {
             val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
             val terminal = PendingDeviceTerminal(refusal = refusal)
