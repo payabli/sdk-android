@@ -502,4 +502,16 @@ class PendingActivationPlanTest {
         assertEquals(before, plan.changes.value)
         assertFalse(plan.showsHold(null))
     }
+
+    @Test
+    fun `a session waiting again under a sent id after a hold with no id runs the automatic step again`() {
+        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true))
+        assertTrue(plan.claimCodeSend("id-1"))
+        plan.setupAsked(null, reason = "✗ Set the terminal up again")
+
+        plan.sessionWaits("id-1")
+
+        assertFalse(plan.holdsForSetup)
+        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true))
+    }
 }
