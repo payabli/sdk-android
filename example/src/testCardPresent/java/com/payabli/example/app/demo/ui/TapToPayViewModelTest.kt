@@ -1246,15 +1246,17 @@ class TapToPayViewModelTest {
             terminal.startPending()
 
             gone.viewModelScope.cancel()
-            val second = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            // No code for the next screen, so nothing is sent and only the plan stops a third fetch.
+            val second = FakeTokenServerActivation()
             model(terminal, automatic = true, plan = shared, activation = second)
             assertEquals("the next screen waited for the cut-off request", listOf(PENDING_ID), second.issuedFor)
 
             held.complete(TokenServerCodeAnswer.Code("012345"))
+            assertEquals(TerminalSessionState.PendingActivation, terminal.sessionState.value)
             val third = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
             model(terminal, automatic = true, plan = shared, activation = third)
             assertTrue("the cut-off request's end marked the step again", third.issuedFor.isEmpty())
-            assertEquals(listOf("012345"), terminal.activationCodes)
+            assertTrue(terminal.activationCodes.isEmpty())
         }
 
     @Test
@@ -1289,6 +1291,8 @@ class TapToPayViewModelTest {
             assertEquals(listOf("012345"), terminal.activationCodes)
 
             gone.viewModelScope.cancel()
+            // A cut-off activation leaves the session waiting, as the SDK's does.
+            assertEquals(TerminalSessionState.PendingActivation, terminal.sessionState.value)
             val second = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
             model(terminal, automatic = true, plan = shared, activation = second)
 
