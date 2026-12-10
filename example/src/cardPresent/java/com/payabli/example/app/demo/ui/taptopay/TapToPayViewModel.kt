@@ -122,7 +122,7 @@ class TapToPayViewModel(
     /** The plan's refusal this screen last opened the sheet on, so a later trigger does not open it again. */
     private var shownRefusal: PendingActivationPlan.AutomaticRefusal? = null
 
-    /** Whether this screen has shown the plan's hold for setup, which [record] does not set. */
+    /** Whether this screen shows the plan's hold for setup, which [record] does not set. */
     private var shownHold = false
 
     private val _uiState =
@@ -417,13 +417,12 @@ class TapToPayViewModel(
      */
     private fun showPlan(pendingId: String?) {
         pendingId?.let(activationPlan::sessionWaits)
-        val held = activationPlan.holdsForSetup
+        val held = activationPlan.showsHold(pendingId)
         val asked = _uiState.value.setupAskedAgain
         when {
             held && !shownHold -> _uiState.update { it.heldForSetup(activationPlan.holdReason) }
-            // A setup that failed here cleared the step. While the session still waits, the plan's hold is the reason;
-            // once it does not, the session's own failure is.
-            held && !asked && pendingId != null ->
+            // A setup that failed here cleared the step, and the session still waits under the hold.
+            held && !asked ->
                 _uiState.update {
                     it.copy(
                         setupAskedAgain = true,
@@ -676,7 +675,7 @@ class TapToPayViewModel(
             when {
                 state.setupAskedAgain -> activationPlan.setupAsked(terminal.activationId(), state.activationFailure)
                 // A setup that failed answers nothing, so a refusal for setup still holds its ID.
-                action.setsUp && result.isFailure -> Unit
+                action.setsUp && result.isFailure -> activationPlan.setupFailed()
                 else -> activationPlan.setupAnswered(setUp = action.setsUp)
             }
         }

@@ -1443,25 +1443,29 @@ class TapToPayViewModelTest {
         }
 
     @Test
-    fun `a failed setup that ends the wait shows its own failure, not the hold's reason`() =
+    fun `a failed setup that ends the wait shows its own failure on every screen, not the hold's reason`() =
         runTest {
             val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
             val terminal = PendingDeviceTerminal(refusal = refusal)
             val shared = PendingActivationPlan()
-            val viewModel = model(terminal, automatic = false, plan = shared)
+            val setting = model(terminal, automatic = false, plan = shared)
+            val other = model(terminal, automatic = false, plan = shared)
             terminal.startPending()
-            viewModel.setActivationCode("123456")
-            viewModel.activate()
-            assertTrue(viewModel.uiState.value.setupAskedAgain)
+            setting.setActivationCode("123456")
+            setting.activate()
+            assertTrue(other.uiState.value.setupAskedAgain)
 
             terminal.setupFailure = TerminalFailure("The service could not be reached", RuntimeException())
             terminal.setupFailureState = TerminalSessionState.Error
-            viewModel.enableTerminal()
+            setting.enableTerminal()
+            val later = model(terminal, automatic = false, plan = shared)
 
-            val shown = viewModel.uiState.value
-            assertFalse("the hold hid the setup's own failure", shown.setupAskedAgain)
-            assertNull("the setup step shows the hold's reason over the setup's failure", shown.activationFailure)
             assertTrue("a failed setup answered the hold", shared.holdsForSetup)
+            for ((name, screen) in listOf("setting" to setting, "other" to other, "later" to later)) {
+                val shown = screen.uiState.value
+                assertFalse("the hold hid the setup's own failure on $name", shown.setupAskedAgain)
+                assertNull("the $name screen shows the hold's reason over the setup's failure", shown.activationFailure)
+            }
         }
 
     @Test

@@ -51,6 +51,7 @@ class PendingActivationPlan {
     private var failedReportId: String? = null
     private var unansweredStep: Step? = null
     private var heldForSetup = false
+    private var setupFailedSinceHold = false
     private var setupAskedId: String? = null
     private var setupAskedReason: String? = null
     private val codeSentIds = mutableSetOf<String>()
@@ -149,6 +150,7 @@ class PendingActivationPlan {
         reason: String?,
     ) {
         heldForSetup = true
+        setupFailedSinceHold = false
         setupAskedId = activationId
         setupAskedReason = reason
         changed()
@@ -162,6 +164,23 @@ class PendingActivationPlan {
 
     /** The line of the refusal that asked for setup, or null when nothing holds for setup. */
     val holdReason: String? get() = setupAskedReason.takeIf { heldForSetup }
+
+    /**
+     * Whether every screen's setup step asks for setup on the hold's reason. Not once a setup has failed and left the
+     * session not waiting: the session's own failure is the reason then.
+     *
+     * @param pendingActivationId the session's activation ID while it waits for activation, otherwise null.
+     * @return true while the hold is what the setup step shows.
+     */
+    fun showsHold(pendingActivationId: String?): Boolean =
+        heldForSetup && (pendingActivationId != null || !setupFailedSinceHold)
+
+    /** Records that a setup failed while the plan holds for setup, which leaves the hold in place. */
+    fun setupFailed() {
+        if (!heldForSetup) return
+        setupFailedSinceHold = true
+        changed()
+    }
 
     /**
      * Takes the one automatic send for [activationId], as [codeSent] records it, unless a code was already sent for it.
@@ -244,6 +263,7 @@ class PendingActivationPlan {
             if (setUp && answered != null) codeSentIds -= answered
             if (setUp && answered != null && answered == handledId) handledId = null
             heldForSetup = false
+            setupFailedSinceHold = false
             setupAskedId = null
             setupAskedReason = null
         } else if (!retired) {

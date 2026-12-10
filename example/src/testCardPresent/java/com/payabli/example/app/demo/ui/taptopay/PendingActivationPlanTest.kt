@@ -475,4 +475,31 @@ class PendingActivationPlanTest {
         assertFalse(plan.holdsForSetup)
         assertFalse(plan.waitsForSetup("id-1"))
     }
+
+    @Test
+    fun `a failed setup stops showing the hold once the session stops waiting, and a new refusal shows it again`() {
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
+        val before = plan.changes.value
+
+        plan.setupFailed()
+
+        assertEquals(before + 1, plan.changes.value)
+        assertTrue(plan.holdsForSetup)
+        assertTrue("a session still waiting shows the hold", plan.showsHold("id-1"))
+        assertFalse(plan.showsHold(null))
+
+        plan.setupAsked(null, reason = "✗ Set the terminal up again")
+
+        assertTrue(plan.showsHold(null))
+    }
+
+    @Test
+    fun `a failed setup with nothing held changes nothing`() {
+        val before = plan.changes.value
+
+        plan.setupFailed()
+
+        assertEquals(before, plan.changes.value)
+        assertFalse(plan.showsHold(null))
+    }
 }
