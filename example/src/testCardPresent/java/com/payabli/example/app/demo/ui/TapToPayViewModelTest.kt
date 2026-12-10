@@ -47,6 +47,7 @@ import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -927,6 +928,91 @@ class TapToPayViewModelTest {
             assertFalse("the sheet opened on a device that was activated", state.isActivationOpen)
             assertTrue(state.activated)
             assertFalse(state.isWorking)
+        }
+
+    @Test
+    fun `with the switch on, an accepted code sets the terminal up and says so under the setup step`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            val state = viewModel.uiState.value
+            assertEquals("no setup followed the accepted code", 1, terminal.setups)
+            assertEquals(TerminalSessionState.Ready, state.session)
+            assertEquals("✓ Reader ready", state.setupLine)
+            assertEquals("✓ Device activated", state.activationLine)
+        }
+
+    @Test
+    fun `with the switch on, a setup after an accepted code that lands a new wait fetches for the new id`() =
+        runTest {
+            val terminal = PendingDeviceTerminal().apply { waitAfterActivation = "pending-2" }
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            assertEquals(listOf(PENDING_ID, "pending-2"), activation.issuedFor)
+            assertEquals(listOf("012345", "012345"), terminal.activationCodes)
+            assertEquals(TerminalSessionState.Ready, viewModel.uiState.value.session)
+        }
+
+    @Test
+    fun `with the switch on, a setup that waits again under the same id does not say it activated`() =
+        runTest {
+            val terminal = PendingDeviceTerminal().apply { waitAfterActivation = PENDING_ID }
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            assertEquals(listOf("012345"), terminal.activationCodes)
+            assertNotEquals("Activated automatically from the token server", viewModel.uiState.value.activationPath)
+        }
+
+    @Test
+    fun `with the switch on, a setup that fails after an accepted code fails the setup step, not the activation`() =
+        runTest {
+            val terminal = PendingDeviceTerminal().apply { failAfterActivation = IllegalStateException("reader down") }
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val viewModel = model(terminal, automatic = true, activation = activation)
+
+            terminal.startPending()
+
+            val state = viewModel.uiState.value
+            assertEquals("✗ reader down", state.setupLine)
+            assertEquals("✓ Device activated", state.activationLine)
+            assertNull("the spent code's activation was reported refused", state.activationFailure)
+            assertEquals(listOf("012345"), terminal.activationCodes)
+            assertTrue(state.log.entries.any { it.startsWith("setup failed") })
+        }
+
+    @Test
+    fun `a setup after an accepted code cut off by the screen going away sends no code again on the next screen`() =
+        runTest {
+            val terminal = PendingDeviceTerminal().apply { holdAfterActivation = CompletableDeferred() }
+            val activation = FakeTokenServerActivation(code = TokenServerCodeAnswer.Code("012345"))
+            val shared = PendingActivationPlan()
+            val leaving = model(terminal, automatic = true, plan = shared, activation = activation)
+            terminal.startPending()
+            assertTrue(leaving.uiState.value.isWorking)
+
+            leaving.viewModelScope.cancel()
+            val next = model(terminal, automatic = true, plan = shared, activation = activation)
+            next.onAppear()
+
+            assertEquals("the spent code was fetched again", listOf(PENDING_ID), activation.issuedFor)
+            assertEquals("the spent code was sent again", listOf("012345"), terminal.activationCodes)
+            assertFalse("the next screen is held by the cut-off setup", next.uiState.value.isWorking)
+
+            terminal.holdAfterActivation?.complete(Unit)
+            next.enableTerminal()
+
+            assertEquals(TerminalSessionState.Ready, next.uiState.value.session)
+            assertEquals("the spent code was sent again", listOf("012345"), terminal.activationCodes)
         }
 
     @Test
@@ -2466,10 +2552,35 @@ private class PendingDeviceTerminal(
     /** An activation was accepted, so the next setup brings the reader up instead of waiting again. */
     private var activated = false
 
+    /** How many setups ran. */
+    var setups = 0
+
+    /** When set, the setup after an accepted activation holds here until it completes. */
+    var holdAfterActivation: CompletableDeferred<Unit>? = null
+
+    /** When set, the setup after an accepted activation lands a new wait under this ID instead of Ready. */
+    var waitAfterActivation: String? = null
+
+    /** When set, the setup after an accepted activation fails with this and leaves the session errored. */
+    var failAfterActivation: Throwable? = null
+
     override suspend fun initialize(): Result<Unit> {
+        setups++
         waitEnded = false
         session.value = TerminalSessionState.AttestingDevice
         if (activated) {
+            holdAfterActivation?.await()
+            waitAfterActivation?.let { id ->
+                waitAfterActivation = null
+                activated = false
+                pendingId = id
+                session.value = TerminalSessionState.PendingActivation
+                return Result.success(Unit)
+            }
+            failAfterActivation?.let { failure ->
+                session.value = TerminalSessionState.Error
+                return Result.failure(failure)
+            }
             session.value = TerminalSessionState.Ready
             ready.value = true
             return Result.success(Unit)

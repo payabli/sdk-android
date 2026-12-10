@@ -66,8 +66,8 @@ object TerminalSteps {
                 session == TerminalSessionState.PendingActivation ->
                     if (activationFailed) StepStatus.Failed else StepStatus.Current
                 // Done and NotNeeded both let the next step run. They say different things to a
-                // reader, and only the caller knows which happened. A session waiting for a code again owes one.
-                activated && session != TerminalSessionState.PendingActivation -> StepStatus.Done
+                // reader, and only the caller knows which happened.
+                activated -> StepStatus.Done
                 session == TerminalSessionState.Ready || session.isCharging -> StepStatus.NotNeeded
                 // Before the recorded failure: activating chains an initialize, so a denied reader
                 // surfaces as this call throwing after the code was accepted.

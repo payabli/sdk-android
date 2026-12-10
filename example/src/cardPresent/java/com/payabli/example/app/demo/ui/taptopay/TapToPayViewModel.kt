@@ -268,7 +268,7 @@ class TapToPayViewModel(
             val failure = result.exceptionOrNull()
             _uiState.update {
                 when {
-                    failure == null -> it.copy(isActivationOpen = false, activationPath = PATH_TYPED)
+                    failure == null -> it.copy(isActivationOpen = false, activationPath = activatedPath(PATH_TYPED))
                     !it.isActivationOpen -> it
                     asksForAnotherCode(failure) -> it.copy(sheetMessage = TerminalActionOutcome.failure(failure))
                     else -> it.copy(isActivationOpen = false)
@@ -417,7 +417,12 @@ class TapToPayViewModel(
         record(TerminalAction.Activate, result)
         val failure = result.exceptionOrNull()
         when {
-            failure == null -> _uiState.update { it.withSheetClosed().copy(activationPath = PATH_AUTOMATIC) }
+            failure == null ->
+                _uiState.update {
+                    it.withSheetClosed().copy(
+                        activationPath = activatedPath(PATH_AUTOMATIC),
+                    )
+                }
             // Every screen, this one included, opens the sheet on it from the plan.
             asksForAnotherCode(failure) ->
                 activationPlan.automaticCodeRefused(step.activationId, TerminalActionOutcome.failure(failure))
@@ -576,6 +581,14 @@ class TapToPayViewModel(
      */
     private fun TapToPayUiState.withSheetClosed(): TapToPayUiState =
         copy(isActivationOpen = false, sheetMessage = "", codeEntry = ActivationCodeEntry.of(""))
+
+    /**
+     * The line naming how the device was activated, or none once the setup that followed lands a wait again.
+     *
+     * @param path how the accepted code was entered.
+     * @return [path], or empty while the session waits for another code.
+     */
+    private fun activatedPath(path: String): String = if (terminal.activationId() == null) path else ""
 
     /**
      * Whether a refused activation leaves a session that takes another code. Reads the terminal's activation ID,
