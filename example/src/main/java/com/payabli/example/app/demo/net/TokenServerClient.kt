@@ -1,6 +1,7 @@
 package com.payabli.example.app.demo.net
 
 import com.payabli.example.app.demo.config.TokenServerTarget
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +21,6 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 
 /**
@@ -164,8 +164,8 @@ class TokenServerClient(
     }
 
     /**
-     * Runs [exchange] and disconnects a single time: when it ends, when the caller is cancelled, or at [deadline]. A
-     * blocked read outlives a cancellation, and disconnecting makes it throw.
+     * Runs [exchange] and disconnects when it ends, when the caller is cancelled, or at [deadline]. A blocked read
+     * outlives a cancellation, and disconnecting makes it throw.
      *
      * @param deadline when the whole exchange must have ended, headers included.
      * @param configure sets the connection up before it connects.
@@ -178,25 +178,26 @@ class TokenServerClient(
         configure: HttpURLConnection.() -> Unit,
         exchange: (HttpURLConnection) -> T,
     ): T {
-        val disconnected = AtomicBoolean(false)
-        val disconnectOnce = { if (disconnected.compareAndSet(false, true)) disconnect() }
+        val hangUpLock = Any()
+        val hangUp = { synchronized(hangUpLock) { disconnect() } }
         val outcome =
             withTimeoutOrNull(deadline.budgetMillis) {
                 suspendCancellableCoroutine { continuation ->
+                    // Armed before connecting, so a platform whose disconnect stops a connect in progress does not
+                    // wait for it. Run off the cancelling thread, which is the main thread when a screen goes away.
+                    continuation.invokeOnCancellation { ioDispatcher.asExecutor().execute { hangUp() } }
                     val result =
                         runCatching {
+                            continuation.throwIfGone()
                             configure()
                             connect()
-                            // Armed once connected, since a disconnect before then does nothing, and run off the
-                            // cancelling thread, which is the main thread when a screen goes away. A caller already
-                            // gone has it run at once, and nothing is sent.
-                            continuation.invokeOnCancellation {
-                                ioDispatcher.asExecutor().execute { disconnectOnce() }
-                            }
-                            if (!continuation.isActive) throw CancellationException("The caller went away.")
+                            // A disconnect during the connect may have done nothing, so nothing is sent after it.
+                            continuation.throwIfGone()
                             exchange(this@exchangeCancellably)
                         }
-                    disconnectOnce()
+                    // Every time, and not once: a write after the cancellation's disconnect connects again, and this
+                    // ends that connection too.
+                    hangUp()
                     // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
                     continuation.resume(result)
                 }
@@ -207,6 +208,11 @@ class TokenServerClient(
             throw deadline.expired()
         }
         return outcome.getOrThrow()
+    }
+
+    /** Throws a cancellation once the caller has gone, so nothing more is sent for it. */
+    private fun CancellableContinuation<*>.throwIfGone() {
+        if (!isActive) throw CancellationException("The caller went away.")
     }
 
     /**
