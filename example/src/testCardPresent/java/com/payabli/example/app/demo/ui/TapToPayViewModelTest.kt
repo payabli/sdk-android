@@ -1238,10 +1238,77 @@ class TapToPayViewModelTest {
                     activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
                 )
             assertFalse(staying.uiState.value.setupAskedAgain)
+            staying.openActivation()
+            assertTrue(staying.uiState.value.isActivationOpen)
 
             terminal.activationHold?.complete(Unit)
 
-            assertTrue("the staying screen did not ask for setup", staying.uiState.value.setupAskedAgain)
+            val shown = staying.uiState.value
+            assertTrue("the staying screen did not ask for setup", shown.setupAskedAgain)
+            assertEquals("the staying screen still says a code is on its way", "", shown.activationPath)
+            assertFalse(shown.isActivationOpen)
+        }
+
+    @Test
+    fun `a screen opened after an automatic refusal stays closed while the session waits under another id`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("The code isn't right", RuntimeException()))
+            val shared = PendingActivationPlan()
+            model(
+                terminal,
+                automatic = true,
+                plan = shared,
+                activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+            )
+            terminal.startPending()
+            terminal.pendingId = "pending-2"
+
+            val later = model(terminal, automatic = false, plan = shared, activation = FakeTokenServerActivation())
+
+            assertFalse(
+                later.uiState.value.sheetMessage
+                    .contains("The code isn't right"),
+            )
+        }
+
+    @Test
+    fun `a refusal already shown on a screen does not empty the boxes on its next trigger`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("The code isn't right", RuntimeException()))
+            val viewModel =
+                model(
+                    terminal,
+                    automatic = true,
+                    activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+                )
+            terminal.startPending()
+            assertTrue(viewModel.uiState.value.isActivationOpen)
+            viewModel.setActivationCode("123")
+
+            viewModel.onAppear()
+
+            assertEquals("the boxes were emptied", "123", viewModel.uiState.value.codeEntry.digits)
+        }
+
+    @Test
+    fun `a refusal dismissed on one screen does not open the sheet on a screen opened later`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("The code isn't right", RuntimeException()))
+            val shared = PendingActivationPlan()
+            val first =
+                model(
+                    terminal,
+                    automatic = true,
+                    plan = shared,
+                    activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+                )
+            terminal.startPending()
+            assertTrue(first.uiState.value.isActivationOpen)
+            first.dismissActivation()
+
+            val later = model(terminal, automatic = true, plan = shared, activation = FakeTokenServerActivation())
+
+            assertFalse("a dismissed refusal opened the sheet again", later.uiState.value.isActivationOpen)
         }
 
     @Test
@@ -1604,6 +1671,9 @@ private class PendingDeviceTerminal(
     /** The wait ended in the device itself, before [sessionState] says so. */
     private var waitEnded = false
 
+    /** The ID the session waits under; a new setup can land on another. */
+    var pendingId = "pending-1"
+
     /** Ends the wait without an activation, as a session reset would. */
     fun stopWaiting() {
         session.value = TerminalSessionState.Idle
@@ -1639,5 +1709,5 @@ private class PendingDeviceTerminal(
     }
 
     override fun activationId(): String? =
-        "pending-1".takeIf { session.value == TerminalSessionState.PendingActivation && !waitEnded }
+        pendingId.takeIf { session.value == TerminalSessionState.PendingActivation && !waitEnded }
 }

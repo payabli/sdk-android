@@ -2,10 +2,6 @@ package com.payabli.example.app.demo.ui.taptopay
 
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Step
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Trigger
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -333,18 +329,6 @@ class PendingActivationPlanTest {
     }
 
     @Test
-    fun `the same refusal twice reaches the screens twice`() =
-        runTest(UnconfinedTestDispatcher()) {
-            val seen = mutableListOf<String>()
-            backgroundScope.launch { plan.automaticRefusal.drop(1).collect { seen += it?.line.orEmpty() } }
-
-            plan.automaticCodeRefused("id-1", "✗ The code isn't right")
-            plan.automaticCodeRefused("id-1", "✗ The code isn't right")
-
-            assertEquals(listOf("✗ The code isn't right", "✗ The code isn't right"), seen)
-        }
-
-    @Test
     fun `an id's sent code is kept after a later id's, so the earlier id is not sent again`() {
         assertTrue(plan.claimCodeSend("id-1"))
         assertTrue(plan.claimCodeSend("id-2"))
@@ -354,11 +338,62 @@ class PendingActivationPlanTest {
     }
 
     @Test
-    fun `a refusal is forgotten once another code is sent`() {
+    fun `a refusal is shown for its own id only`() {
         plan.automaticCodeRefused("id-1", "✗ The code isn't right")
 
-        plan.codeSent("id-1")
+        assertEquals("✗ The code isn't right", plan.refusalFor("id-1")?.line)
+        assertNull(plan.refusalFor("id-2"))
+    }
 
-        assertNull(plan.automaticRefusal.value)
+    @Test
+    fun `a refusal is retired by a code sent, a setup, or a dismissed sheet, and each tells the screens`() {
+        val retirements =
+            listOf<(PendingActivationPlan) -> Unit>(
+                { it.codeSent("id-1") },
+                { it.setupAnswered(setUp = true) },
+                { it.refusalDismissed() },
+            )
+        for (retire in retirements) {
+            val plan = PendingActivationPlan()
+            plan.automaticCodeRefused("id-1", "✗ The code isn't right")
+            val before = plan.changes.value
+
+            retire(plan)
+
+            assertNull(plan.refusalFor("id-1"))
+            assertTrue("no change was signalled", plan.changes.value > before)
+        }
+    }
+
+    @Test
+    fun `an activation that ends without a setup keeps the refusal`() {
+        plan.automaticCodeRefused("id-1", "✗ The code isn't right")
+
+        plan.setupAnswered(setUp = false)
+
+        assertEquals("✗ The code isn't right", plan.refusalFor("id-1")?.line)
+    }
+
+    @Test
+    fun `a setup that answers a refusal for setup lifts only that id's sent mark`() {
+        assertTrue(plan.claimCodeSend("id-1"))
+        assertTrue(plan.claimCodeSend("id-2"))
+        plan.setupAsked("id-2", reason = "✗ Set the terminal up again")
+
+        plan.setupAnswered(setUp = true)
+
+        assertFalse("the earlier id may be sent again", plan.claimCodeSend("id-1"))
+        assertTrue(plan.claimCodeSend("id-2"))
+    }
+
+    @Test
+    fun `a hold for setup asked and answered each tells the screens`() {
+        val asked = plan.changes.value
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
+        assertTrue(plan.changes.value > asked)
+
+        val answered = plan.changes.value
+        plan.setupAnswered(setUp = true)
+        assertTrue(plan.changes.value > answered)
     }
 }

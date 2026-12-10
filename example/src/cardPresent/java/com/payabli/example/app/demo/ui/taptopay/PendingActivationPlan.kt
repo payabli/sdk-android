@@ -53,21 +53,18 @@ class PendingActivationPlan {
     private var setupAskedId: String? = null
     private var setupAskedReason: String? = null
     private val codeSentIds = mutableSetOf<String>()
-    private val refusals = MutableStateFlow<AutomaticRefusal?>(null)
-    private val setupAsks = MutableStateFlow(0)
-
-    /** How many refusals have asked for setup, so every screen alive checks again when one does. */
-    val setupAskCount: StateFlow<Int> = setupAsks.asStateFlow()
+    private var refusal: AutomaticRefusal? = null
+    private val revisions = MutableStateFlow(0)
 
     /**
-     * The latest automatic code refused while the session took another, so every screen shows it, and not only the one
-     * that sent it. Null once another code is sent.
+     * Counts the changes a screen shows: a refusal recorded or retired, a hold for setup asked or answered. Every
+     * screen alive reads the plan again on each, so a screen that did not cause the change shows it too.
      */
-    val automaticRefusal: StateFlow<AutomaticRefusal?> = refusals.asStateFlow()
+    val changes: StateFlow<Int> = revisions.asStateFlow()
 
     /**
      * An automatic code refused while the session took another. Not a data class, so no generated `toString` names the
-     * ID, and the same refusal twice in a row still reaches every screen.
+     * ID, and a screen tells a new refusal from one it has shown by identity.
      *
      * @property activationId the ID the refused code was sent for.
      * @property line the refusal, as the sheet shows it.
@@ -151,7 +148,7 @@ class PendingActivationPlan {
     ) {
         setupAskedId = activationId
         setupAskedReason = reason
-        setupAsks.value += 1
+        changed()
     }
 
     /**
@@ -175,12 +172,12 @@ class PendingActivationPlan {
      */
     fun codeSent(activationId: String) {
         codeSentIds += activationId
-        refusals.value = null
+        retireRefusal()
     }
 
     /**
      * Records that the automatic code for [activationId] was refused while the session took another, for every screen
-     * to show.
+     * to show until a code is sent, a setup ends or the sheet is dismissed.
      *
      * @param activationId the ID the code was sent for.
      * @param line the refusal, as the sheet shows it.
@@ -189,7 +186,30 @@ class PendingActivationPlan {
         activationId: String,
         line: String,
     ) {
-        refusals.value = AutomaticRefusal(activationId, line)
+        refusal = AutomaticRefusal(activationId, line)
+        changed()
+    }
+
+    /**
+     * The automatic refusal a screen shows while the session waits under [activationId].
+     *
+     * @param activationId the session's activation ID.
+     * @return the refusal recorded for that ID, or null.
+     */
+    fun refusalFor(activationId: String): AutomaticRefusal? = refusal?.takeIf { it.activationId == activationId }
+
+    /** Retires the refusal once the operator dismisses the sheet showing it, so a screen opened later stays closed. */
+    fun refusalDismissed() = retireRefusal()
+
+    /** Drops the recorded refusal, and tells every screen. */
+    private fun retireRefusal() {
+        if (refusal == null) return
+        refusal = null
+        changed()
+    }
+
+    private fun changed() {
+        revisions.value += 1
     }
 
     /**
@@ -199,11 +219,14 @@ class PendingActivationPlan {
      * @param setUp whether a setup ended, rather than an activation.
      */
     fun setupAnswered(setUp: Boolean) {
+        // A setup starts the session again, so a refusal from before it no longer describes it.
+        if (setUp) retireRefusal()
         val answered = setupAskedId ?: return
-        if (setUp && answered != null) codeSentIds -= answered
+        if (setUp) codeSentIds -= answered
         if (setUp && answered == handledId) handledId = null
         setupAskedId = null
         setupAskedReason = null
+        changed()
     }
 
     /**

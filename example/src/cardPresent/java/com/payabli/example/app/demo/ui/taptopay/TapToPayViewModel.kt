@@ -119,6 +119,9 @@ class TapToPayViewModel(
     private val activationPlan: PendingActivationPlan,
     private val tokenServerActivation: TokenServerActivation,
 ) : ViewModel() {
+    /** The plan's refusal this screen last opened the sheet on, so a later trigger does not open it again. */
+    private var shownRefusal: PendingActivationPlan.AutomaticRefusal? = null
+
     private val _uiState =
         MutableStateFlow(TapToPayUiState(configuration = configuration, tokenServer = tokenServer))
     val uiState: StateFlow<TapToPayUiState> = _uiState.asStateFlow()
@@ -159,13 +162,9 @@ class TapToPayViewModel(
                 evaluate(PendingActivationPlan.Trigger.SwitchChanged)
             }
         }
-        // With the current value, so a screen opened after a refusal shows it while the session still waits.
+        // A change another screen made to the shared plan, which this screen shows too.
         viewModelScope.launch {
-            activationPlan.automaticRefusal.collect { refusal -> refusal?.let(::showRefusal) }
-        }
-        // A refusal asking for setup on another screen holds this one back too, and its setup step asks to be run.
-        viewModelScope.launch {
-            activationPlan.setupAskCount.drop(1).collect { evaluate(PendingActivationPlan.Trigger.WorkEnded) }
+            activationPlan.changes.drop(1).collect { evaluate(PendingActivationPlan.Trigger.WorkEnded) }
         }
     }
 
@@ -185,7 +184,10 @@ class TapToPayViewModel(
     }
 
     /** Closes the activation sheet and forgets what it held, so it opens empty next time. */
-    fun dismissActivation() = _uiState.update { it.withSheetClosed() }
+    fun dismissActivation() {
+        _uiState.update { it.withSheetClosed() }
+        activationPlan.refusalDismissed()
+    }
 
     /** Acts on a device waiting for activation when the screen is shown. */
     fun onAppear() = evaluate(PendingActivationPlan.Trigger.Appeared)
@@ -306,14 +308,7 @@ class TapToPayViewModel(
      */
     private fun evaluate(trigger: PendingActivationPlan.Trigger) {
         val pendingId = terminal.activationId()
-        if (pendingId != null && activationPlan.waitsForSetup(pendingId) && !_uiState.value.setupAskedAgain) {
-            _uiState.update {
-                it.copy(
-                    setupAskedAgain = true,
-                    activationFailure = it.activationFailure ?: activationPlan.setupReason(pendingId),
-                )
-            }
-        }
+        showPlan(pendingId)
         if (_uiState.value.isWorking) return
         when (val step = activationPlan.step(pendingId, automaticActivation.enabled.value, trigger)) {
             is PendingActivationPlan.Step.ActivateAutomatically -> activateAutomatically(step)
@@ -397,13 +392,40 @@ class TapToPayViewModel(
     }
 
     /**
-     * Shows an automatic code refused on any screen, while the session still waits under the refused code's ID.
+     * Shows what the shared plan holds for the session's activation ID, whichever screen recorded it. A hold for setup
+     * fails the setup step, closes the sheet and drops a line saying a code is on its way. A refusal not yet shown here
+     * opens the sheet on it.
      *
-     * @param refusal what the plan recorded.
+     * @param pendingId the session's activation ID while it waits for activation, otherwise null.
      */
-    private fun showRefusal(refusal: PendingActivationPlan.AutomaticRefusal) {
-        if (refusal.activationId != terminal.activationId()) return
-        _uiState.update { it.withRefusal(refusal.line) }
+    private fun showPlan(pendingId: String?) {
+        if (pendingId == null) return
+        if (activationPlan.waitsForSetup(pendingId)) {
+            if (!_uiState.value.setupAskedAgain) {
+                _uiState.update { it.heldForSetup(activationPlan.setupReason(pendingId)) }
+            }
+            return
+        }
+        val refusal = activationPlan.refusalFor(pendingId)
+        if (refusal != null && refusal !== shownRefusal) {
+            shownRefusal = refusal
+            _uiState.update { it.withRefusal(refusal.line) }
+        }
+    }
+
+    /**
+     * Fails the setup step on [reason], closes the sheet, and drops a line saying a code is awaited or being fetched.
+     *
+     * @param reason the refusal that asked for setup, as the plan recorded it.
+     * @return this state held for setup.
+     */
+    private fun TapToPayUiState.heldForSetup(reason: String?): TapToPayUiState {
+        val awaitsCode = activationPath == PATH_WAITING || activationPath == PATH_FETCHING
+        return withSheetClosed().copy(
+            setupAskedAgain = true,
+            activationFailure = activationFailure ?: reason,
+            activationPath = if (awaitsCode) "" else activationPath,
+        )
     }
 
     /**
