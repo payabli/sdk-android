@@ -179,6 +179,11 @@ class TapToPayFailureForScreenTest {
         assertFalse("a handoff with no wait is a failure", handsOffToActivation(handoff, TapToPaySessionState.Idle))
         assertFalse("a handoff with no session is a failure", handsOffToActivation(handoff, session = null))
         assertFalse("an earlier wait hid an abandoned setup", handsOffToActivation(abandoned, waits))
+        val handedOff = setOf(PayabliErrorType.DEVICE_PENDING_ACTIVATION, PayabliErrorType.PERMISSION_DENIED)
+        PayabliErrorType.entries.filterNot { it in handedOff }.forEach { type ->
+            val refused = PayabliGenericException(type, "a reason").forScreen()
+            assertFalse("an earlier wait hid a $type setup", handsOffToActivation(refused, waits))
+        }
         assertFalse(
             "an earlier wait hid a setup that never reached the SDK",
             handsOffToActivation(IllegalStateException("no session"), waits),
