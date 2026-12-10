@@ -78,12 +78,8 @@ class TapToPayTerminal(
     private var collecting: Job? = null
 
     /**
-     * A device that owes activation is a handoff, not a failure.
-     *
-     * `initialize` throws for it, because the reader did not come up. The screen reads that as setup having
-     * failed while the step list has already moved on to activation, so the same state was reported two
-     * ways at once. The failure and the session together say which happened, and the demo controller answers
-     * success here for the same reason.
+     * A setup the SDK hands off to activation reads as success, as the demo controller answers it. `initialize`
+     * throws for it, and the screen would otherwise show setup failed beside the activation step.
      */
     override suspend fun initialize(): Result<Unit> =
         attempt(failedAs = null) { terminal().initialize() }
