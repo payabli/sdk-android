@@ -50,6 +50,7 @@ class PendingActivationPlan {
     private var handledAutomatically = false
     private var failedReportId: String? = null
     private var unansweredStep: Step? = null
+    private var heldForSetup = false
     private var setupAskedId: String? = null
     private var setupAskedReason: String? = null
     private val codeSentIds = mutableSetOf<String>()
@@ -58,7 +59,8 @@ class PendingActivationPlan {
 
     /**
      * Counts the changes a screen shows: a refusal recorded or retired, a hold for setup asked or answered. Every
-     * screen alive reads the plan again on each, so a screen that did not cause the change shows it too.
+     * screen alive reads the plan again on each, so a screen that did not cause the change shows it too. One change
+     * counts once, after the plan holds all of it.
      */
     val changes: StateFlow<Int> = revisions.asStateFlow()
 
@@ -136,20 +138,30 @@ class PendingActivationPlan {
     }
 
     /**
-     * Records that an activation for [activationId] was refused with a request to set the terminal up again, so no
-     * step runs for it until [setupAnswered]. The session still waits for activation then, under the same ID.
+     * Records that an activation was refused with a request to set the terminal up again, so every screen asks for
+     * setup and no step runs for [activationId] until [setupAnswered].
      *
-     * @param activationId the session's activation ID after the refusal.
-     * @param reason the refusal's line, which the setup step shows on a screen opened later.
+     * @param activationId the session's activation ID after the refusal, or null once it no longer waits for one.
+     * @param reason the refusal's line, which the setup step shows on every screen.
      */
     fun setupAsked(
-        activationId: String,
+        activationId: String?,
         reason: String?,
     ) {
+        heldForSetup = true
         setupAskedId = activationId
         setupAskedReason = reason
         changed()
     }
+
+    /**
+     * Whether a refusal asked for setup and nothing has answered it since, whatever the session waits under now. Every
+     * screen's setup step reads this.
+     */
+    val holdsForSetup: Boolean get() = heldForSetup
+
+    /** The line of the refusal that asked for setup, or null when nothing holds for setup. */
+    val holdReason: String? get() = setupAskedReason.takeIf { heldForSetup }
 
     /**
      * Takes the one automatic send for [activationId], as [codeSent] records it, unless a code was already sent for it.
@@ -172,7 +184,7 @@ class PendingActivationPlan {
      */
     fun codeSent(activationId: String) {
         codeSentIds += activationId
-        retireRefusal()
+        if (retireRefusal()) changed()
     }
 
     /**
@@ -199,13 +211,19 @@ class PendingActivationPlan {
     fun refusalFor(activationId: String): AutomaticRefusal? = refusal?.takeIf { it.activationId == activationId }
 
     /** Retires the refusal once the operator dismisses the sheet showing it, so a screen opened later stays closed. */
-    fun refusalDismissed() = retireRefusal()
+    fun refusalDismissed() {
+        if (retireRefusal()) changed()
+    }
 
-    /** Drops the recorded refusal, and tells every screen. */
-    private fun retireRefusal() {
-        if (refusal == null) return
+    /**
+     * Drops the recorded refusal. The caller tells every screen once its whole change is made.
+     *
+     * @return whether there was a refusal to drop.
+     */
+    private fun retireRefusal(): Boolean {
+        if (refusal == null) return false
         refusal = null
-        changed()
+        return true
     }
 
     private fun changed() {
@@ -220,12 +238,17 @@ class PendingActivationPlan {
      */
     fun setupAnswered(setUp: Boolean) {
         // A setup starts the session again, so a refusal from before it no longer describes it.
-        if (setUp) retireRefusal()
-        val answered = setupAskedId ?: return
-        if (setUp) codeSentIds -= answered
-        if (setUp && answered == handledId) handledId = null
-        setupAskedId = null
-        setupAskedReason = null
+        val retired = setUp && retireRefusal()
+        if (heldForSetup) {
+            val answered = setupAskedId
+            if (setUp && answered != null) codeSentIds -= answered
+            if (setUp && answered != null && answered == handledId) handledId = null
+            heldForSetup = false
+            setupAskedId = null
+            setupAskedReason = null
+        } else if (!retired) {
+            return
+        }
         changed()
     }
 
@@ -236,14 +259,6 @@ class PendingActivationPlan {
      * @return true while no step may run for it.
      */
     fun waitsForSetup(activationId: String): Boolean = activationId == setupAskedId
-
-    /**
-     * The line of the refusal that sent [activationId] back to setup.
-     *
-     * @param activationId the session's activation ID.
-     * @return the line, or null when no refusal is waiting for setup under that ID.
-     */
-    fun setupReason(activationId: String): String? = setupAskedReason.takeIf { waitsForSetup(activationId) }
 
     /**
      * Whether [activationId] has already been acted on in some mode.

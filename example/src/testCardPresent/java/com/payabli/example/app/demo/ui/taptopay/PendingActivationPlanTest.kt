@@ -2,6 +2,10 @@ package com.payabli.example.app.demo.ui.taptopay
 
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Step
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Trigger
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Which path the Tap to Pay screen takes for a pending activation, and when it takes it again. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PendingActivationPlanTest {
     private val plan = PendingActivationPlan()
 
@@ -395,5 +400,56 @@ class PendingActivationPlanTest {
         val answered = plan.changes.value
         plan.setupAnswered(setUp = true)
         assertTrue(plan.changes.value > answered)
+    }
+
+    @Test
+    fun `a setup that answers a hold and retires a refusal tells the screens once, after both`() =
+        runTest {
+            plan.automaticCodeRefused("id-1", "✗ The code isn't right")
+            plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
+            val seen = mutableListOf<Pair<Boolean, Boolean>>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                plan.changes.collect { seen += plan.holdsForSetup to (plan.refusalFor("id-1") != null) }
+            }
+            seen.clear()
+
+            plan.setupAnswered(setUp = true)
+
+            assertEquals("a screen read the plan halfway through the change", listOf(false to false), seen)
+        }
+
+    @Test
+    fun `a code sent over a refusal tells the screens once`() {
+        plan.automaticCodeRefused("id-1", "✗ The code isn't right")
+        val before = plan.changes.value
+
+        plan.codeSent("id-1")
+
+        assertEquals(before + 1, plan.changes.value)
+    }
+
+    @Test
+    fun `a hold asked once the session stopped waiting holds every screen and no id`() {
+        plan.setupAsked(null, reason = "✗ Set the terminal up again")
+
+        assertTrue(plan.holdsForSetup)
+        assertEquals("✗ Set the terminal up again", plan.holdReason)
+        assertFalse(plan.waitsForSetup("id-1"))
+        assertEquals(Step.ActivateAutomatically("id-1"), step("id-1", automatic = true))
+
+        plan.setupAnswered(setUp = true)
+
+        assertFalse(plan.holdsForSetup)
+        assertNull(plan.holdReason)
+    }
+
+    @Test
+    fun `a hold for setup is lifted by an activation that does not ask for one, as by a setup`() {
+        plan.setupAsked("id-1", reason = "✗ Set the terminal up again")
+
+        plan.setupAnswered(setUp = false)
+
+        assertFalse(plan.holdsForSetup)
+        assertFalse(plan.waitsForSetup("id-1"))
     }
 }

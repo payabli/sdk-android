@@ -1263,12 +1263,176 @@ class TapToPayViewModelTest {
             terminal.startPending()
             terminal.pendingId = "pending-2"
 
-            val later = model(terminal, automatic = false, plan = shared, activation = FakeTokenServerActivation())
+            // Its report never answers, so nothing but the plan can open the sheet or write its line.
+            val silent = FakeTokenServerActivation(report = CompletableDeferred())
+            val later = model(terminal, automatic = false, plan = shared, activation = silent)
 
-            assertFalse(
-                later.uiState.value.sheetMessage
-                    .contains("The code isn't right"),
-            )
+            assertEquals("the later screen ran no report", listOf("pending-2"), silent.reportedFor)
+            assertFalse("the sheet opened on another id's refusal", later.uiState.value.isActivationOpen)
+            assertEquals("", later.uiState.value.sheetMessage)
+        }
+
+    @Test
+    fun `a hold for setup answered on one screen lifts on the other, and comes back on the next refusal`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val shared = PendingActivationPlan()
+            val first = model(terminal, automatic = false, plan = shared)
+            val second = model(terminal, automatic = false, plan = shared)
+            terminal.startPending()
+            first.setActivationCode("123456")
+            first.activate()
+            assertTrue("the other screen does not ask for setup", second.uiState.value.setupAskedAgain)
+            assertEquals(StepStatus.Failed, steps(second.uiState.value)[1].status)
+
+            second.enableTerminal()
+
+            val lifted = first.uiState.value
+            assertFalse("the hold stayed on the screen that did not set up", lifted.setupAskedAgain)
+            assertNull("the setup step kept the answered refusal", lifted.activationFailure)
+            assertTrue(steps(lifted)[1].status != StepStatus.Failed)
+
+            second.setActivationCode("654321")
+            second.activate()
+
+            assertTrue("the next refusal for setup did not hold the other screen", first.uiState.value.setupAskedAgain)
+            assertEquals(StepStatus.Failed, steps(first.uiState.value)[1].status)
+        }
+
+    @Test
+    fun `a hold for setup shows its own reason over a screen's older refusal`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("The code isn't right", RuntimeException()))
+            val shared = PendingActivationPlan()
+            val first = model(terminal, automatic = false, plan = shared)
+            val second = model(terminal, automatic = false, plan = shared)
+            terminal.startPending()
+            second.setActivationCode("111111")
+            second.activate()
+            assertEquals("✗ The code isn't right", second.uiState.value.activationFailure)
+
+            terminal.refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            first.setActivationCode("123456")
+            first.activate()
+
+            assertEquals("✗ Set the terminal up again", second.uiState.value.activationFailure)
+        }
+
+    @Test
+    fun `a refusal for setup that ends the wait holds every screen`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal, refusalEndsWait = true)
+            val shared = PendingActivationPlan()
+            val first = model(terminal, automatic = false, plan = shared)
+            val second = model(terminal, automatic = false, plan = shared)
+            terminal.startPending()
+            first.setActivationCode("123456")
+            first.activate()
+            assertNull(terminal.activationId())
+
+            assertTrue("the other screen does not ask for setup", second.uiState.value.setupAskedAgain)
+            assertEquals("✗ Set the terminal up again", second.uiState.value.activationFailure)
+            assertTrue("the screen that was refused stopped asking", first.uiState.value.setupAskedAgain)
+        }
+
+    @Test
+    fun `a fetch answered after another screen's refusal for setup sends nothing and opens no sheet`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val shared = PendingActivationPlan()
+            val fetch = FakeTokenServerActivation(code = CompletableDeferred())
+            val fetching = model(terminal, automatic = true, plan = shared, activation = fetch)
+            val typing = model(terminal, automatic = false, plan = shared, setting = AutomaticActivationSetting(false))
+            terminal.startPending()
+            assertEquals(listOf(PENDING_ID), fetch.issuedFor)
+            typing.setActivationCode("123456")
+            typing.activate()
+            assertTrue(fetching.uiState.value.setupAskedAgain)
+
+            fetch.code.complete(TokenServerCodeAnswer.NoCode("HTTP 404"))
+
+            val shown = fetching.uiState.value
+            assertEquals("the fetched answer was acted on", listOf("123456"), terminal.activationCodes)
+            assertFalse("the sheet opened on a held id", shown.isActivationOpen)
+            assertEquals("the path line says a code is awaited", "", shown.activationPath)
+            assertTrue(shown.setupAskedAgain)
+        }
+
+    @Test
+    fun `a fetched code answered after another screen's refusal for setup is not sent`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val shared = PendingActivationPlan()
+            val fetch = FakeTokenServerActivation(code = CompletableDeferred())
+            val fetching = model(terminal, automatic = true, plan = shared, activation = fetch)
+            val typing = model(terminal, automatic = false, plan = shared, setting = AutomaticActivationSetting(false))
+            terminal.startPending()
+            typing.setActivationCode("123456")
+            typing.activate()
+
+            fetch.code.complete(TokenServerCodeAnswer.Code("012345"))
+
+            assertEquals("a code was sent for a held id", listOf("123456"), terminal.activationCodes)
+            assertEquals("", fetching.uiState.value.activationPath)
+        }
+
+    @Test
+    fun `a report answered after another screen's refusal for setup opens no sheet`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val shared = PendingActivationPlan()
+            val report = FakeTokenServerActivation(report = CompletableDeferred())
+            val reporting = model(terminal, automatic = false, plan = shared, activation = report)
+            val typing = model(terminal, automatic = false, plan = shared)
+            terminal.startPending()
+            assertEquals(listOf(PENDING_ID), report.reportedFor)
+            typing.setActivationCode("123456")
+            typing.activate()
+
+            report.report.complete(ActivationIdReport.Reported)
+
+            val shown = reporting.uiState.value
+            assertFalse("the sheet opened on a held id", shown.isActivationOpen)
+            assertEquals("the path line says a code is awaited", "", shown.activationPath)
+            assertTrue(shown.setupAskedAgain)
+        }
+
+    @Test
+    fun `the sheet opened while a refusal for setup holds stays open`() =
+        runTest {
+            val refusal = TerminalFailure("Set the terminal up again", RuntimeException(), asksForSetup = true)
+            val terminal = PendingDeviceTerminal(refusal = refusal)
+            val viewModel = model(terminal, automatic = false)
+            terminal.startPending()
+            viewModel.setActivationCode("123456")
+            viewModel.activate()
+            assertTrue(viewModel.uiState.value.setupAskedAgain)
+            assertFalse(viewModel.uiState.value.isActivationOpen)
+
+            viewModel.openActivation()
+
+            assertTrue("the hold closed the sheet the operator opened", viewModel.uiState.value.isActivationOpen)
+        }
+
+    @Test
+    fun `a change to the shared plan does not send a failed report again`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val shared = PendingActivationPlan()
+            val activation =
+                FakeTokenServerActivation(report = CompletableDeferred(ActivationIdReport.NotTaken("HTTP 500")))
+            model(terminal, automatic = false, plan = shared, activation = activation)
+            terminal.startPending()
+            assertEquals(listOf(PENDING_ID), activation.reportedFor)
+
+            shared.automaticCodeRefused("pending-9", "✗ The code isn't right")
+
+            assertEquals("a plan change sent the failed report again", listOf(PENDING_ID), activation.reportedFor)
         }
 
     @Test

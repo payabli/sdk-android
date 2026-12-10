@@ -162,7 +162,7 @@ class TapToPayViewModel(
                 evaluate(PendingActivationPlan.Trigger.SwitchChanged)
             }
         }
-        // A change another screen made to the shared plan, which this screen shows too.
+        // A change to the shared plan, made here or on another screen, which every screen shows.
         viewModelScope.launch {
             activationPlan.changes.drop(1).collect { evaluate(PendingActivationPlan.Trigger.WorkEnded) }
         }
@@ -359,7 +359,7 @@ class TapToPayViewModel(
         step: PendingActivationPlan.Step.ActivateAutomatically,
         answer: TokenServerCodeAnswer,
     ) {
-        if (!PendingActivationPlan.isCurrent(step, terminal.activationId(), automaticActivation.enabled.value)) {
+        if (!isStillCurrent(step)) {
             release(path = "")
             return
         }
@@ -379,33 +379,47 @@ class TapToPayViewModel(
         val result = terminal.activateDevice(code).map { "device activated" }
         record(TerminalAction.Activate, result)
         val failure = result.exceptionOrNull()
-        _uiState.update {
-            when {
-                failure == null -> it.withSheetClosed().copy(activationPath = PATH_AUTOMATIC)
-                asksForAnotherCode(failure) -> it.withRefusal(TerminalActionOutcome.failure(failure))
-                else -> it.withSheetClosed().copy(activationPath = PATH_REFUSED)
-            }
-        }
-        if (failure != null && asksForAnotherCode(failure)) {
-            activationPlan.automaticCodeRefused(step.activationId, TerminalActionOutcome.failure(failure))
+        when {
+            failure == null -> _uiState.update { it.withSheetClosed().copy(activationPath = PATH_AUTOMATIC) }
+            // Every screen, this one included, opens the sheet on it from the plan.
+            asksForAnotherCode(failure) ->
+                activationPlan.automaticCodeRefused(step.activationId, TerminalActionOutcome.failure(failure))
+            else -> _uiState.update { it.withSheetClosed().copy(activationPath = PATH_REFUSED) }
         }
     }
 
     /**
-     * Shows what the shared plan holds for the session's activation ID, whichever screen recorded it. A hold for setup
-     * fails the setup step, closes the sheet and drops a line saying a code is on its way. A refusal not yet shown here
-     * opens the sheet on it.
+     * Whether [step] still fits the session after a suspension: the same ID waits, in the same mode, and no refusal has
+     * sent it back to setup meanwhile, on this screen or another.
+     *
+     * @param step the step being run.
+     * @return true when the step may go on.
+     */
+    private fun isStillCurrent(step: PendingActivationPlan.Step): Boolean {
+        val activationId =
+            when (step) {
+                is PendingActivationPlan.Step.ActivateAutomatically -> step.activationId
+                is PendingActivationPlan.Step.ReportActivationId -> step.activationId
+            }
+        val current = PendingActivationPlan.isCurrent(step, terminal.activationId(), automaticActivation.enabled.value)
+        return current && !activationPlan.waitsForSetup(activationId)
+    }
+
+    /**
+     * Shows what the shared plan holds, whichever screen recorded it. The setup step asks to be run again exactly while
+     * the plan holds for setup: a hold that starts fails the step, closes the sheet and drops a line saying a code is
+     * on its way, and a hold answered anywhere lifts. A refusal not yet shown here opens the sheet on it.
      *
      * @param pendingId the session's activation ID while it waits for activation, otherwise null.
      */
     private fun showPlan(pendingId: String?) {
-        if (pendingId == null) return
-        if (activationPlan.waitsForSetup(pendingId)) {
-            if (!_uiState.value.setupAskedAgain) {
-                _uiState.update { it.heldForSetup(activationPlan.setupReason(pendingId)) }
-            }
-            return
+        val held = activationPlan.holdsForSetup
+        val asked = _uiState.value.setupAskedAgain
+        when {
+            held && !asked -> _uiState.update { it.heldForSetup(activationPlan.holdReason) }
+            !held && asked -> _uiState.update { it.copy(setupAskedAgain = false, activationFailure = null) }
         }
+        if (pendingId == null || activationPlan.waitsForSetup(pendingId)) return
         val refusal = activationPlan.refusalFor(pendingId)
         if (refusal != null && refusal !== shownRefusal) {
             shownRefusal = refusal
@@ -423,7 +437,7 @@ class TapToPayViewModel(
         val awaitsCode = activationPath == PATH_WAITING || activationPath == PATH_FETCHING
         return withSheetClosed().copy(
             setupAskedAgain = true,
-            activationFailure = activationFailure ?: reason,
+            activationFailure = reason ?: activationFailure,
             activationPath = if (awaitsCode) "" else activationPath,
         )
     }
@@ -465,8 +479,7 @@ class TapToPayViewModel(
                             "✗ The token server did not take the activation ID: ${report.line}"
                         }
                     }
-                val current =
-                    PendingActivationPlan.isCurrent(step, terminal.activationId(), automaticActivation.enabled.value)
+                val current = isStillCurrent(step)
                 _uiState.update {
                     if (current) {
                         it.copy(
@@ -637,11 +650,11 @@ class TapToPayViewModel(
                     if (action == TerminalAction.Charge) result.isSuccess else it.isApprovalOpen,
             )
         }
-        // The plan holds the request too: it outlives this screen, and the session keeps waiting under the same ID.
+        // The plan holds the request: it outlives this screen, and every screen alive shows it.
         if (action == TerminalAction.Activate || action.setsUp) {
-            val heldId = terminal.activationId().takeIf { _uiState.value.setupAskedAgain }
+            val state = _uiState.value
             when {
-                heldId != null -> activationPlan.setupAsked(heldId, _uiState.value.activationFailure)
+                state.setupAskedAgain -> activationPlan.setupAsked(terminal.activationId(), state.activationFailure)
                 // A setup that failed answers nothing, so a refusal for setup still holds its ID.
                 action.setsUp && result.isFailure -> Unit
                 else -> activationPlan.setupAnswered(setUp = action.setsUp)
