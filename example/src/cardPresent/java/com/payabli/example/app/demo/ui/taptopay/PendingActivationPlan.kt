@@ -52,22 +52,24 @@ class PendingActivationPlan {
     private var unansweredStep: Step? = null
     private var setupAskedId: String? = null
     private var setupAskedReason: String? = null
-    private var codeSentId: String? = null
+    private val codeSentIds = mutableSetOf<String>()
     private val refusals = MutableStateFlow<AutomaticRefusal?>(null)
 
     /**
-     * The latest automatic code refused while the session took another, so every screen alive shows it, and not only
-     * the one that sent it.
+     * The latest automatic code refused while the session took another, so every screen shows it, and not only the one
+     * that sent it. Null once another code is sent.
      */
     val automaticRefusal: StateFlow<AutomaticRefusal?> = refusals.asStateFlow()
 
     /**
-     * An automatic code refused while the session took another. A class and not a string, so the same refusal twice
-     * in a row still reaches every screen.
+     * An automatic code refused while the session took another. Not a data class, so no generated `toString` names the
+     * ID, and the same refusal twice in a row still reaches every screen.
      *
+     * @property activationId the ID the refused code was sent for.
      * @property line the refusal, as the sheet shows it.
      */
     class AutomaticRefusal(
+        val activationId: String,
         val line: String,
     )
 
@@ -86,7 +88,7 @@ class PendingActivationPlan {
     ): Step? {
         val activationId = pendingActivationId ?: return null
         if (waitsForSetup(activationId)) return null
-        if (activatesAutomatically && activationId == codeSentId) return null
+        if (activatesAutomatically && activationId in codeSentIds) return null
         val next =
             when (activatesAutomatically) {
                 true -> Step.ActivateAutomatically(activationId)
@@ -155,7 +157,7 @@ class PendingActivationPlan {
      * @return whether the caller may send the code.
      */
     fun claimCodeSend(activationId: String): Boolean {
-        if (activationId == codeSentId) return false
+        if (activationId in codeSentIds) return false
         codeSent(activationId)
         return true
     }
@@ -167,16 +169,22 @@ class PendingActivationPlan {
      * @param activationId the session's activation ID when the code is sent.
      */
     fun codeSent(activationId: String) {
-        codeSentId = activationId
+        codeSentIds += activationId
+        refusals.value = null
     }
 
     /**
-     * Records that an automatic code was refused while the session took another, for every screen alive to show.
+     * Records that the automatic code for [activationId] was refused while the session took another, for every screen
+     * to show.
      *
+     * @param activationId the ID the code was sent for.
      * @param line the refusal, as the sheet shows it.
      */
-    fun automaticCodeRefused(line: String) {
-        refusals.value = AutomaticRefusal(line)
+    fun automaticCodeRefused(
+        activationId: String,
+        line: String,
+    ) {
+        refusals.value = AutomaticRefusal(activationId, line)
     }
 
     /**
@@ -187,7 +195,7 @@ class PendingActivationPlan {
      */
     fun setupAnswered(setUp: Boolean) {
         val answered = setupAskedId ?: return
-        if (setUp && answered == codeSentId) codeSentId = null
+        if (setUp && answered != null) codeSentIds -= answered
         if (setUp && answered == handledId) handledId = null
         setupAskedId = null
         setupAskedReason = null

@@ -159,9 +159,9 @@ class TapToPayViewModel(
                 evaluate(PendingActivationPlan.Trigger.SwitchChanged)
             }
         }
-        // Without the current value, which a screen opened earlier has already shown.
+        // With the current value, so a screen opened after a refusal shows it while the session still waits.
         viewModelScope.launch {
-            activationPlan.automaticRefusal.drop(1).collect { refusal -> refusal?.let(::showRefusal) }
+            activationPlan.automaticRefusal.collect { refusal -> refusal?.let(::showRefusal) }
         }
     }
 
@@ -388,17 +388,19 @@ class TapToPayViewModel(
             }
         }
         if (failure != null && asksForAnotherCode(failure)) {
-            activationPlan.automaticCodeRefused(TerminalActionOutcome.failure(failure))
+            activationPlan.automaticCodeRefused(step.activationId, TerminalActionOutcome.failure(failure))
         }
     }
 
     /**
-     * Shows an automatic code refused on any screen. The session still waits for a code then.
+     * Shows an automatic code refused on any screen, while the session still waits under the refused code's ID.
      *
      * @param refusal what the plan recorded.
      */
-    private fun showRefusal(refusal: PendingActivationPlan.AutomaticRefusal) =
+    private fun showRefusal(refusal: PendingActivationPlan.AutomaticRefusal) {
+        if (refusal.activationId != terminal.activationId()) return
         _uiState.update { it.withRefusal(refusal.line) }
+    }
 
     /**
      * Opens the activation sheet, empty, with a refused automatic code's line under the boxes.

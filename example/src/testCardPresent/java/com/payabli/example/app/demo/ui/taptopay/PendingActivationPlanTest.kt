@@ -338,9 +338,27 @@ class PendingActivationPlanTest {
             val seen = mutableListOf<String>()
             backgroundScope.launch { plan.automaticRefusal.drop(1).collect { seen += it?.line.orEmpty() } }
 
-            plan.automaticCodeRefused("✗ The code isn't right")
-            plan.automaticCodeRefused("✗ The code isn't right")
+            plan.automaticCodeRefused("id-1", "✗ The code isn't right")
+            plan.automaticCodeRefused("id-1", "✗ The code isn't right")
 
             assertEquals(listOf("✗ The code isn't right", "✗ The code isn't right"), seen)
         }
+
+    @Test
+    fun `an id's sent code is kept after a later id's, so the earlier id is not sent again`() {
+        assertTrue(plan.claimCodeSend("id-1"))
+        assertTrue(plan.claimCodeSend("id-2"))
+
+        assertNull(step("id-1", automatic = true, trigger = Trigger.Appeared))
+        assertFalse(plan.claimCodeSend("id-1"))
+    }
+
+    @Test
+    fun `a refusal is forgotten once another code is sent`() {
+        plan.automaticCodeRefused("id-1", "✗ The code isn't right")
+
+        plan.codeSent("id-1")
+
+        assertNull(plan.automaticRefusal.value)
+    }
 }

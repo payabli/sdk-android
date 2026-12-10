@@ -1218,6 +1218,51 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `a screen opened after an automatic refusal shows it while the session still waits`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("The code isn't right", RuntimeException()))
+            val shared = PendingActivationPlan()
+            model(
+                terminal,
+                automatic = true,
+                plan = shared,
+                activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+            )
+            terminal.startPending()
+
+            val later = model(terminal, automatic = true, plan = shared, activation = FakeTokenServerActivation())
+
+            assertTrue("the later screen did not open the sheet", later.uiState.value.isActivationOpen)
+            assertTrue(
+                later.uiState.value.sheetMessage
+                    .contains("The code isn't right"),
+            )
+        }
+
+    @Test
+    fun `a screen opened after an automatic refusal stays closed once the session stops waiting`() =
+        runTest {
+            val terminal = PendingDeviceTerminal(refusal = TerminalFailure("The code isn't right", RuntimeException()))
+            val shared = PendingActivationPlan()
+            model(
+                terminal,
+                automatic = true,
+                plan = shared,
+                activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+            )
+            terminal.startPending()
+            terminal.stopWaiting()
+
+            val later = model(terminal, automatic = true, plan = shared, activation = FakeTokenServerActivation())
+
+            assertFalse(
+                "a refusal for a session no longer waiting opened the sheet",
+                later.uiState.value.isActivationOpen,
+            )
+            assertEquals("", later.uiState.value.sheetMessage)
+        }
+
+    @Test
     fun `an automatic code refused while the session waits leaves the boxes empty`() =
         runTest {
             val refusal = TerminalFailure("The code isn't right", RuntimeException())
@@ -1531,6 +1576,11 @@ private class PendingDeviceTerminal(
 
     /** The wait ended in the device itself, before [sessionState] says so. */
     private var waitEnded = false
+
+    /** Ends the wait without an activation, as a session reset would. */
+    fun stopWaiting() {
+        session.value = TerminalSessionState.Idle
+    }
 
     /** Lands the session on waiting for activation, as a setup that ended there would. */
     fun startPending() {
