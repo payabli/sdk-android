@@ -1,5 +1,9 @@
 package com.payabli.example.app.demo.ui.taptopay
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
 /**
  * What the Tap to Pay screen does for a session waiting for an activation code, once per activation ID and mode, from
  * the main thread. A failed report or a step cut off before any answer runs again, turning the switch acts in the new
@@ -49,6 +53,23 @@ class PendingActivationPlan {
     private var setupAskedId: String? = null
     private var setupAskedReason: String? = null
     private var codeSentId: String? = null
+    private val refusals = MutableStateFlow<AutomaticRefusal?>(null)
+
+    /**
+     * The latest automatic code refused while the session took another, so every screen alive shows it, and not only
+     * the one that sent it.
+     */
+    val automaticRefusal: StateFlow<AutomaticRefusal?> = refusals.asStateFlow()
+
+    /**
+     * An automatic code refused while the session took another. A class and not a string, so the same refusal twice
+     * in a row still reaches every screen.
+     *
+     * @property line the refusal, as the sheet shows it.
+     */
+    class AutomaticRefusal(
+        val line: String,
+    )
 
     /**
      * Decides what to run, and records it as run.
@@ -135,7 +156,7 @@ class PendingActivationPlan {
      */
     fun claimCodeSend(activationId: String): Boolean {
         if (activationId == codeSentId) return false
-        codeSentId = activationId
+        codeSent(activationId)
         return true
     }
 
@@ -147,6 +168,15 @@ class PendingActivationPlan {
      */
     fun codeSent(activationId: String) {
         codeSentId = activationId
+    }
+
+    /**
+     * Records that an automatic code was refused while the session took another, for every screen alive to show.
+     *
+     * @param line the refusal, as the sheet shows it.
+     */
+    fun automaticCodeRefused(line: String) {
+        refusals.value = AutomaticRefusal(line)
     }
 
     /**

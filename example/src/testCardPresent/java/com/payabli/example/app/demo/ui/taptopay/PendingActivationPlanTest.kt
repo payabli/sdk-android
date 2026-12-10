@@ -2,6 +2,10 @@ package com.payabli.example.app.demo.ui.taptopay
 
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Step
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan.Trigger
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -327,4 +331,17 @@ class PendingActivationPlanTest {
         plan.codeSent("id-3")
         assertFalse(plan.claimCodeSend("id-3"))
     }
+
+    @Test
+    fun `the same refusal twice reaches the screens twice`() =
+        runTest(UnconfinedTestDispatcher()) {
+            val seen = mutableListOf<String>()
+            val collecting = launch { plan.automaticRefusal.drop(1).collect { seen += it?.line.orEmpty() } }
+
+            plan.automaticCodeRefused("✗ The code isn't right")
+            plan.automaticCodeRefused("✗ The code isn't right")
+
+            assertEquals(listOf("✗ The code isn't right", "✗ The code isn't right"), seen)
+            collecting.cancel()
+        }
 }

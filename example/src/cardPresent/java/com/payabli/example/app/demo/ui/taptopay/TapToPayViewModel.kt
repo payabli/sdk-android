@@ -159,6 +159,10 @@ class TapToPayViewModel(
                 evaluate(PendingActivationPlan.Trigger.SwitchChanged)
             }
         }
+        // Without the current value, which a screen opened earlier has already shown.
+        viewModelScope.launch {
+            activationPlan.automaticRefusal.drop(1).collect { refusal -> refusal?.let(::showRefusal) }
+        }
     }
 
     fun setAmount(text: String) = _uiState.update { it.copy(amountText = text) }
@@ -379,18 +383,37 @@ class TapToPayViewModel(
         _uiState.update {
             when {
                 failure == null -> it.withSheetClosed().copy(activationPath = PATH_AUTOMATIC)
-                asksForAnotherCode(failure) ->
-                    it.copy(
-                        activationPath = PATH_WAITING,
-                        codeEntry = ActivationCodeEntry.of(""),
-                        sheetMessage = TerminalActionOutcome.failure(failure),
-                        isActivationOpen = true,
-                        activationId = terminal.activationId(),
-                    )
+                asksForAnotherCode(failure) -> it.withRefusal(TerminalActionOutcome.failure(failure))
                 else -> it.withSheetClosed().copy(activationPath = PATH_REFUSED)
             }
         }
+        if (failure != null && asksForAnotherCode(failure)) {
+            activationPlan.automaticCodeRefused(TerminalActionOutcome.failure(failure))
+        }
     }
+
+    /**
+     * Shows an automatic code refused on any screen. The session still waits for a code then.
+     *
+     * @param refusal what the plan recorded.
+     */
+    private fun showRefusal(refusal: PendingActivationPlan.AutomaticRefusal) =
+        _uiState.update { it.withRefusal(refusal.line) }
+
+    /**
+     * Opens the activation sheet, empty, with a refused automatic code's line under the boxes.
+     *
+     * @param line the refusal.
+     * @return this state with the sheet open on the refusal.
+     */
+    private fun TapToPayUiState.withRefusal(line: String): TapToPayUiState =
+        copy(
+            activationPath = PATH_WAITING,
+            codeEntry = ActivationCodeEntry.of(""),
+            sheetMessage = line,
+            isActivationOpen = true,
+            activationId = terminal.activationId(),
+        )
 
     /**
      * Reports this device's activation ID to the local token server, then opens the sheet with the outcome. A failed

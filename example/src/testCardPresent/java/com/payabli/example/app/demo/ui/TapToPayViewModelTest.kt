@@ -1184,6 +1184,40 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `an automatic code refused on a leaving screen opens the sheet on the screen that stays`() =
+        runTest {
+            val refusal = TerminalFailure("The code isn't right", RuntimeException())
+            val terminal = PendingDeviceTerminal(refusal = refusal, activationHold = CompletableDeferred())
+            val shared = PendingActivationPlan()
+            val leaving =
+                model(
+                    terminal,
+                    automatic = true,
+                    plan = shared,
+                    activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+                )
+            terminal.startPending()
+            assertEquals("the leaving screen did not send its code", listOf("012345"), terminal.activationCodes)
+            val staying =
+                model(
+                    terminal,
+                    automatic = true,
+                    plan = shared,
+                    activation = FakeTokenServerActivation(TokenServerCodeAnswer.Code("012345")),
+                )
+            assertFalse(staying.uiState.value.isActivationOpen)
+
+            terminal.activationHold?.complete(Unit)
+
+            assertEquals("the code was sent by both screens", listOf("012345"), terminal.activationCodes)
+            val shown = staying.uiState.value
+            assertTrue("the staying screen did not open the sheet", shown.isActivationOpen)
+            assertEquals(leaving.uiState.value.sheetMessage, shown.sheetMessage)
+            assertTrue("the refusal is not on the staying screen", shown.sheetMessage.contains("The code isn't right"))
+            assertEquals("", shown.codeEntry.digits)
+        }
+
+    @Test
     fun `an automatic code refused while the session waits leaves the boxes empty`() =
         runTest {
             val refusal = TerminalFailure("The code isn't right", RuntimeException())
