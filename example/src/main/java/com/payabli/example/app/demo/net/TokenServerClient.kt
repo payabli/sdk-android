@@ -220,17 +220,20 @@ class TokenServerClient(
      *
      * @param hangUp disconnects the exchange's connection.
      * @param ended counted down once the exchange has returned.
-     * @param deadline bounds how long this keeps trying.
+     * @param deadline bounds how long this keeps trying, and so how long it holds a thread: [HANG_UP_BUDGETS] times the
+     *   budget, from the cancellation, by the clock rather than by tries, since each reopened connect can stall for its
+     *   own timeout before the next disconnect ends it.
      */
     private fun hangUpUntilEnded(
         hangUp: () -> Unit,
         ended: CountDownLatch,
         deadline: Deadline,
     ) {
-        repeat((deadline.budgetMillis / HANG_UP_RETRY_MILLIS + 1).toInt()) {
+        val stopsAt = System.nanoTime() + deadline.budgetMillis * HANG_UP_BUDGETS * NANOS_PER_MILLI
+        do {
             hangUp()
             if (ended.await(HANG_UP_RETRY_MILLIS, TimeUnit.MILLISECONDS)) return
-        }
+        } while (System.nanoTime() - stopsAt < 0)
     }
 
     /** Throws a cancellation once the caller has gone, so nothing more is sent for it. */
@@ -363,6 +366,9 @@ class TokenServerClient(
 
         /** How often a hang-up is repeated while the exchange it ends is still running. */
         const val HANG_UP_RETRY_MILLIS = 50L
+
+        /** How many budgets a cancelled exchange gets to end, each reopened connect costing at most its timeout. */
+        const val HANG_UP_BUDGETS = 4L
         const val REQUEST_DEADLINE_MILLIS = 2L * TIMEOUT_MILLIS
         const val MILLIS_PER_SECOND = 1_000L
         const val NANOS_PER_MILLI = 1_000_000L

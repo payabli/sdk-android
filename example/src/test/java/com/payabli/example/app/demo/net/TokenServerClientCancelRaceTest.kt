@@ -50,6 +50,7 @@ class TokenServerClientCancelRaceTest {
             )
         val connection = URL("http://127.0.0.1:${listener.localPort}/").openConnection() as HttpURLConnection
 
+        var hungUpFirst = false
         val ended =
             try {
                 runBlocking {
@@ -68,17 +69,15 @@ class TokenServerClientCancelRaceTest {
                                 ) {
                                     // The caller goes away here, after the exchange's own check.
                                     runBlocking { self.await() }.cancel()
-                                    assertTrue(
-                                        "the cancellation's hang-up never closed the first connection",
-                                        firstClosed.await(BOUND_MILLIS, TimeUnit.MILLISECONDS),
-                                    )
+                                    // Read after the call, since the exchange keeps what it throws once cancelled.
+                                    hungUpFirst = firstClosed.await(BOUND_MILLIS, TimeUnit.MILLISECONDS)
                                     it.outputStream.use { stream -> stream.write("{}".toByteArray()) }
                                     it.responseCode
                                 }
                             }
                         }
                     self.complete(call)
-                    withTimeoutOrNull(BOUND_MILLIS) { call.join() }
+                    withTimeoutOrNull(BOUND_MILLIS) { call.join() }.also { call.cancel() }
                 }
             } finally {
                 release.countDown()
@@ -86,6 +85,7 @@ class TokenServerClientCancelRaceTest {
                 serving.join(BOUND_MILLIS)
             }
 
+        assertTrue("the cancellation's hang-up never closed the first connection", hungUpFirst)
         assertTrue("the exchange never opened the connection again", accepted.get() >= 2)
         assertNotNull("the connection opened again outlived the cancellation", ended)
     }
