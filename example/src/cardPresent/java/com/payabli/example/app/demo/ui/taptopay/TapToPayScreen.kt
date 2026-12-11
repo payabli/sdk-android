@@ -433,8 +433,7 @@ private fun ActivationSheetContent(
     val focusRequester = remember { FocusRequester() }
     // Here, so the help sheet leaves with this one.
     var helpOpen by rememberSaveable { mutableStateOf(false) }
-    // Also when work ends: the field is disabled while it runs, which drops its focus.
-    LaunchedEffect(helpOpen, state.isWorking) { if (!helpOpen && !state.isWorking) focusRequester.requestFocus() }
+    LaunchedEffect(helpOpen) { if (!helpOpen) focusRequester.requestFocus() }
     Column(
         modifier =
             Modifier
@@ -511,7 +510,7 @@ private fun ActivationIdSection(activationId: String?) {
  *
  * @param entry the digits the boxes show.
  * @param onCodeChange receives the field's whole text on every edit.
- * @param focusRequester focuses the field when the sheet opens, when help closes and when work ends.
+ * @param focusRequester focuses the field when the sheet opens and when help closes.
  * @param enabled false while a fetch or an activation runs, so typing cannot race it.
  */
 @Composable

@@ -47,6 +47,7 @@ import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1184,6 +1185,33 @@ class TapToPayViewModelTest {
 
             assertTrue(viewModel.uiState.value.isActivationOpen)
             assertEquals("✓ Activation ID reported to the token server", viewModel.uiState.value.sheetMessage)
+        }
+
+    @Test
+    fun `a report answered after the device moved to another id leaves the open sheet's line alone`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation =
+                FakeTokenServerActivation(report = CompletableDeferred(ActivationIdReport.NotTaken("HTTP 500")))
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+            viewModel.dismissActivation()
+            activation.report = CompletableDeferred()
+            viewModel.openActivation()
+            viewModel.dismissActivation()
+            viewModel.openActivation()
+            terminal.pendingId = "pending-2"
+            val oldReport = activation.report
+            // Holds the new ID's report, which follows, so only the old one's answer can write the line.
+            activation.report = CompletableDeferred()
+
+            oldReport.complete(ActivationIdReport.Reported)
+
+            assertNotEquals(
+                "an old id's report wrote the open sheet's line",
+                "✓ Activation ID reported to the token server",
+                viewModel.uiState.value.sheetMessage,
+            )
         }
 
     @Test

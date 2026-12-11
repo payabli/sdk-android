@@ -29,7 +29,7 @@ import kotlin.concurrent.thread
  */
 class TokenServerClientCancelRaceTest {
     @Test
-    fun `a connection opened again after the cancellation's hang-up is ended too, however slowly the server answers`() {
+    fun `an exchange cancelled before it writes ends, however slowly the server answers a connection it opens again`() {
         val release = CountDownLatch(1)
         val firstClosed = CountDownLatch(1)
         val accepted = AtomicInteger()
@@ -87,7 +87,7 @@ class TokenServerClientCancelRaceTest {
             }
 
         assertTrue("the cancellation's hang-up never closed the first connection", hungUpFirst)
-        assertNotNull("the connection opened again outlived the cancellation", ended)
+        assertNotNull("the cancelled exchange outlived the cancellation", ended)
     }
 
     @Test

@@ -584,7 +584,8 @@ class TapToPayViewModel(
                             "✗ The token server did not take the activation ID: ${report.line}"
                         }
                     }
-                val opens = isStillCurrent(step) && dismissals == dismissalsAtStart
+                val current = isStillCurrent(step)
+                val opens = current && dismissals == dismissalsAtStart
                 _uiState.update {
                     if (opens) {
                         it.copy(
@@ -593,7 +594,7 @@ class TapToPayViewModel(
                             isActivationOpen = true,
                             activationId = terminal.activationId(),
                         )
-                    } else if (it.isActivationOpen) {
+                    } else if (current && it.isActivationOpen) {
                         // Reopened since it was closed: the sheet shows the outcome without opening again.
                         it.copy(activationNote = note, sheetMessage = note)
                     } else {
