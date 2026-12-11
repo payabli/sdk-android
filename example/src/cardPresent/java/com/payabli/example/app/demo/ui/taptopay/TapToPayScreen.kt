@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -109,7 +110,10 @@ fun TapToPayScreen(
     // Step 1 stops offering its own recheck as soon as it reads Done, which is exactly the state
     // this protects.
     RecheckWhenFocused(actions.onRecheck)
-    LaunchedEffect(actions.onAppear) { actions.onAppear() }
+    DisposableEffect(actions.onAppear, actions.onDisappear) {
+        actions.onAppear()
+        onDispose { actions.onDisappear() }
+    }
 
     val steps =
         TerminalSteps.forCharging(
@@ -450,6 +454,7 @@ private fun ActivationSheetContent(
             entry = state.codeEntry,
             onCodeChange = actions.onActivationCodeChange,
             focusRequester = focusRequester,
+            enabled = !state.isWorking,
         )
         OutcomeLine(state.sheetMessage)
         if (state.codeEntry.digits.isEmpty() && state.activationId != null) {
@@ -506,12 +511,14 @@ private fun ActivationIdSection(activationId: String?) {
  * @param entry the digits the boxes show.
  * @param onCodeChange receives the field's whole text on every edit.
  * @param focusRequester focuses the field when the sheet opens and when help closes.
+ * @param enabled false while a fetch or an activation runs, so typing cannot race it.
  */
 @Composable
 private fun ActivationCodeBoxes(
     entry: ActivationCodeEntry,
     onCodeChange: (String) -> Unit,
     focusRequester: FocusRequester,
+    enabled: Boolean,
 ) {
     var focused by remember { mutableStateOf(false) }
     val digits = entry.digits
@@ -522,6 +529,7 @@ private fun ActivationCodeBoxes(
             BasicTextField(
                 value = value,
                 onValueChange = { onCodeChange(it.text) },
+                enabled = enabled,
                 modifier =
                     Modifier
                         .matchParentSize()

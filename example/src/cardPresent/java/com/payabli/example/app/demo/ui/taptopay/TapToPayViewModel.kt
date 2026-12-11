@@ -27,6 +27,8 @@ import com.payabli.example.app.demo.terminal.TerminalLog
 import com.payabli.example.app.demo.terminal.TerminalSessionState
 import com.payabli.example.app.demo.terminal.setupAskedAfter
 import com.payabli.example.app.sdk.failureEventDetail
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -130,6 +132,15 @@ class TapToPayViewModel(
     /** Whether this screen shows the plan's hold for setup, which [record] does not set. */
     private var shownHold = false
 
+    /** Whether the screen is shown. A tab left keeps this view model, so the plan starts nothing while hidden. */
+    private var shown = true
+
+    /** The plan's token server request, until a code is sent: leaving the screen cancels it. */
+    private var plannedRequest: Job? = null
+
+    /** Counts the sheet's dismissals, so a request that outlives one does not open the sheet again. */
+    private var dismissals = 0
+
     private val _uiState =
         MutableStateFlow(TapToPayUiState(configuration = configuration, tokenServer = tokenServer))
     val uiState: StateFlow<TapToPayUiState> = _uiState.asStateFlow()
@@ -194,12 +205,22 @@ class TapToPayViewModel(
 
     /** Closes the activation sheet and forgets what it held, so it opens empty next time. */
     fun dismissActivation() {
+        dismissals++
         _uiState.update { it.withSheetClosed() }
         activationPlan.refusalDismissed()
     }
 
     /** Acts on a device waiting for activation when the screen is shown. */
-    fun onAppear() = evaluate(PendingActivationPlan.Trigger.Appeared)
+    fun onAppear() {
+        shown = true
+        evaluate(PendingActivationPlan.Trigger.Appeared)
+    }
+
+    /** Cancels the plan's token server request while it has sent no code; the next [onAppear] runs it again. */
+    fun onDisappear() {
+        shown = false
+        plannedRequest?.cancel()
+    }
 
     fun setCloseTransactionId(text: String) = _uiState.update { it.copy(closeTransactionId = text) }
 
@@ -346,7 +367,7 @@ class TapToPayViewModel(
     private fun evaluate(trigger: PendingActivationPlan.Trigger) {
         val pendingId = terminal.activationId()
         showPlan(pendingId)
-        if (_uiState.value.isWorking) return
+        if (!shown || _uiState.value.isWorking) return
         when (val step = activationPlan.step(pendingId, automaticActivation.enabled.value, trigger)) {
             is PendingActivationPlan.Step.ActivateAutomatically -> activateAutomatically(step)
             is PendingActivationPlan.Step.ReportActivationId -> reportActivationId(step)
@@ -372,7 +393,7 @@ class TapToPayViewModel(
         _uiState.update { it.copy(activationPath = PATH_FETCHING) }
         // No code has been sent before the token server answers, so until then the next screen may fetch one.
         activationPlan.awaitingAnswer(step)
-        viewModelScope.launch {
+        startPlannedRequest {
             var settled = false
             try {
                 val answer = tokenServerActivation.issueCode(configuration.entryPoint, step.activationId)
@@ -409,6 +430,8 @@ class TapToPayViewModel(
         if (!ActivationCodeEntry.isCode(code)) {
             return askForCode("✗ The token server's code is not six digits, so it was not sent")
         }
+        // A code may be sent from here, and a sent code is spent, so leaving the screen no longer cancels this.
+        plannedRequest = null
         if (!activationPlan.claimCodeSend(step.activationId)) {
             release(path = PATH_WAITING)
             return
@@ -477,11 +500,25 @@ class TapToPayViewModel(
                 }
         }
         shownHold = held
+        if (pendingId == null || activationPlan.refusalFor(pendingId) == null) closeRetiredRefusal()
         if (pendingId == null || activationPlan.waitsForSetup(pendingId)) return
         val refusal = activationPlan.refusalFor(pendingId)
         if (refusal != null && refusal !== shownRefusal) {
             shownRefusal = refusal
             _uiState.update { it.withRefusal(refusal.line) }
+        }
+    }
+
+    /**
+     * Closes the sheet a retired refusal opened here, once the refusal is retired anywhere. A sheet showing anything
+     * else stays, one whose activation is running included, since starting it clears the line.
+     */
+    private fun closeRetiredRefusal() {
+        val retired = shownRefusal ?: return
+        shownRefusal = null
+        _uiState.update {
+            val showsIt = it.isActivationOpen && it.sheetMessage == retired.line
+            if (showsIt) it.withSheetClosed() else it
         }
     }
 
@@ -525,7 +562,8 @@ class TapToPayViewModel(
     private fun reportActivationId(step: PendingActivationPlan.Step.ReportActivationId) {
         _uiState.update { it.copy(activationPath = PATH_WAITING, isReportingId = true) }
         activationPlan.awaitingAnswer(step)
-        viewModelScope.launch {
+        val dismissalsAtStart = dismissals
+        startPlannedRequest {
             try {
                 val report = tokenServerActivation.reportId(configuration.entryPoint, step.activationId)
                 activationPlan.answered(step)
@@ -537,9 +575,9 @@ class TapToPayViewModel(
                             "✗ The token server did not take the activation ID: ${report.line}"
                         }
                     }
-                val current = isStillCurrent(step)
+                val opens = isStillCurrent(step) && dismissals == dismissalsAtStart
                 _uiState.update {
-                    if (current) {
+                    if (opens) {
                         it.copy(
                             activationNote = note,
                             sheetMessage = note,
@@ -555,6 +593,18 @@ class TapToPayViewModel(
             }
             evaluate(PendingActivationPlan.Trigger.WorkEnded)
         }
+    }
+
+    /**
+     * Starts [block] as the plan's request, so [onDisappear] can cancel it. Started after the job is kept, so a block
+     * that clears [plannedRequest] before suspending is not overwritten.
+     *
+     * @param block the request and what follows it.
+     */
+    private fun startPlannedRequest(block: suspend () -> Unit) {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { block() }
+        plannedRequest = job
+        job.start()
     }
 
     /**
@@ -628,6 +678,7 @@ class TapToPayViewModel(
                 released.copy(
                     activationNote = line,
                     sheetMessage = line,
+                    codeEntry = ActivationCodeEntry.of(""),
                     isActivationOpen = true,
                     activationId = terminal.activationId(),
                 )

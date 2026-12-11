@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -158,6 +159,44 @@ class TapToPayActivationScreenInstrumentedTest {
     }
 
     @Test
+    fun theCodeFieldTakesNoTypingWhileWorkRuns() {
+        render()
+        show(sheet(code = "").copy(isFetchingCode = true))
+        compose.onNodeWithContentDescription(CODE_FIELD).assertIsNotEnabled()
+
+        show(sheet(code = "012345").copy(workingAction = TerminalAction.Activate))
+        compose.onNodeWithContentDescription(CODE_FIELD).assertIsNotEnabled()
+
+        show(sheet(code = "").copy(isFetchingCode = false, workingAction = null))
+        compose.onNodeWithContentDescription(CODE_FIELD).assertIsEnabled()
+    }
+
+    @Test
+    fun theScreenSaysWhenItLeavesAndWhenItComesBack() {
+        var appeared = 0
+        var disappeared = 0
+        var onScreen by mutableStateOf(true)
+        val counting =
+            TapToPayActions.none().copy(onAppear = { appeared++ }, onDisappear = { disappeared++ })
+        // A tab switch takes the screen out of the composition and keeps its view model, as this does.
+        compose.setContent {
+            PayabliDemoTheme { if (onScreen) TapToPayScreen(state = state, actions = counting) }
+        }
+        compose.waitForIdle()
+        assertEquals(1, appeared)
+        assertEquals(0, disappeared)
+
+        onScreen = false
+        compose.waitForIdle()
+        assertEquals("leaving did not stop the screen's work", 1, disappeared)
+
+        onScreen = true
+        compose.waitForIdle()
+        assertEquals("coming back did not restart it", 2, appeared)
+        assertEquals(1, disappeared)
+    }
+
+    @Test
     fun aRefusalForSetupLeavesSetUpTheTerminalToPress() {
         render()
         show(
@@ -185,6 +224,7 @@ class TapToPayActivationScreenInstrumentedTest {
         const val NOTE = "✓ Activation ID reported to the token server"
         const val SHEET_LINE = "✗ The token server issued no code: HTTP 404"
         const val SETUP_LINE = "✗ Set the terminal up again"
+        const val CODE_FIELD = "Activation code"
         val MOVING_ON = listOf("Set up the terminal", "Activate this device", "Charge", "Run full setup")
     }
 }
