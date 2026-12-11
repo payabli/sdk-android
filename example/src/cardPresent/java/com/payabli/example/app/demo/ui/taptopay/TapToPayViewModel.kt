@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 data class TapToPayUiState(
@@ -132,8 +133,14 @@ class TapToPayViewModel(
     /** Whether this screen shows the plan's hold for setup, which [record] does not set. */
     private var shownHold = false
 
+    /** How many compositions show the screen. A swap can show the new one before the old one leaves, so it counts. */
+    private var appearances = 0
+
+    /** Whether the screen has been shown, so a view model no screen drives yet still plans. */
+    private var everAppeared = false
+
     /** Whether the screen is shown. A tab left keeps this view model, so the plan starts nothing while hidden. */
-    private var shown = true
+    private val shown: Boolean get() = !everAppeared || appearances > 0
 
     /** The plan's token server request, until a code is sent: leaving the screen cancels it. */
     private var plannedRequest: Job? = null
@@ -212,14 +219,16 @@ class TapToPayViewModel(
 
     /** Acts on a device waiting for activation when the screen is shown. */
     fun onAppear() {
-        shown = true
+        everAppeared = true
+        appearances++
         evaluate(PendingActivationPlan.Trigger.Appeared)
     }
 
     /** Cancels the plan's token server request while it has sent no code; the next [onAppear] runs it again. */
     fun onDisappear() {
-        shown = false
-        plannedRequest?.cancel()
+        everAppeared = true
+        appearances = (appearances - 1).coerceAtLeast(0)
+        if (!shown) plannedRequest?.cancel()
     }
 
     fun setCloseTransactionId(text: String) = _uiState.update { it.copy(closeTransactionId = text) }
@@ -584,6 +593,9 @@ class TapToPayViewModel(
                             isActivationOpen = true,
                             activationId = terminal.activationId(),
                         )
+                    } else if (it.isActivationOpen) {
+                        // Reopened since it was closed: the sheet shows the outcome without opening again.
+                        it.copy(activationNote = note, sheetMessage = note)
                     } else {
                         it.copy(activationNote = note)
                     }
@@ -602,7 +614,15 @@ class TapToPayViewModel(
      * @param block the request and what follows it.
      */
     private fun startPlannedRequest(block: suspend () -> Unit) {
-        val job = viewModelScope.launch(start = CoroutineStart.LAZY) { block() }
+        val job =
+            viewModelScope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    block()
+                } finally {
+                    // A cancelled request can unwind after the screen came back, whose own trigger found it working.
+                    if (!isActive && shown && viewModelScope.isActive) evaluate(PendingActivationPlan.Trigger.Appeared)
+                }
+            }
         plannedRequest = job
         job.start()
     }

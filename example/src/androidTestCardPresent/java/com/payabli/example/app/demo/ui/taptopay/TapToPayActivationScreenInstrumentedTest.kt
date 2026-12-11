@@ -4,7 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
@@ -169,6 +171,17 @@ class TapToPayActivationScreenInstrumentedTest {
 
         show(sheet(code = "").copy(isFetchingCode = false, workingAction = null))
         compose.onNodeWithContentDescription(CODE_FIELD).assertIsEnabled()
+    }
+
+    @Test
+    fun theCodeFieldTakesFocusAgainWhenWorkEnds() {
+        render()
+        show(sheet(code = "").copy(isFetchingCode = true))
+        compose.onNodeWithContentDescription(CODE_FIELD).assertIsNotFocused()
+
+        show(sheet(code = "").copy(isFetchingCode = false, workingAction = null))
+
+        compose.onNodeWithContentDescription(CODE_FIELD).assertIsFocused()
     }
 
     @Test

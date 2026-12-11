@@ -1051,6 +1051,55 @@ class TapToPayViewModelTest {
         }
 
     @Test
+    fun `a cancelled fetch that unwinds after the screen came back is fetched again`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = CompletableDeferred(), outlivesCaller = true)
+            val viewModel = model(terminal, automatic = true, activation = activation)
+            terminal.startPending()
+
+            viewModel.onDisappear()
+            viewModel.onAppear()
+            activation.code.complete(TokenServerCodeAnswer.Code("012345"))
+
+            assertEquals(listOf(PENDING_ID, PENDING_ID), activation.issuedFor)
+            assertEquals(listOf("012345"), terminal.activationCodes)
+        }
+
+    @Test
+    fun `a cancelled report that unwinds after the screen came back is sent again`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(report = CompletableDeferred(), outlivesCaller = true)
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+
+            viewModel.onDisappear()
+            viewModel.onAppear()
+            activation.report.complete(ActivationIdReport.Reported)
+
+            assertEquals(listOf(PENDING_ID, PENDING_ID), activation.reportedFor)
+            assertTrue(viewModel.uiState.value.isActivationOpen)
+        }
+
+    @Test
+    fun `a screen shown again before the old one leaves keeps its fetch and its plan running`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = CompletableDeferred())
+            val viewModel = model(terminal, automatic = true, activation = activation)
+            viewModel.onAppear()
+            terminal.startPending()
+
+            viewModel.onAppear()
+            viewModel.onDisappear()
+            activation.code.complete(TokenServerCodeAnswer.Code("012345"))
+
+            assertEquals(listOf(PENDING_ID), activation.issuedFor)
+            assertEquals(listOf("012345"), terminal.activationCodes)
+        }
+
+    @Test
     fun `a device that starts waiting while the screen is away gets its code once the screen is back`() =
         runTest {
             val terminal = PendingDeviceTerminal()
@@ -1115,6 +1164,26 @@ class TapToPayViewModelTest {
             assertEquals(listOf(PENDING_ID, PENDING_ID), activation.reportedFor)
             assertFalse("the report opened a sheet the user closed", viewModel.uiState.value.isActivationOpen)
             assertEquals("✓ Activation ID reported to the token server", viewModel.uiState.value.activationNote)
+        }
+
+    @Test
+    fun `a sheet closed and opened again while a report runs shows its outcome`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation =
+                FakeTokenServerActivation(report = CompletableDeferred(ActivationIdReport.NotTaken("HTTP 500")))
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+            viewModel.dismissActivation()
+            activation.report = CompletableDeferred()
+            viewModel.openActivation()
+            viewModel.dismissActivation()
+            viewModel.openActivation()
+
+            activation.report.complete(ActivationIdReport.Reported)
+
+            assertTrue(viewModel.uiState.value.isActivationOpen)
+            assertEquals("✓ Activation ID reported to the token server", viewModel.uiState.value.sheetMessage)
         }
 
     @Test
