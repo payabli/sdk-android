@@ -4,6 +4,7 @@ import com.payabli.example.app.demo.payment.FailureText
 import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.taptopay.TapToPayCapture
+import com.payabli.sdk.taptopay.session.TapToPaySessionState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -172,5 +173,29 @@ class TapToPayFailureForScreenTest {
                 .shown
 
         assertEquals("This phone's Android version is too old for Tap to Pay.", shown)
+    }
+
+    @Test
+    fun `a setup reads as done only when the SDK hands off to activation and the session waits`() {
+        val handoff = PayabliGenericException(PayabliErrorType.DEVICE_PENDING_ACTIVATION, "a reason").forScreen()
+        val refusedWithWait = PayabliGenericException(PayabliErrorType.PERMISSION_DENIED, "a reason").forScreen()
+        val abandoned = PayabliGenericException(PayabliErrorType.UNKNOWN, "a reason").forScreen()
+
+        val waits = TapToPaySessionState.PendingActivation(activationId = "activation-1")
+
+        assertTrue(handsOffToActivation(handoff, waits))
+        assertTrue("a refusal the SDK lands a wait for is a handoff", handsOffToActivation(refusedWithWait, waits))
+        assertFalse("a handoff with no wait is a failure", handsOffToActivation(handoff, TapToPaySessionState.Idle))
+        assertFalse("a handoff with no session is a failure", handsOffToActivation(handoff, session = null))
+        assertFalse("an earlier wait hid an abandoned setup", handsOffToActivation(abandoned, waits))
+        val handedOff = setOf(PayabliErrorType.DEVICE_PENDING_ACTIVATION, PayabliErrorType.PERMISSION_DENIED)
+        PayabliErrorType.entries.filterNot { it in handedOff }.forEach { type ->
+            val refused = PayabliGenericException(type, "a reason").forScreen()
+            assertFalse("an earlier wait hid a $type setup", handsOffToActivation(refused, waits))
+        }
+        assertFalse(
+            "an earlier wait hid a setup that never reached the SDK",
+            handsOffToActivation(IllegalStateException("no session"), waits),
+        )
     }
 }

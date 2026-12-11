@@ -2,6 +2,7 @@ package com.payabli.example.app
 
 import android.content.Context
 import androidx.annotation.VisibleForTesting
+import com.payabli.example.app.demo.config.AutomaticActivationSetting
 import com.payabli.example.app.demo.config.DemoConfiguration
 import com.payabli.example.app.demo.config.SimpleCaptureSetting
 import com.payabli.example.app.demo.config.TokenHostDefaults
@@ -101,6 +102,15 @@ class AppContainer(
             )
         }
 
+    /** Whether the Tap to Pay screen activates a waiting device by itself. Starts from the saved choice, and on. */
+    val automaticActivation: AutomaticActivationSetting =
+        appContext.getSharedPreferences(DEMO_SETTINGS, Context.MODE_PRIVATE).let { prefs ->
+            AutomaticActivationSetting(
+                initial = prefs.getBoolean(ACTIVATES_AUTOMATICALLY, true),
+                save = { prefs.edit().putBoolean(ACTIVATES_AUTOMATICALLY, it).apply() },
+            )
+        }
+
     /**
      * Step one for both payment screens: the token server, then the SDK.
      *
@@ -164,3 +174,4 @@ class AppContainer(
 
 private const val DEMO_SETTINGS = "demo-settings"
 private const val SIMPLE_CAPTURE_SHOWN = "simple-capture-shown"
+private const val ACTIVATES_AUTOMATICALLY = "activates-automatically"

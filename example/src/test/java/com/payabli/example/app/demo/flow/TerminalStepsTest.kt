@@ -194,6 +194,18 @@ class TerminalStepsTest {
     }
 
     @Test
+    fun `a session waiting for a code again asks for one after an earlier activation`() {
+        val again =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = false,
+                activated = true,
+            )
+        assertEquals(StepStatus.Current, again[2].status)
+    }
+
+    @Test
     fun `an activation that succeeded reads as done, not as one that never applied`() {
         // Both let step 4 run, and they say different things happened. The session reports Ready for
         // either, so only the caller can tell them apart.

@@ -22,8 +22,8 @@ session exists yet to hold a token provider.
 ## Requirements
 
 Node 18 or newer. `server.mjs` uses the global `fetch`, which stopped requiring
-the `--experimental-fetch` flag in Node v18.0.0. There are no dependencies and
-no `package.json`, only Node built-ins.
+the `--experimental-fetch` flag in Node v18.0.0. There are no dependencies, only
+Node built-ins: `package.json` names no packages and exists to run the tests.
 
 ## Setup
 
@@ -43,6 +43,8 @@ Start the server:
 ```bash
 node server.mjs
 ```
+
+Run its tests with `npm test`. They read no `.env` and make no network request.
 
 By default the server binds only to `127.0.0.1`, the loopback interface of the
 development machine it runs on. Keep that default for emulator testing, so local
@@ -148,13 +150,14 @@ be unable to reach any endpoint. Only the cleartext config is debug-scoped.
 
 ## Card-present routes
 
-Two routes back the Tap to pay screen's device and activation steps. Both act on
+Three routes back the Tap to pay screen's device and activation steps. Each acts on
 `PAYABLI_ENTRY` unless the request names an `entry` of its own.
 
 | Route | Method | Returns |
 |---|---|---|
 | `/payabli/devices` | GET or POST | the SoftPOS devices registered to the entry point, with a readable status |
 | `/payabli/activation-code` | POST | an activation code for a device |
+| `/payabli/activation-id` | POST | `204` with no body, after keeping a device's activation ID; see Tap to Pay device activation |
 
 ```bash
 curl -s -X POST -H 'Content-Type: application/json' -d '{}' \
@@ -166,15 +169,65 @@ curl -s -X POST -H 'Content-Type: application/json' \
 ```
 
 `deviceId` targets one device. A host app reads it from `activationId` on the `PendingActivation`
-session state, and sends it to its backend. Omitted, the newest **pending** device is used and the response says so
-in `resolvedFrom`, which is a convenience for a single-device setup rather than a guess to rely on. A
+session state, and sends it to its backend. Omitted, the server uses the activation ID last reported for the
+entry point, or else the newest **pending** device; the response says which in `resolvedFrom`. The
+newest pending device is a convenience for a single-device setup rather than a guess to rely on. A
 serial number cannot stand in: it is the app's install identifier and every record a reinstall leaves
 behind shares it.
 
 `/payabli/devices` also returns `unavailable`, the devices whose per-device lookup was declined, with
 the code and text. They are named rather than dropped from the list.
 
-The sample app doesn't call these: it takes the activation code from whoever issued it.
+The sample app calls the last two, from its Tap to pay screen; the next section says when.
+
+## Tap to Pay device activation
+
+An app can report its activation ID, so that a request for a code with no `deviceId` still names
+exactly that device. From the development machine:
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"deviceId":"4da924ef-..."}' \
+  http://127.0.0.1:8787/payabli/activation-id
+```
+
+The body is `{ "entry"?: "...", "deviceId": "..." }`, and the server answers `204` with no body.
+`entry` defaults to `PAYABLI_ENTRY`, as it does for the activation code. Each of these answers `400`
+and keeps nothing: a body that is not a JSON object, no `deviceId`, no `entry` while `PAYABLI_ENTRY`
+is unset, and an `entry` or `deviceId` longer than 128 characters.
+
+The server keeps one ID per entry point and the last report wins, so a second device reporting on the
+same entry point replaces the first. Reports are held in memory until the server restarts. A script
+working with more than one pending device on an entry point passes `deviceId` on every request rather
+than relying on a report.
+
+Like every route here, this one authenticates no caller, so anything that can reach the server can
+replace the reported ID. It is for local use: keep the loopback bind that Physical Device Notes
+recommends.
+
+With no `deviceId`, `/payabli/activation-code` uses the ID reported for the entry point, and
+otherwise the newest pending device. `resolvedFrom` says which: `request`, `reported`,
+`onlyPendingDevice`, or `newestOf<count>Pending`. The count is in the value, so `newestOf8Pending`
+says the choice was made from eight candidates and is worth checking.
+
+A reported device whose challenge is declined answers the decline, and the server never falls back
+to another device; a requested one is treated the same way. The error names the device and how it
+was chosen, so a stale report reads as `resolvedFrom reported`:
+
+```text
+Activation challenge for <deviceId> (resolvedFrom <path>) declined (<code>): <text>
+```
+
+No activation code reaches the log or an error's `detail`. In an upstream answer the server reports, the
+value of a `code`, `activationCode` or credential key reads `[REDACTED]` at any depth, and an answer that
+is not JSON is reported by its size alone. Six digits standing alone read `[REDACTED]` anywhere in a
+`detail` or a log line.
+
+The sample app's **Activate automatically** switch is on by default. On, the Tap to pay screen
+requests the code for its activation ID from `/payabli/activation-code` and activates with it, once
+per activation ID. Off, it reports its activation ID to `/payabli/activation-id` and opens the code
+sheet, where **Get activation code** requests the code. A production app never fetches its own
+activation code.
 
 ## Selecting an environment
 

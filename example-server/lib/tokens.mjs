@@ -4,7 +4,7 @@
 // serve each other's token.
 
 import { createHash } from "node:crypto";
-import { LocalTokenServerError, safeJson } from "./errors.mjs";
+import { describeUpstreamBody, LocalTokenServerError } from "./errors.mjs";
 import {
   cacheTtlSeconds,
   defaultApiBaseUrl,
@@ -91,7 +91,7 @@ export async function exchangeCredentials(options = {}, { forceRefresh = false }
 
   if (!upstream.ok) {
     throw new Error(
-      `Payabli token exchange failed with HTTP ${upstream.status}: ${safeJson(payload)}`
+      `Payabli token exchange failed with HTTP ${upstream.status}: ${describeUpstreamBody(text)}`
     );
   }
 

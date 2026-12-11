@@ -1,0 +1,8 @@
+{
+  "name": "payabli-android-example-server",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "PAYABLI_ENV_FILE=/dev/null node --test test/*.test.mjs"
+  }
+}
