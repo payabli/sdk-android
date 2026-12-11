@@ -21,6 +21,8 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
@@ -173,19 +175,22 @@ class TokenServerClient(
      * @return what [exchange] returned. Throws what it threw, a [SocketTimeoutException] at the deadline, or a
      *   cancellation once the caller is gone.
      */
-    private suspend fun <T> HttpURLConnection.exchangeCancellably(
+    internal suspend fun <T> HttpURLConnection.exchangeCancellably(
         deadline: Deadline,
         configure: HttpURLConnection.() -> Unit,
         exchange: (HttpURLConnection) -> T,
     ): T {
         val hangUpLock = Any()
         val hangUp = { synchronized(hangUpLock) { disconnect() } }
+        val ended = CountDownLatch(1)
         val outcome =
             withTimeoutOrNull(deadline.budgetMillis) {
                 suspendCancellableCoroutine { continuation ->
                     // Armed before connecting, so a platform whose disconnect stops a connect in progress does not
                     // wait for it. Run off the cancelling thread, which is the main thread when a screen goes away.
-                    continuation.invokeOnCancellation { ioDispatcher.asExecutor().execute { hangUp() } }
+                    continuation.invokeOnCancellation {
+                        ioDispatcher.asExecutor().execute { hangUpUntilEnded(hangUp, ended, deadline) }
+                    }
                     val result =
                         runCatching {
                             continuation.throwIfGone()
@@ -195,8 +200,7 @@ class TokenServerClient(
                             continuation.throwIfGone()
                             exchange(this@exchangeCancellably)
                         }
-                    // Also after a cancellation: a write after its disconnect connects again, and that connection is
-                    // ended here once its read returns, at the read timeout at most.
+                    ended.countDown()
                     hangUp()
                     // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
                     continuation.resume(result)
@@ -208,6 +212,25 @@ class TokenServerClient(
             throw deadline.expired()
         }
         return outcome.getOrThrow()
+    }
+
+    /**
+     * Disconnects until the exchange ends. A write after a disconnect opens the connection again, so one disconnect
+     * can miss a read that a slow server keeps alive.
+     *
+     * @param hangUp disconnects the exchange's connection.
+     * @param ended counted down once the exchange has returned.
+     * @param deadline bounds how long this keeps trying.
+     */
+    private fun hangUpUntilEnded(
+        hangUp: () -> Unit,
+        ended: CountDownLatch,
+        deadline: Deadline,
+    ) {
+        repeat((deadline.budgetMillis / HANG_UP_RETRY_MILLIS + 1).toInt()) {
+            hangUp()
+            if (ended.await(HANG_UP_RETRY_MILLIS, TimeUnit.MILLISECONDS)) return
+        }
     }
 
     /** Throws a cancellation once the caller has gone, so nothing more is sent for it. */
@@ -222,7 +245,7 @@ class TokenServerClient(
      *
      * @param budgetMillis how long the exchange may take, from now.
      */
-    private class Deadline(
+    internal class Deadline(
         val budgetMillis: Long,
     ) {
         private val endsAt = System.nanoTime() + budgetMillis * NANOS_PER_MILLI
@@ -337,6 +360,9 @@ class TokenServerClient(
 
     private companion object {
         const val TIMEOUT_MILLIS = 5_000
+
+        /** How often a hang-up is repeated while the exchange it ends is still running. */
+        const val HANG_UP_RETRY_MILLIS = 50L
         const val REQUEST_DEADLINE_MILLIS = 2L * TIMEOUT_MILLIS
         const val MILLIS_PER_SECOND = 1_000L
         const val NANOS_PER_MILLI = 1_000_000L
