@@ -220,9 +220,8 @@ class TokenServerClient(
      *
      * @param hangUp disconnects the exchange's connection.
      * @param ended counted down once the exchange has returned.
-     * @param deadline bounds how long this keeps trying, and so how long it holds a thread: [HANG_UP_BUDGETS] times the
-     *   budget, from the cancellation, by the clock rather than by tries, since each reopened connect can stall for its
-     *   own timeout before the next disconnect ends it.
+     * @param deadline bounds this by the clock, at [HANG_UP_BUDGETS] budgets: a reopened connect can stall a whole
+     *   connect timeout between disconnects.
      */
     internal fun hangUpUntilEnded(
         hangUp: () -> Unit,
