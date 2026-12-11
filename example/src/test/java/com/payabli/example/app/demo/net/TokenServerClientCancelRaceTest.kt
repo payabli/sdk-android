@@ -19,6 +19,7 @@ import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
@@ -77,7 +78,7 @@ class TokenServerClientCancelRaceTest {
                             }
                         }
                     self.complete(call)
-                    withTimeoutOrNull(BOUND_MILLIS) { call.join() }.also { call.cancel() }
+                    withTimeoutOrNull(BOUND_MILLIS) { call.join() }
                 }
             } finally {
                 release.countDown()
@@ -89,6 +90,44 @@ class TokenServerClientCancelRaceTest {
         assertTrue("the exchange never opened the connection again", accepted.get() >= 2)
         assertNotNull("the connection opened again outlived the cancellation", ended)
     }
+
+    @Test
+    fun `the hang-up goes on past one budget while the exchange is still running`() {
+        val started = System.nanoTime()
+        val lastHangUp = AtomicLong()
+        val ended = CountDownLatch(1)
+        // Ends as an exchange whose reopened connects each stall for their own timeout would.
+        thread(isDaemon = true) {
+            Thread.sleep(SHORT_BUDGET_MILLIS * 5 / 2)
+            ended.countDown()
+        }
+
+        client().hangUpUntilEnded(
+            { lastHangUp.set(System.nanoTime() - started) },
+            ended,
+            TokenServerClient.Deadline(SHORT_BUDGET_MILLIS),
+        )
+
+        assertTrue(
+            "the hang-up stopped while the exchange still ran",
+            lastHangUp.get() >= TimeUnit.MILLISECONDS.toNanos(SHORT_BUDGET_MILLIS * 2),
+        )
+    }
+
+    @Test
+    fun `the hang-up stops at its ceiling when the exchange never ends`() {
+        val started = System.nanoTime()
+
+        client().hangUpUntilEnded({}, CountDownLatch(1), TokenServerClient.Deadline(SHORT_BUDGET_MILLIS))
+
+        assertTrue(
+            "the hang-up outlived its ceiling",
+            System.nanoTime() - started < TimeUnit.MILLISECONDS.toNanos(SHORT_BUDGET_MILLIS * 8),
+        )
+    }
+
+    private fun client(): TokenServerClient =
+        TokenServerClient(TokenServerTarget("http://127.0.0.1:1", TokenHostSource.Emulator), Dispatchers.IO)
 
     private fun answer(
         socket: java.net.Socket,
@@ -113,6 +152,7 @@ class TokenServerClientCancelRaceTest {
 
     private companion object {
         const val LONG_DEADLINE_MILLIS = 30_000L
+        const val SHORT_BUDGET_MILLIS = 400L
         const val BOUND_MILLIS = 3_000L
         const val DRIP_MILLIS = 50L
         const val READ_REQUEST_BYTES = 4_096

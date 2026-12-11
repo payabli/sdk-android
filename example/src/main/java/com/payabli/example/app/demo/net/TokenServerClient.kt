@@ -224,7 +224,7 @@ class TokenServerClient(
      *   budget, from the cancellation, by the clock rather than by tries, since each reopened connect can stall for its
      *   own timeout before the next disconnect ends it.
      */
-    private fun hangUpUntilEnded(
+    internal fun hangUpUntilEnded(
         hangUp: () -> Unit,
         ended: CountDownLatch,
         deadline: Deadline,
