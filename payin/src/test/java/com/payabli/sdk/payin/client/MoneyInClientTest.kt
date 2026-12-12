@@ -888,9 +888,54 @@ class MoneyInClientTest {
             }
         }
 
-    /** Any JSON object passed the idempotency check, so it keeps the conflict's own mapping in any spelling. */
+    /**
+     * A JSON 409 that names no earlier payment is the key refused too, and so is a 422, which answers a key resent
+     * under a different request.
+     */
     @Test
-    fun `a 409 carrying a JSON object stays a conflict`() =
+    fun `a 409 naming no earlier payment, and any 422, is the key refused`() =
+        runTest(timeout = timeout) {
+            val bodies =
+                listOf(
+                    409 to """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}""",
+                    409 to "{}",
+                    409 to """{"isSuccess":false,"responseData":{"referenceId":"   "}}""",
+                    409 to """{"isSuccess":false,"responseData":{"referenceId":101}}""",
+                    409 to """{"isSuccess":false,"responseData":"101-first"}""",
+                    // The earlier payment is named under `responseData.referenceId` and nowhere else.
+                    409 to """{"code":"E0409","data":{"paymentTransId":"101-first"}}""",
+                    422 to """{"code":"IDEMPOTENCY_KEY_REUSED","reason":"Different request"}""",
+                    422 to "",
+                )
+            for ((status, body) in bodies) {
+                val transport = FakePayInTransport.answering(body, statusCode = status)
+
+                val failure =
+                    runCatching { MoneyInClient(transport, RecordingSdkLogger()).capture("e", cardRequest()) }
+                        .exceptionOrNull()
+
+                assertTrue("$status $body: $failure", failure is PayInKeyRefusal)
+                assertEquals("$status $body", status, (failure as PayabliException).httpStatus)
+            }
+        }
+
+    @Test
+    fun `a refused key carries the answer a new key would have been given`() =
+        runTest(timeout = timeout) {
+            val inProgress = failureOf("""{"code":"IDEMPOTENCY_IN_PROGRESS"}""", 409) as PayInKeyRefusal
+            val reused = failureOf("""{"code":"IDEMPOTENCY_KEY_REUSED"}""", 422) as PayInKeyRefusal
+            val named = failureOf("""{"code":"E0409","data":{"paymentTransId":"101-first"}}""", 409) as PayInKeyRefusal
+
+            assertEquals(PayabliErrorType.CONFLICT, inProgress.answer.type)
+            assertEquals("IDEMPOTENCY_IN_PROGRESS", inProgress.answer.rawCode)
+            assertEquals(PayabliErrorType.UNKNOWN, reused.answer.type)
+            assertEquals(422, reused.answer.httpStatus)
+            assertEquals("101-first", (named.answer as? PayInException.ServiceError)?.failure?.paymentTransId)
+        }
+
+    /** A body naming the earlier payment is the duplicate-payment refusal, whatever its other fields are called. */
+    @Test
+    fun `a 409 naming the earlier payment stays a conflict`() =
         runTest(timeout = timeout) {
             for (field in listOf("isSuccess", "IsSuccess", "issuccess", "message")) {
                 val duplicate =

@@ -545,36 +545,34 @@ internal class PayInSubmission(
         movesMoney: Boolean,
         mayHaveLeft: Boolean,
     ): PayInSubmissionState.Failed {
+        // A key this SDK has not resent names no earlier request, so its refusal lands as the answer it carries.
+        val failure = if (this is PayInKeyRefusal && !retry.reused) answer else this
         val cause =
-            when {
-                this !is PayabliException ->
+            when (failure) {
+                !is PayabliException ->
                     PayabliGenericException(
                         PayabliErrorType.UNKNOWN,
                         PayabliErrorType.UNKNOWN.message,
-                        cause = RedactedCause(this),
+                        cause = RedactedCause(failure),
                     )
 
-                this is PayInKeyRefusal ->
-                    if (retry.reused) {
-                        PayabliGenericException(
-                            PayabliErrorType.RETRY_REFUSED,
-                            REASON_RETRY_REFUSED,
-                            null,
-                            null,
-                            httpStatus,
-                            null,
-                        )
-                    } else {
-                        PayabliGenericException(PayabliErrorType.CONFLICT, reason, null, null, httpStatus, null)
-                    }
+                is PayInKeyRefusal ->
+                    PayabliGenericException(
+                        PayabliErrorType.RETRY_REFUSED,
+                        retryRefusedReason(failure.httpStatus),
+                        null,
+                        null,
+                        failure.httpStatus,
+                        null,
+                    )
 
-                else -> this
+                else -> failure
             }
         // A fresh key's send that ended before the hand-off ran nowhere, so its failure is reported as it is.
         val unknown = movesMoney && (retry.reused || mayHaveLeft) && cause.leavesTheOutcomeUnknown(retry.reused)
         return PayInSubmissionState.Failed(
             cause = if (unknown) PayInException.Unsettled(cause, retry.reference) else cause,
-            fieldErrors = PayInRejectedFields.of(this),
+            fieldErrors = PayInRejectedFields.of(failure),
         )
     }
 
@@ -789,7 +787,14 @@ internal class PayInSubmission(
     ): String? = reference?.let { "$route:$it" }
 
     internal companion object {
-        const val REASON_RETRY_REFUSED = "Retry refused (409)"
+        /**
+         * The reason a refused retry carries.
+         *
+         * @param httpStatus the status the refusal was answered with.
+         * @return the reason, naming that status.
+         */
+        fun retryRefusedReason(httpStatus: Int?): String = "Retry refused ($httpStatus)"
+
         const val FIELD_PAYMENT_REFERENCE = "paymentReference"
         const val REASON_BLANK_REFERENCE = "The paymentReference cannot be blank."
         const val REASON_RETRY_UNNAMED = "A retry must name the paymentReference of the payment it repeats."

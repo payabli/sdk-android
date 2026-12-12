@@ -326,16 +326,16 @@ internal class MoneyInClient(
                 LogField.safe("statusCode", response.statusCode),
                 LogField.safe("errorCode", failure.type),
             ) { "the transaction call failed at the transport" }
-            // A 409 whose body is not a JSON object is the idempotency check refusing the key. Any other open
-            // outcome keeps the transaction its body names, which the status mapping cannot carry.
-            throw if (failure.type == PayabliErrorType.CONFLICT && !text.isJsonObject()) {
-                PayInKeyRefusal()
-            } else if (failure.type.leavesThePaymentOpen && said.paymentTransId != null) {
-                val code = said.code ?: failure.rawCode
-                PayInException.ServiceError(said.failure(response.statusCode, code), failure.type)
-            } else {
-                failure
-            }
+            // An open outcome keeps the transaction its body names, which the status mapping cannot carry.
+            val answer =
+                if (failure.type.leavesThePaymentOpen && said.paymentTransId != null) {
+                    val code = said.code ?: failure.rawCode
+                    PayInException.ServiceError(said.failure(response.statusCode, code), failure.type)
+                } else {
+                    failure
+                }
+            // Only a 409 naming the earlier payment lets a held key go. Any other 409, and any 422, keeps it.
+            throw if (refusesTheKey(response.statusCode, said)) PayInKeyRefusal(answer) else answer
         }
         val (envelope, parties) =
             try {
@@ -410,6 +410,8 @@ internal class MoneyInClient(
  * The v2 envelope's fields, each read on its own, so a missing or malformed field costs only itself.
  *
  * @property paymentTransId the transaction the body names, trimmed, or null when absent or blank once trimmed.
+ * @property earlierPayment the earlier payment a duplicate-payment refusal names at `responseData.referenceId`,
+ *   trimmed, or null when absent or blank once trimmed.
  */
 private class AnswerFields(
     val code: String?,
@@ -417,6 +419,7 @@ private class AnswerFields(
     val explanation: String?,
     val action: String?,
     val paymentTransId: String?,
+    val earlierPayment: String?,
 ) {
     /**
      * The failure these fields describe.
@@ -444,15 +447,14 @@ private class AnswerFields(
                 } catch (_: SerializationException) {
                     null
                 }
+            val earlierPayment = (root?.get("responseData") as? JsonObject).identifier("referenceId")
             return AnswerFields(
                 code = root.string("code"),
                 reason = root.string("reason"),
                 explanation = root.string("explanation"),
                 action = root.string("action"),
-                // The duplicate-payment 409 is the older shape, naming the earlier payment.
-                paymentTransId =
-                    (root?.get("data") as? JsonObject).identifier("paymentTransId")
-                        ?: (root?.get("responseData") as? JsonObject).identifier("referenceId"),
+                paymentTransId = (root?.get("data") as? JsonObject).identifier("paymentTransId") ?: earlierPayment,
+                earlierPayment = earlierPayment,
             )
         }
 
@@ -476,26 +478,40 @@ private class AnswerFields(
 }
 
 /**
- * The service refused the request's idempotency key because it had already seen it.
+ * An answer that refuses the request's idempotency key rather than answering the request, so the key stays held.
  *
- * A conflict like any other until the flow reads it, which tells a resent held key from a new one.
+ * Only a resent key can be refused this way. The flow reads which one it sent: a resent key is a refused retry,
+ * and a new key lands as [answer].
+ *
+ * @property answer the failure this response is when the key was new, whose type, status and code this carries.
  */
-internal class PayInKeyRefusal : PayabliException(PayabliErrorType.CONFLICT, "Conflict (409)") {
-    override val httpStatus: Int get() = HttpURLConnection.HTTP_CONFLICT
+internal class PayInKeyRefusal(
+    val answer: PayabliException,
+) : PayabliException(answer.type, answer.reason, answer.detail, answer) {
+    override val httpStatus: Int? get() = answer.httpStatus
+
+    override val rawCode: String? get() = answer.rawCode
 }
 
 /**
- * Whether this body is a JSON object, which the idempotency check's refusal never is. No field is read, so
- * an envelope in any spelling keeps its own mapping, and text that is not an object keeps the key.
+ * Whether an answer refuses the request's idempotency key rather than answering the request. Only a 409 naming
+ * the earlier payment lets a held key go.
  *
- * @return true when the body parses as a JSON object.
+ * @param statusCode the response's status.
+ * @param said the response body's fields.
+ * @return true for a 422, and for a 409 that names no earlier payment.
  */
-private fun String.isJsonObject(): Boolean =
-    try {
-        PayabliJson.format.parseToJsonElement(this) is JsonObject
-    } catch (unreadable: SerializationException) {
-        false
+private fun refusesTheKey(
+    statusCode: Int,
+    said: AnswerFields,
+): Boolean =
+    when (statusCode) {
+        HTTP_UNPROCESSABLE_ENTITY -> true
+        HttpURLConnection.HTTP_CONFLICT -> said.earlierPayment == null
+        else -> false
     }
+
+private const val HTTP_UNPROCESSABLE_ENTITY = 422
 
 /**
  * The wire body for a transaction, without `paymentMethod`, which the writer adds.

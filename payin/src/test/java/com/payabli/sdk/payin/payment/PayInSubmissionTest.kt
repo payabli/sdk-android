@@ -1660,6 +1660,103 @@ class PayInSubmissionTest {
             assertEquals("$MINTED_KEY-2", sentKey(transport))
         }
 
+    /** How the key's refusal is answered: still running, and the key reused under another request. */
+    private val keyRefusals =
+        listOf(
+            409 to """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}""",
+            422 to """{"code":"IDEMPOTENCY_KEY_REUSED","reason":"Different request"}""",
+        )
+
+    /** Each route that resends a held key, sending once and returning the state it ended in. */
+    private val resendingRoutes: List<Pair<String, suspend (PayInSubmission) -> PayInSubmissionState?>> =
+        listOf(
+            "capture" to { submission ->
+                submission.reset()
+                submission.submit(TEST_ENTRY_POINT, captureOf("order-1", PayabliAttempt.Retry), cardForm())
+                submission.state.value
+            },
+            "capture of an authorization" to { submission ->
+                submission.captureAuthorized(TEST_ENTRY_POINT, PayInAuthorizedRequest("101-abc", testDetails()))
+            },
+            "void" to { submission -> submission.void(TEST_ENTRY_POINT, "101-abc") },
+        )
+
+    @Test
+    fun `a resent key refused without naming the earlier payment is a refused retry and is kept, on every route`() =
+        runTest(timeout = timeout) {
+            for ((status, body) in keyRefusals) {
+                for ((route, send) in resendingRoutes) {
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(status, body),
+                            ),
+                        )
+                    val submission = submissionOver(transport)
+                    val case = "$route, $status"
+
+                    send(submission)
+                    val first = sentKey(transport)
+                    val cause = failed(send(submission)!!).cause
+                    send(submission)
+
+                    assertTrue("$case: $cause", cause is PayInException.Unsettled)
+                    assertEquals(case, PayabliErrorType.RETRY_REFUSED, cause.type)
+                    assertEquals(case, status, cause.httpStatus)
+                    assertEquals(case, "Retry refused ($status)", cause.detail)
+                    assertEquals(case, first, sentKey(transport))
+                }
+            }
+        }
+
+    /** The refusal restarts nothing, so the key still ages out on the first send's clock. */
+    @Test
+    fun `a resent key refused without naming the earlier payment keeps its clock, on every route`() =
+        runTest(timeout = timeout) {
+            for ((status, body) in keyRefusals) {
+                for ((route, send) in resendingRoutes) {
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(status, body),
+                            ),
+                        )
+                    val submission = submissionOver(transport)
+
+                    send(submission)
+                    val first = sentKey(transport)
+                    clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds / 2)
+                    send(submission)
+                    assertEquals("$route, $status: the refusal was not a resend", first, sentKey(transport))
+                    clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds / 2)
+                    send(submission)
+
+                    assertNotEquals("$route, $status: the refusal restarted the clock", first, sentKey(transport))
+                }
+            }
+        }
+
+    /** The service refuses a new key's request only as an answer to that request, and it lands as one. */
+    @Test
+    fun `a 422 on a new key lands as the status it is, not as a refused retry`() =
+        runTest(timeout = timeout) {
+            val submission =
+                submissionOver(
+                    ScriptedPayInTransport(
+                        listOf(ScriptedPayInTransport.answering(422, """{"code":"IDEMPOTENCY_KEY_REUSED"}""")),
+                    ),
+                )
+
+            submission.submit(TEST_ENTRY_POINT, captureOf("order-1", PayabliAttempt.Retry), cardForm())
+
+            val cause = failed(submission.state.value).cause
+            assertEquals(PayabliErrorType.UNKNOWN, cause.type)
+            assertEquals(422, cause.httpStatus)
+            assertEquals("IDEMPOTENCY_KEY_REUSED", cause.rawCode)
+        }
+
     /** A refused retry is reported only for a key the SDK resent; a new key the check refuses stays a conflict. */
     @Test
     fun `the idempotency check refusing a new key stays a conflict`() =
