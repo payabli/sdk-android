@@ -118,10 +118,10 @@ private const val DUPLICATE_SALE =
     """{"responseText":"Possible duplicate payment","isSuccess":false,""" +
         """"responseData":{"resultCode":3,"referenceId":"101-first"}}"""
 
-/** The service still running the request an earlier send of the key started. */
+/** A JSON 409 body that names no earlier sale. */
 private const val KEY_IN_PROGRESS = """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}"""
 
-/** The key resent under a different request. */
+/** A JSON 422 body. */
 private const val KEY_REUSED = """{"code":"IDEMPOTENCY_KEY_REUSED","reason":"Different request"}"""
 
 private fun script(

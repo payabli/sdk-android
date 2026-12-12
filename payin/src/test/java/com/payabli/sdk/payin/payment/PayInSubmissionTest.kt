@@ -1660,7 +1660,7 @@ class PayInSubmissionTest {
             assertEquals("$MINTED_KEY-2", sentKey(transport))
         }
 
-    /** How the key's refusal is answered: still running, and the key reused under another request. */
+    /** The refusals a resent key is answered with, each a status and a body naming no earlier payment. */
     private val keyRefusals =
         listOf(
             409 to """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}""",
@@ -1738,7 +1738,7 @@ class PayInSubmissionTest {
             }
         }
 
-    /** The service refuses a new key's request only as an answer to that request, and it lands as one. */
+    /** A key this SDK has not resent names no earlier request, so a 422 on it lands as its status. */
     @Test
     fun `a 422 on a new key lands as the status it is, not as a refused retry`() =
         runTest(timeout = timeout) {

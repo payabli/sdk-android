@@ -251,7 +251,7 @@ class TTPTransactionClientTest {
             assertEquals(PayabliErrorType.CONFLICT, (failure as? PayabliException)?.type)
         }
 
-    /** The service holds the key while its first request runs, and refuses it under a different request. */
+    /** Every 409 that names no earlier sale, and every 422, keeps the key. */
     @Test
     fun `a 409 naming no earlier sale, and any 422, is the key being refused`() =
         runTest(timeout = timeout) {
