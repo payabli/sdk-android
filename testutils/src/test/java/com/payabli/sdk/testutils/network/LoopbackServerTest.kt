@@ -35,6 +35,34 @@ class LoopbackServerTest {
         }
     }
 
+    /** Sends a whole GET and returns how long the response's status line took to arrive. */
+    private fun LoopbackServer.millisToStatusLine(): Long =
+        Socket(InetAddress.getByName("127.0.0.1"), baseUrl.substringAfterLast(':').toInt()).use { socket ->
+            val startedAt = System.nanoTime()
+            socket.getOutputStream().apply {
+                write("GET /api/ping HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                flush()
+            }
+            val input = socket.getInputStream()
+            while (true) {
+                val byte = input.read()
+                if (byte < 0 || byte == '\n'.code) break
+            }
+            (System.nanoTime() - startedAt) / 1_000_000
+        }
+
+    @Test
+    fun `a later pacing call replaces an earlier one rather than mixing with it`() {
+        LoopbackServer().use { server ->
+            server.respondWith(200, "ok").dribbleBodyAfterHead(30).dribbleBody(30)
+
+            val took = server.millisToStatusLine()
+
+            // "HTTP/1.1 200 Status" and its line break are 21 bytes, so a status line dribbled at 30 ms takes over 600.
+            assertTrue("the status line arrived in $took ms, so it was sent at once", took >= 400)
+        }
+    }
+
     @Test
     fun `a request line cut off part way is not a request`() = assertCutOffIsNotARequest("GET")
 

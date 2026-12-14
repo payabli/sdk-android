@@ -194,20 +194,13 @@ public class LoopbackServer : AutoCloseable {
      * bytes, so a peer makes slow but continuous progress. A socket read timeout cannot catch this: every read
      * completes well inside it, so only a whole-call bound can end the exchange.
      */
-    fun dribbleBody(gapMillis: Long): LoopbackServer {
-        dribbleGapMillis = gapMillis
-        return this
-    }
+    fun dribbleBody(gapMillis: Long): LoopbackServer = pace(gapMillis, bodyOnly = false, stall = null)
 
     /**
      * Sends the status line and headers at once, then the body one byte at a time with [gapMillis] between bytes,
      * so the slow phase is the body read alone.
      */
-    fun dribbleBodyAfterHead(gapMillis: Long): LoopbackServer {
-        dribbleGapMillis = gapMillis
-        dribbleBodyOnly = true
-        return this
-    }
+    fun dribbleBodyAfterHead(gapMillis: Long): LoopbackServer = pace(gapMillis, bodyOnly = true, stall = null)
 
     /**
      * Sends the status line, the headers and the first [afterBytes] of the body at once, then waits [millis] before
@@ -216,8 +209,17 @@ public class LoopbackServer : AutoCloseable {
     fun stallMidBody(
         afterBytes: Int,
         millis: Long,
+    ): LoopbackServer = pace(0, bodyOnly = false, stall = afterBytes to millis)
+
+    /** Sets every pacing field at once, so each pacing call replaces any earlier one rather than mixing with it. */
+    private fun pace(
+        gapMillis: Long,
+        bodyOnly: Boolean,
+        stall: Pair<Int, Long>?,
     ): LoopbackServer {
-        midBodyStall = afterBytes to millis
+        dribbleGapMillis = gapMillis
+        dribbleBodyOnly = bodyOnly
+        midBodyStall = stall
         return this
     }
 
