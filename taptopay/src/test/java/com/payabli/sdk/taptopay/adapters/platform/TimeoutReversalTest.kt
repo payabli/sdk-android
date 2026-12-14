@@ -115,6 +115,23 @@ class TimeoutReversalTest {
         }
 
     @Test
+    fun `a cancel that answers with nothing is not sent again and ends the read as timed out`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            var cancels = 0
+
+            val failure =
+                failureOf {
+                    reversingTimeout(charge = { timesOut() }, cancel = {
+                        cancels++
+                        if (cancels == 1) null else voided()
+                    })
+                }
+
+            assertEquals(1, cancels)
+            assertTimedOut(failure)
+        }
+
+    @Test
     fun `a cancel that does not answer in time is given up at its deadline and counts as timed out`() =
         runTest(timeout = TEST_TIMEOUT) {
             var cancels = 0

@@ -176,7 +176,7 @@ private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord
     repeat(REVERSAL_ATTEMPTS) {
         val answer =
             try {
-                withTimeoutOrNull(CANCEL_DEADLINE) { Answered(cancel()) }?.response ?: return@repeat
+                (withTimeoutOrNull(CANCEL_DEADLINE) { Answered(cancel()) } ?: return@repeat).response
             } catch (internal: FSSDKInternalSDKException) {
                 if (internal.additionalInfo.namesATimeout()) return@repeat
                 throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
