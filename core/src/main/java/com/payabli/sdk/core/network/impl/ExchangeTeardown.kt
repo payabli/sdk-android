@@ -3,9 +3,14 @@ package com.payabli.sdk.core.network.impl
 import com.payabli.sdk.core.logging.LogField
 import com.payabli.sdk.core.logging.SdkLogger
 import com.payabli.sdk.core.logging.warn
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
@@ -36,23 +41,26 @@ internal class ExchangeTeardown(
     }
 
     /**
-     * Hangs up at once on the cancelling thread, then again on [timer] after each wait, the wait starting at
+     * Hangs up at once on the cancelling thread, then again on [runner] after each wait, the wait starting at
      * [firstGap] and doubling up to [maxGap], until the exchange ends or [cap] has passed. No thread waits between
-     * hang-ups, so the repeats need no free worker while exchanges block.
+     * hang-ups, and the next wait starts only once a hang-up returns, so one exchange has at most one in flight.
      *
-     * @param timer where the repeated hang-ups are scheduled and run.
+     * @param timer times the waits, and runs nothing else.
+     * @param runner runs each repeated hang-up.
      * @param cap how long the repeats may go on if the exchange never ends.
      * @param firstGap the first wait between hang-ups.
      * @param maxGap the longest wait between hang-ups.
      */
     fun afterCancel(
         timer: ScheduledExecutorService,
+        runner: Executor,
         cap: Duration,
         firstGap: Duration = FIRST_GAP,
         maxGap: Duration = MAX_GAP,
     ) {
         hangUp()
-        val repeats = Repeats(timer, System.nanoTime() + cap.inWholeNanoseconds, cap, maxGap.inWholeMilliseconds)
+        val repeats =
+            Repeats(timer, runner, System.nanoTime() + cap.inWholeNanoseconds, cap, maxGap.inWholeMilliseconds)
         repeats.scheduleAfter(firstGap.inWholeMilliseconds)
     }
 
@@ -85,13 +93,15 @@ internal class ExchangeTeardown(
     /**
      * One cancel's chain of scheduled hang-ups, each scheduling the next.
      *
-     * @property timer where each hang-up runs.
+     * @property timer times the waits.
+     * @property runner runs each hang-up.
      * @property stopsAt the [System.nanoTime] past which no hang-up is made.
      * @property cap the span [stopsAt] was set from, for the report when it is reached.
      * @property maxGapMillis the longest wait between hang-ups.
      */
     private inner class Repeats(
         private val timer: ScheduledExecutorService,
+        private val runner: Executor,
         private val stopsAt: Long,
         private val cap: Duration,
         private val maxGapMillis: Long,
@@ -103,7 +113,7 @@ internal class ExchangeTeardown(
          */
         fun scheduleAfter(gapMillis: Long) {
             try {
-                timer.schedule({ runAfter(gapMillis) }, gapMillis, TimeUnit.MILLISECONDS)
+                timer.schedule({ runner.execute { runAfter(gapMillis) } }, gapMillis, TimeUnit.MILLISECONDS)
             } catch (_: RejectedExecutionException) {
                 // A timer that refuses leaves the hang-ups already made.
             }
@@ -127,9 +137,28 @@ internal class ExchangeTeardown(
         /** Whole-call budgets the repeats may run for, so steps a disconnect cannot stop still end inside it. */
         internal const val CAP_BUDGETS: Int = 4
 
-        /** One daemon thread for every exchange's repeats; it only disconnects, so no request work runs there. */
+        /** One daemon thread that times every exchange's waits, and ends when none is pending. */
         internal val TIMER: ScheduledExecutorService by lazy {
-            ScheduledThreadPoolExecutor(1) { task -> Thread(task, "payabli-hang-up").apply { isDaemon = true } }
+            ScheduledThreadPoolExecutor(1, daemonThreads("payabli-hang-up-timer")).apply {
+                setKeepAliveTime(IDLE_SECONDS, TimeUnit.SECONDS)
+                allowCoreThreadTimeOut(true)
+            }
         }
+
+        /** Runs each hang-up on a daemon thread of its own while it lasts, so one that blocks holds back no other. */
+        internal val RUNNER: ExecutorService by lazy {
+            ThreadPoolExecutor(
+                0,
+                Int.MAX_VALUE,
+                IDLE_SECONDS,
+                TimeUnit.SECONDS,
+                SynchronousQueue(),
+                daemonThreads("payabli-hang-up"),
+            )
+        }
+
+        private const val IDLE_SECONDS = 10L
+
+        private fun daemonThreads(name: String) = ThreadFactory { task -> Thread(task, name).apply { isDaemon = true } }
     }
 }

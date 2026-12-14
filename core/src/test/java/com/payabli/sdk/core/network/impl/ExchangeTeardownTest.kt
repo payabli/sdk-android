@@ -10,8 +10,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
@@ -24,10 +26,12 @@ class ExchangeTeardownTest {
     private val teardown =
         ExchangeTeardown({ disconnects.incrementAndGet() }, DefaultSdkLogger(LogCategory.NETWORK, sink))
     private val timer = ScheduledThreadPoolExecutor(1)
+    private val runner = Executors.newCachedThreadPool()
 
     @After
     fun stopTimer() {
         timer.shutdownNow()
+        runner.shutdownNow()
     }
 
     private fun awaitUntil(
@@ -44,7 +48,7 @@ class ExchangeTeardownTest {
 
     @Test
     fun `the repeats go on hanging up while the exchange runs`() {
-        teardown.afterCancel(timer, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
+        teardown.afterCancel(timer, runner, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
 
         val repeated = awaitUntil(3_000) { disconnects.get() >= 4 }
         teardown.end(failed = false)
@@ -54,7 +58,13 @@ class ExchangeTeardownTest {
 
     @Test
     fun `the repeats stop at their cap and say so`() {
-        teardown.afterCancel(timer, cap = 200.milliseconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
+        teardown.afterCancel(
+            timer,
+            runner,
+            cap = 200.milliseconds,
+            firstGap = 20.milliseconds,
+            maxGap = 40.milliseconds,
+        )
 
         val reported =
             awaitUntil(3_000) { sink.records.any { it.level == LogLevel.WARN && it.message.contains("cap") } }
@@ -70,7 +80,13 @@ class ExchangeTeardownTest {
     fun `the repeats stop as soon as the exchange ends`() {
         val counting = CountingTimer()
         try {
-            teardown.afterCancel(counting, cap = 10.seconds, firstGap = 50.milliseconds, maxGap = 50.milliseconds)
+            teardown.afterCancel(
+                counting,
+                runner,
+                cap = 10.seconds,
+                firstGap = 50.milliseconds,
+                maxGap = 50.milliseconds,
+            )
 
             teardown.end(failed = false)
             val scheduledAtEnd = counting.scheduled.get()
@@ -88,14 +104,55 @@ class ExchangeTeardownTest {
     @Test
     fun `no thread waits between hang-ups, so one exchange that never ends cannot hold back another's`() {
         val stuck = ExchangeTeardown({}, DefaultSdkLogger(LogCategory.NETWORK, sink))
-        stuck.afterCancel(timer, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
+        stuck.afterCancel(timer, runner, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
 
-        teardown.afterCancel(timer, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
+        teardown.afterCancel(timer, runner, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
         val repeated = awaitUntil(3_000) { disconnects.get() >= 4 }
         teardown.end(failed = false)
         stuck.end(failed = false)
 
         assertTrue("the second exchange hung up ${disconnects.get()} times on a one-thread timer", repeated)
+    }
+
+    @Test
+    fun `a disconnect that blocks holds back no other exchange's hang-ups`() {
+        val canceller = Thread.currentThread()
+        val release = CountDownLatch(1)
+        val blocking =
+            ExchangeTeardown(
+                { if (Thread.currentThread() !== canceller) release.await(5, TimeUnit.SECONDS) },
+                DefaultSdkLogger(LogCategory.NETWORK, sink),
+            )
+        try {
+            blocking.afterCancel(timer, runner, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
+            teardown.afterCancel(timer, runner, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
+
+            val repeated = awaitUntil(3_000) { disconnects.get() >= 4 }
+
+            assertTrue("the other exchange hung up ${disconnects.get()} times", repeated)
+        } finally {
+            release.countDown()
+            blocking.end(failed = false)
+            teardown.end(failed = false)
+        }
+    }
+
+    @Test
+    fun `the shared timer and runner keep no thread alive while idle, and their threads are daemons`() {
+        val timer = ExchangeTeardown.TIMER as ScheduledThreadPoolExecutor
+        val runner = ExchangeTeardown.RUNNER as ThreadPoolExecutor
+        val daemons = mutableListOf<Boolean>()
+        timer
+            .schedule(
+                { daemons += Thread.currentThread().isDaemon },
+                0,
+                TimeUnit.MILLISECONDS,
+            ).get(2, TimeUnit.SECONDS)
+        runner.submit { daemons += Thread.currentThread().isDaemon }.get(2, TimeUnit.SECONDS)
+
+        assertTrue("the timer keeps its thread when idle", timer.allowsCoreThreadTimeOut())
+        assertEquals("threads the runner keeps when idle", 0, runner.corePoolSize)
+        assertEquals(listOf(true, true), daemons)
     }
 
     @Test
@@ -137,7 +194,7 @@ class ExchangeTeardownTest {
     fun `a timer that refuses leaves the one hang-up made on the cancelling thread`() {
         timer.shutdown()
 
-        teardown.afterCancel(timer, cap = 1.seconds)
+        teardown.afterCancel(timer, runner, cap = 1.seconds)
 
         assertEquals(1, disconnects.get())
     }
@@ -171,7 +228,7 @@ class ExchangeTeardownTest {
                 }
             }
         try {
-            teardown.afterCancel(recording, cap = 1.seconds)
+            teardown.afterCancel(recording, runner, cap = 1.seconds)
             teardown.end(failed = false)
 
             assertEquals(1, disconnectsAtSchedule)

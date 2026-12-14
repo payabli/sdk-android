@@ -36,6 +36,7 @@ import java.net.URISyntaxException
 import java.net.URL
 import java.net.URLConnection
 import java.net.URLEncoder
+import java.util.concurrent.Executor
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration
@@ -51,7 +52,8 @@ import kotlin.time.Duration.Companion.milliseconds
  * @property dispatcher where the blocking work runs, injected so a test can substitute one; per instance, never on the interface.
  * @property maxResponseBytes the ceiling on a response body, so a hostile or misconfigured server cannot exhaust the app's heap.
  * @property openUrl opens the connection for a resolved URL; only a debug build's tests replace it.
- * @property hangUpTimer where a cancelled exchange's repeated disconnects are scheduled.
+ * @property hangUpTimer times a cancelled exchange's repeated disconnects.
+ * @property hangUpRunner runs each repeated disconnect.
  */
 internal class PayabliService private constructor(
     baseUrl: String,
@@ -64,6 +66,7 @@ internal class PayabliService private constructor(
     private val maxResponseBytes: Long,
     private val openUrl: (URL) -> URLConnection,
     private val hangUpTimer: ScheduledExecutorService,
+    private val hangUpRunner: Executor,
 ) : PayabliTransport {
     /**
      * Kept with a trailing slash so [URI.resolve] appends to it rather than replacing its last segment.
@@ -130,7 +133,7 @@ internal class PayabliService private constructor(
         return suspendCancellableCoroutine { continuation ->
             // Before any blocking work, so no read can begin without a teardown path. Repeated until the exchange
             // ends, because a disconnect before the open does nothing and a later stream call can open again.
-            continuation.invokeOnCancellation { teardown.afterCancel(hangUpTimer, hangUpCap) }
+            continuation.invokeOnCancellation { teardown.afterCancel(hangUpTimer, hangUpRunner, hangUpCap) }
 
             // runCatching also captures a CancellationException, which would normally be a defect. It is
             // benign here: the only source is throwIfCancelled, and a resume after cancellation is dropped,
@@ -486,6 +489,7 @@ internal class PayabliService private constructor(
                 maxResponseBytes,
                 wiring.connections ?: { url -> url.openConnection() },
                 ExchangeTeardown.TIMER,
+                ExchangeTeardown.RUNNER,
             )
     }
 }
