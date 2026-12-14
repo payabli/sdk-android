@@ -2,6 +2,8 @@ package com.payabli.sdk.testutils.network
 
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -9,6 +11,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPOutputStream
 
 private const val CRLF = "\r\n"
@@ -70,6 +73,7 @@ public class LoopbackServer : AutoCloseable {
     private var midBodyStall: Pair<Int, Long>? = null
 
     private val acceptedCount = AtomicInteger()
+    private val receivedBytes = AtomicLong()
     private val closesBeforeRequest = CopyOnWriteArrayList<Long>()
 
     /** Set means the body is deflated and labelled, so the client has to undo it. */
@@ -104,6 +108,9 @@ public class LoopbackServer : AutoCloseable {
      * A connection that times out instead is not listed.
      */
     val closedBeforeRequest: List<Long> get() = closesBeforeRequest
+
+    /** How many bytes arrived over every connection, counting a request that never arrived whole. */
+    val bytesReceived: Long get() = receivedBytes.get()
 
     /** Every request the server received, in order. */
     val recorded: List<Recorded> get() = requests
@@ -252,7 +259,8 @@ public class LoopbackServer : AutoCloseable {
             acceptedCount.incrementAndGet()
             try {
                 connection.soTimeout = READ_TIMEOUT_MILLIS
-                val request = readRequest(BufferedInputStream(connection.getInputStream()))
+                val request =
+                    readRequest(BufferedInputStream(CountingInputStream(connection.getInputStream(), receivedBytes)))
                 if (request == null) closesBeforeRequest += System.nanoTime()
                 if (request != null) {
                     // Index before appending, so the first request reads entry 0.
@@ -266,6 +274,8 @@ public class LoopbackServer : AutoCloseable {
                     write(connection.getOutputStream(), encoded)
                     connection.shutdownOutput()
                 }
+            } catch (_: EOFException) {
+                closesBeforeRequest += System.nanoTime()
             } catch (_: IOException) {
                 // The client hanging up mid-response is expected: the response-ceiling tests abandon
                 // the read and disconnect, which breaks the pipe mid-write.
@@ -410,8 +420,26 @@ private fun InputStream.readExactly(count: Int): ByteArray {
     var read = 0
     while (read < count) {
         val progress = read(bytes, read, count - read)
-        if (progress < 0) throw IOException("request body ended after $read of $count bytes")
+        if (progress < 0) throw EOFException("request body ended after $read of $count bytes")
         read += progress
     }
     return bytes
+}
+
+/**
+ * Adds every byte read through it to [count].
+ *
+ * @property count the running total, shared by every connection.
+ */
+private class CountingInputStream(
+    source: InputStream,
+    private val count: AtomicLong,
+) : FilterInputStream(source) {
+    override fun read(): Int = super.read().also { if (it >= 0) count.incrementAndGet() }
+
+    override fun read(
+        b: ByteArray,
+        off: Int,
+        len: Int,
+    ): Int = super.read(b, off, len).also { if (it > 0) count.addAndGet(it.toLong()) }
 }

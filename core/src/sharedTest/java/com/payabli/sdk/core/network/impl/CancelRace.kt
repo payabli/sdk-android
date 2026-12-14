@@ -283,6 +283,26 @@ private fun LoopbackServer.slowHead() {
     respondWith(200, "", mapOf("X-Slow" to "x".repeat(SLOW_HEADER_CHARS))).dribbleBody(DRIBBLE_GAP_MILLIS)
 }
 
+/**
+ * Waits for a request that should not come, then checks that not one byte of one reached [server]: a request whose
+ * head left and whose body did not counts too.
+ *
+ * @param server the server the call was pointed at.
+ * @param after what the exchange had seen before it would have written: a cancel or a deadline.
+ */
+private fun assertNoRequestBytes(
+    server: LoopbackServer,
+    after: String,
+) {
+    server.awaitOnlyRequestOrNull(SETTLE_MILLIS)
+    assertEquals(
+        "request bytes that reached the server after a $after the exchange had seen " +
+            "(whole requests: ${server.recorded.size})",
+        0L,
+        server.bytesReceived,
+    )
+}
+
 private fun assertCancelled(outcome: Outcome) {
     assertTrue("expected a cancellation, got ${outcome.thrown}", outcome.thrown is CancellationException)
 }
@@ -304,10 +324,7 @@ internal suspend fun assertAGetCancelledBeforeTheOpenSendsNothing() =
             val proceededAt = checkNotNull(race.connection.proceededAt) { "the opening call never went on" }
             assertTrue("no disconnect came before the open", race.connection.disconnects.first() < proceededAt)
             assertTrue("the connection never reached the server", awaitUntil { server.accepted >= 1 })
-            assertNull(
-                "a request was sent after a cancel the exchange had seen",
-                server.awaitOnlyRequestOrNull(SETTLE_MILLIS),
-            )
+            assertNoRequestBytes(server, after = "cancel")
             val elapsed = millisBetween(race.cancelledAt, outcome.endedAt)
             if (elapsed >= ENDS_WITHIN_MILLIS) return@use Attempt.Late(elapsed)
 
@@ -333,10 +350,7 @@ internal suspend fun assertAPostCancelledBeforeTheOpenSendsNothing() =
             race.assertNoProblems()
             assertCancelled(outcome)
             assertTrue("the connection never reached the server", awaitUntil { server.accepted >= 1 })
-            assertNull(
-                "a request was sent after a cancel the exchange had seen",
-                server.awaitOnlyRequestOrNull(SETTLE_MILLIS),
-            )
+            assertNoRequestBytes(server, after = "cancel")
             val elapsed = millisBetween(race.cancelledAt, outcome.endedAt)
             if (elapsed >= ENDS_WITHIN_MILLIS) Attempt.Late(elapsed) else Attempt.Landed
         }
@@ -419,10 +433,7 @@ internal suspend fun assertADeadlineBeforeTheOpenEndsTheCall() =
             assertTrue("expected a PayabliException, got $thrown", thrown is PayabliException)
             assertEquals(PayabliErrorType.NETWORK_ERROR, (thrown as PayabliException).type)
             assertEquals(PayabliService.REASON_CALL_TIMED_OUT, thrown.reason)
-            assertNull(
-                "a request was sent after a deadline the exchange had seen",
-                server.awaitOnlyRequestOrNull(SETTLE_MILLIS),
-            )
+            assertNoRequestBytes(server, after = "deadline")
             val elapsed = millisBetween(race.connection.disconnects.first(), outcome.endedAt)
             if (elapsed >= ENDS_WITHIN_MILLIS) Attempt.Late(elapsed) else Attempt.Landed
         }
