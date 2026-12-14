@@ -100,11 +100,10 @@ internal class FiservCardReaderGateway(
 }
 
 /**
- * Runs [charge], and cancels it when its processor request timed out.
+ * Runs [charge], and cancels the sale by the charge's own ids when its processor request timed out.
  *
- * A request that timed out may still have reached the processor, so the sale is cancelled by the charge's
- * own ids. Up to [REVERSAL_ATTEMPTS] cancels are sent, and another only when the one before it timed out too.
- * The reversal runs to the end whether or not the caller is still waiting.
+ * Up to [REVERSAL_ATTEMPTS] cancels are sent, another only after a cancel timed out too, and the reversal
+ * runs to the end whether or not the caller is still waiting.
  *
  * @param charge sends the sale. A failure other than a timeout passes on unchanged.
  * @param cancel sends one cancel for the same sale.
