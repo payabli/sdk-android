@@ -14,7 +14,11 @@ import com.fiserv.commercehub.ttp.provider.exception.FSSDKNFCNotSupportedInterna
 import com.fiserv.commercehub.ttp.provider.exception.FiservTTPCardReaderException
 import com.fiserv.commercehub.ttp.provider.model.ChargesResponse
 import com.fiserv.commercehub.ttp.provider.model.FiservTTPConfig
+import com.fiserv.commercehub.ttp.provider.model.GatewayResponse
+import com.fiserv.commercehub.ttp.provider.model.PaymentReceipt
+import com.fiserv.commercehub.ttp.provider.model.ReferenceTransactionDetails
 import com.fiserv.commercehub.ttp.provider.model.TransactionDetailsRequest
+import com.fiserv.commercehub.ttp.provider.model.VoidResponse
 import com.payabli.sdk.taptopay.adapters.CardReaderFailure
 import com.payabli.sdk.taptopay.adapters.CardReaderGateway
 import com.payabli.sdk.taptopay.adapters.ChargeRecord
@@ -30,6 +34,7 @@ import com.payabli.sdk.taptopay.adapters.TransactionProcessingRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -66,26 +71,92 @@ internal class FiservCardReaderGateway(
     override suspend fun startReading(request: ReaderCharge): ChargeRecord =
         withContext(dispatcher) {
             mappingFailures {
-                FiservTTPCardReader
-                    .charges(
-                        request.amount,
-                        PaymentTransactionType.SALE,
-                        TransactionDetailsRequest(
-                            // A sale is captured as it is authorized. The reader refuses one that is not.
-                            true,
-                            request.merchantTransactionId,
-                            request.merchantOrderId,
-                            // Nothing here stores an instrument. A token is the card-not-present path's to mint.
-                            false,
-                        ),
-                        null,
-                        null,
-                    ).first()
-                    .getOrThrow()
-                    .toRecord()
+                reversingTimeout(
+                    charge = {
+                        FiservTTPCardReader
+                            .charges(
+                                request.amount,
+                                PaymentTransactionType.SALE,
+                                TransactionDetailsRequest(
+                                    // A sale is captured as it is authorized. The reader refuses one that is not.
+                                    true,
+                                    request.merchantTransactionId,
+                                    request.merchantOrderId,
+                                    // Nothing here stores an instrument. A token is the card-not-present path's to mint.
+                                    false,
+                                ),
+                                null,
+                                null,
+                            ).first()
+                            .getOrThrow()
+                            .toRecord()
+                    },
+                    cancel = {
+                        FiservTTPCardReader.cancels(request.amount, request.cancelReference()).first().getOrThrow()
+                    },
+                )
             }
         }
 }
+
+/**
+ * Runs [charge], and cancels it when its processor request timed out.
+ *
+ * A request that timed out may still have reached the processor, so the sale is cancelled by the charge's
+ * own ids. Up to [REVERSAL_ATTEMPTS] cancels are sent, and another only when the one before it timed out too.
+ * The reversal runs to the end whether or not the caller is still waiting.
+ *
+ * @param charge sends the sale. A failure other than a timeout passes on unchanged.
+ * @param cancel sends one cancel for the same sale.
+ * @return the sale's record, or the cancel's when the sale was reversed.
+ * @throws CardReaderFailure of kind [ReaderFailureKind.TIMED_OUT] when no cancel reversed the sale.
+ */
+internal suspend fun reversingTimeout(
+    charge: suspend () -> ChargeRecord,
+    cancel: suspend () -> VoidResponse?,
+): ChargeRecord {
+    try {
+        return charge()
+    } catch (internal: FSSDKInternalSDKException) {
+        if (internal.additionalInfo !in TIMEOUT_TEXTS) throw internal
+    }
+    return withContext(NonCancellable) { reversing(cancel) }
+}
+
+private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord {
+    repeat(REVERSAL_ATTEMPTS) {
+        val answer =
+            try {
+                cancel()
+            } catch (internal: FSSDKInternalSDKException) {
+                if (internal.additionalInfo in TIMEOUT_TEXTS) return@repeat
+                throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+            } catch (vendor: FiservTTPCardReaderException) {
+                throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+            }
+        // The vendor hands back a refused cancel as an answer too, so only the state says it reversed the sale.
+        if (answer != null && answer.gatewayResponse?.transactionState.equals("VOIDED", ignoreCase = true)) {
+            return answer.toRecord()
+        }
+        throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+    }
+    throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+}
+
+private const val REVERSAL_ATTEMPTS = 3
+
+/**
+ * The vendor's text for a processor request whose answer did not arrive in time. It carries the code every
+ * vendor internal failure carries, so the text is the only thing that names it.
+ */
+private val TIMEOUT_TEXTS = setOf("timeout")
+
+/** The sale a cancel reverses, named by the ids the charge was sent with. Internal so a test can read them. */
+internal fun ReaderCharge.cancelReference(): ReferenceTransactionDetails =
+    ReferenceTransactionDetails(
+        referenceMerchantTransactionId = merchantTransactionId,
+        referenceMerchantOrderId = merchantOrderId,
+    )
 
 /** Internal so the diagnostic tier arms the reader through the same mapping the SDK ships. */
 internal fun ReaderArming.toVendorConfig(): FiservTTPConfig =
@@ -114,42 +185,52 @@ private fun ReaderCurrency.toVendorCurrency(): Currency =
 /** A list of fields, so the card the same object carries cannot travel with them. */
 private fun ChargesResponse.toRecord(): ChargeRecord =
     ChargeRecord(
-        gatewayResponse =
-            gatewayResponse?.let { response ->
-                GatewayResponseRecord(
-                    transactionType = response.transactionType,
-                    transactionState = response.transactionState,
-                    transactionOrigin = response.transactionOrigin,
-                    gatewayTransactionId = response.gatewayTransactionId,
-                    gatewayName = response.gatewayName,
-                    gatewayOrderId = response.gatewayOrderId,
-                    transactionProcessingDetails =
-                        response.transactionProcessingDetails?.let { details ->
-                            TransactionProcessingRecord(
-                                orderId = details.orderId,
-                                transactionTimestamp = details.transactionTimestamp,
-                                apiTraceId = details.apiTraceId,
-                                clientRequestId = details.clientRequestId,
-                                transactionId = details.transactionId,
-                            )
-                        },
-                )
-            },
-        paymentReceipt =
-            paymentReceipt?.processorResponseDetails?.let { processor ->
-                PaymentReceiptRecord(
-                    ProcessorResponseRecord(
-                        approvalStatus = processor.approvalStatus,
-                        approvalCode = processor.approvalCode,
-                        responseCode = processor.responseCode,
-                        responseMessage = processor.responseMessage,
-                        referenceNumber = processor.referenceNumber,
-                        schemeTransactionId = processor.schemeTransactionId,
-                    ),
-                )
-            },
+        gatewayResponse = gatewayResponse?.toRecord(),
+        paymentReceipt = paymentReceipt?.toRecord(),
         cardNetwork = source?.card?.scheme,
     )
+
+/** The same fields from a cancel that reversed the sale. */
+private fun VoidResponse.toRecord(): ChargeRecord =
+    ChargeRecord(
+        gatewayResponse = gatewayResponse?.toRecord(),
+        paymentReceipt = paymentReceipt?.toRecord(),
+        cardNetwork = source?.card?.scheme,
+    )
+
+private fun GatewayResponse.toRecord(): GatewayResponseRecord =
+    GatewayResponseRecord(
+        transactionType = transactionType,
+        transactionState = transactionState,
+        transactionOrigin = transactionOrigin,
+        gatewayTransactionId = gatewayTransactionId,
+        gatewayName = gatewayName,
+        gatewayOrderId = gatewayOrderId,
+        transactionProcessingDetails =
+            transactionProcessingDetails?.let { details ->
+                TransactionProcessingRecord(
+                    orderId = details.orderId,
+                    transactionTimestamp = details.transactionTimestamp,
+                    apiTraceId = details.apiTraceId,
+                    clientRequestId = details.clientRequestId,
+                    transactionId = details.transactionId,
+                )
+            },
+    )
+
+private fun PaymentReceipt.toRecord(): PaymentReceiptRecord? =
+    processorResponseDetails?.let { processor ->
+        PaymentReceiptRecord(
+            ProcessorResponseRecord(
+                approvalStatus = processor.approvalStatus,
+                approvalCode = processor.approvalCode,
+                responseCode = processor.responseCode,
+                responseMessage = processor.responseMessage,
+                referenceNumber = processor.referenceNumber,
+                schemeTransactionId = processor.schemeTransactionId,
+            ),
+        )
+    }
 
 /**
  * Runs [block], converting every failure the vendor raises into a [CardReaderFailure].

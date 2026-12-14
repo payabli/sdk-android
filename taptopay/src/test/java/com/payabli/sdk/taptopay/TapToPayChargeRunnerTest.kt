@@ -650,6 +650,53 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
+    fun `a charge the reader reversed is closed once, reported unknown, and keeps its attempt`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // A timed-out processor request the reader cancelled answers with the cancel's state.
+            val fixture = readyFixture(updates = 2, opens = 2)
+            fixture.reader.answerReadWith(cardRead(outcome = CardReadOutcome.INDETERMINATE, providerState = "VOIDED"))
+
+            val failure =
+                runCatching {
+                    runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull() as TapToPayException
+            val closes = fixture.routes.count { it == UPDATE }
+            runCatching {
+                runnerOver(
+                    fixture,
+                ).charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry)
+            }
+
+            assertEquals(PayabliErrorType.PAYMENT_OUTCOME_UNKNOWN, failure.type)
+            assertEquals(TapToPayCapture.UNKNOWN, failure.capture)
+            assertEquals(TRANS_ID, failure.paymentTransId)
+            assertEquals("the reversal was not closed exactly once", 1, closes)
+            assertEquals("the retry named a second attempt", "$MINTED_KEY-1", fixture.keySent(1))
+        }
+
+    @Test
+    fun `a charge whose reversal did not land is a tap not completed and keeps its attempt`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2, opens = 2)
+            fixture.reader.failNextRead(CardReaderException.ReadFailed(CardReaderFailure(ReaderFailureKind.TIMED_OUT)))
+
+            val failure =
+                runCatching {
+                    runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull() as TapToPayException
+            runCatching {
+                runnerOver(
+                    fixture,
+                ).charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry)
+            }
+
+            assertEquals(PayabliErrorType.TAP_NOT_COMPLETED, failure.type)
+            assertEquals(TapToPayCapture.UNKNOWN, failure.capture)
+            assertTrue("the failed read was not closed", UPDATE in fixture.routes)
+            assertEquals("the retry named a second attempt", "$MINTED_KEY-1", fixture.keySent(1))
+        }
+
+    @Test
     fun `an opening refused as a repeat of this SDK's own key keeps the attempt`() =
         runTest(timeout = TEST_TIMEOUT) {
             // The refusal is about the send, not the charge: the first opening reached the service and may
