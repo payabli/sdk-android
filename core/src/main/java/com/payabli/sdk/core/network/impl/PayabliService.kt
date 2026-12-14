@@ -19,6 +19,7 @@ import com.payabli.sdk.core.network.PayabliV2Envelope
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -37,7 +38,6 @@ import java.net.URL
 import java.net.URLConnection
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -84,6 +84,10 @@ internal class PayabliService private constructor(
             throw invalidUrl(e)
         }
 
+    /** How long the hang-ups after a cancel go on, generous because a name lookup is a step no disconnect ends. */
+    private val hangUpCap: Duration =
+        maxOf(callTimeout * ExchangeTeardown.CAP_BUDGETS, (connectTimeoutMillis + readTimeoutMillis).milliseconds)
+
     override suspend fun execute(request: PayabliRequest): PayabliResponse =
         withContext(dispatcher) {
             // The choke-point. First statement, so no path through this method skips it.
@@ -119,24 +123,20 @@ internal class PayabliService private constructor(
         // Before the platform call, so a late mark can only err towards a send that may have left.
         currentCoroutineContext()[PayabliSendMark]?.mark()
         val connection = openConnection(decorated)
-
-        // Exactly once, not idempotently. The cancellation handler runs on the canceller's thread and the
-        // failure path below runs on the calling one, so both can reach it, and the platform documents neither
-        // idempotency nor the effect on a blocked read. Nothing here may rely on a second call being free.
-        val disconnected = AtomicBoolean(false)
-        val disconnectOnce = { if (disconnected.compareAndSet(false, true)) connection.disconnect() }
+        val teardown = ExchangeTeardown(connection::disconnect, logger)
 
         return suspendCancellableCoroutine { continuation ->
-            // Before any blocking work, so no read can begin without a teardown path.
-            continuation.invokeOnCancellation { disconnectOnce() }
+            // Before any blocking work, so no read can begin without a teardown path. Repeated until the exchange
+            // ends, because a disconnect before the open does nothing and a later stream call can open again.
+            continuation.invokeOnCancellation { teardown.afterCancel(dispatcher.asExecutor(), hangUpCap) }
 
             // runCatching also captures a CancellationException, which would normally be a defect. It is
             // benign here: the only source is throwIfCancelled, and a resume after cancellation is dropped,
             // so cancellation still wins over any value or error this produces.
             val outcome = runCatching { exchangeBlocking(decorated, connection, continuation) }
 
-            // Forfeits the pooled socket, so it is only correct when bailing out with the stream unread.
-            if (outcome.isFailure) disconnectOnce()
+            // A failure forfeits the pooled socket, which is only correct when bailing out with the stream unread.
+            teardown.end(failed = outcome.isFailure)
             continuation.resumeWith(outcome)
         }
     }
@@ -159,9 +159,12 @@ internal class PayabliService private constructor(
         try {
             logger.debug(methodField(decorated), routeField(decorated)) { "request" }
             throwIfCancelled(continuation)
+            // Opened here rather than by the first stream call, so a cancel seen after the open sends nothing.
+            connection.connect()
+            throwIfCancelled(continuation)
             writeBody(connection, decorated)
             throwIfCancelled(continuation)
-            return readResponse(connection).also { response ->
+            return readResponse(connection, continuation).also { response ->
                 // For the race where the read completes just as cancellation lands, so a cancelled call
                 // cannot return a response it is no longer entitled to. Not covered by a test and not
                 // coverable: removing it leaves the suite green, because with the teardown working the read
@@ -239,6 +242,12 @@ internal class PayabliService private constructor(
         // transparently; setting it by hand would leave decompression to this code. The JVM
         // implementation used by unit tests does not do this, so gzip is covered by instrumented tests.
         request.headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+        request.body?.let { body ->
+            // Only with a body: on a GET, doOutput silently rewrites the method to POST. Both must precede the
+            // open, and fixed-length streaming avoids buffering the body a second time.
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(body.size)
+        }
         return connection
     }
 
@@ -312,14 +321,13 @@ internal class PayabliService private constructor(
         request: PayabliRequest,
     ) {
         val body = request.body ?: return
-        // doOutput is set only when there is a body: setting it on a GET silently rewrites the method
-        // to POST. setFixedLengthStreamingMode avoids buffering the body a second time.
-        connection.doOutput = true
-        connection.setFixedLengthStreamingMode(body.size)
         connection.outputStream.use { it.write(body) }
     }
 
-    private fun readResponse(connection: HttpURLConnection): PayabliResponse {
+    private fun readResponse(
+        connection: HttpURLConnection,
+        continuation: CancellableContinuation<*>,
+    ): PayabliResponse {
         val statusCode = connection.responseCode
         // getInputStream throws for 4xx and 5xx; the body, when the server sent one, is on errorStream,
         // which is null when it sent none.
@@ -329,7 +337,7 @@ internal class PayabliService private constructor(
             } else {
                 connection.errorStream
             }
-        val body = stream?.use { readBounded(it) } ?: ByteArray(0)
+        val body = stream?.use { readBounded(it, continuation) } ?: ByteArray(0)
         return PayabliResponse(statusCode, readHeaders(connection), body)
     }
 
@@ -339,13 +347,19 @@ internal class PayabliService private constructor(
      * backfill it. Do not "simplify" this to `readBytes()`.
      *
      * @param stream the body's stream, whichever of input or error it came from.
+     * @param continuation the continuation whose activity is read before each chunk.
      * @return the body's bytes, bounded.
      */
-    private fun readBounded(stream: InputStream): ByteArray {
+    private fun readBounded(
+        stream: InputStream,
+        continuation: CancellableContinuation<*>,
+    ): ByteArray {
         val sink = ByteArrayOutputStream()
         val buffer = ByteArray(READ_CHUNK_BYTES)
         var total = 0L
         while (true) {
+            // A disconnect can wait on the reader's own stream lock, so the loop checks for itself between reads.
+            throwIfCancelled(continuation)
             val read = stream.read(buffer)
             if (read < 0) break
             total += read
