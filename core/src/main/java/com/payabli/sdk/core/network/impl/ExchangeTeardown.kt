@@ -50,7 +50,7 @@ internal class ExchangeTeardown(
         try {
             executor.execute { hangUpUntilEnded(cap) }
         } catch (_: RejectedExecutionException) {
-            // An executor that refuses leaves the one hang-up above, which is what a cancel did before.
+            // An executor that refuses leaves the one hang-up above.
         }
     }
 
