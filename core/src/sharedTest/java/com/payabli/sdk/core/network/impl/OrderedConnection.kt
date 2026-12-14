@@ -30,6 +30,9 @@ internal class OrderedConnection(
     /** When, by `System.nanoTime`, each `disconnect()` began. */
     val disconnects: MutableList<Long> = CopyOnWriteArrayList()
 
+    /** The name of the thread each disconnect ran on, in the order of [disconnects]. */
+    val disconnectThreads: MutableList<String> = CopyOnWriteArrayList()
+
     /** When the hooked call went on to the real connection, or null if it never did. */
     @Volatile
     var proceededAt: Long? = null
@@ -74,6 +77,7 @@ internal class OrderedConnection(
 
     override fun disconnect() {
         disconnects += System.nanoTime()
+        disconnectThreads += Thread.currentThread().name
         if (disconnectThrows) throw IllegalStateException("disconnect failed on purpose")
         delegate.disconnect()
     }

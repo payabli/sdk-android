@@ -73,6 +73,9 @@ private const val SECOND_CALL_STALL_MILLIS = 300L
 
 private const val RACE_ATTEMPTS = 3
 
+private const val HANG_UP_THREAD = "payabli-hang-up"
+private const val HANG_UP_TIMER_THREAD = "payabli-hang-up-timer"
+
 /** The longest wait for an event a claim needs, such as a request arriving: a ceiling, never a bound a claim makes. */
 private const val WAIT_MILLIS = 10_000L
 private const val SETTLE_MILLIS = 500L
@@ -377,16 +380,8 @@ internal suspend fun assertAGetCancelledBeforeTheResponseEnds(reopens: Boolean?)
             assertCancelled(outcome)
             val elapsed = millisBetween(race.cancelledAt, outcome.endedAt)
             if (elapsed >= ENDS_WITHIN_MILLIS) return@use Attempt.Late(elapsed)
-            val resent =
-                awaitUntil(
-                    if (reopens ==
-                        true
-                    ) {
-                        WAIT_MILLIS
-                    } else {
-                        SETTLE_MILLIS
-                    },
-                ) { server.bytesReceived > 0 }
+            val watchMillis = if (reopens == true) WAIT_MILLIS else SETTLE_MILLIS
+            val resent = awaitUntil(watchMillis) { server.bytesReceived > 0 }
             if (reopens != null) assertEquals("whether the request went out again", reopens, resent)
             if (resent) {
                 // The inline hang-up, at least one repeat, and the failed exchange's own disconnect.
@@ -394,6 +389,10 @@ internal suspend fun assertAGetCancelledBeforeTheResponseEnds(reopens: Boolean?)
                     "the request went out again, yet no repeat ended it: ${race.connection.disconnects.size} disconnects",
                     race.connection.disconnects.size >= 3,
                 )
+                // The service's own hang-up threads made the repeats, and the timer that times them made none.
+                val threads = race.connection.disconnectThreads
+                assertTrue("no repeat ran on a hang-up thread: $threads", threads.any { it == HANG_UP_THREAD })
+                assertFalse("a repeat ran on the timer: $threads", threads.any { it == HANG_UP_TIMER_THREAD })
             }
             Attempt.Landed
         }
