@@ -29,6 +29,7 @@ import com.payabli.sdk.taptopay.enrollment.registerBody
 import com.payabli.sdk.taptopay.model.TapToPayCustomerData
 import com.payabli.sdk.taptopay.model.TapToPayInvoiceData
 import com.payabli.sdk.taptopay.model.TapToPayPaymentDetails
+import com.payabli.sdk.taptopay.network.ChargeKeyRefusal
 import com.payabli.sdk.taptopay.network.TTPRoutes
 import com.payabli.sdk.taptopay.network.TTPTransactionClient
 import com.payabli.sdk.taptopay.network.TTPTransactionException
@@ -114,7 +115,14 @@ private const val KEY_REFUSED = "Duplicated idempotencyKey"
 
 /** Duplicate-payment protection's 409, which names the earlier sale. */
 private const val DUPLICATE_SALE =
-    """{"responseText":"Possible duplicate payment","isSuccess":false,"responseData":{"resultCode":3}}"""
+    """{"responseText":"Possible duplicate payment","isSuccess":false,""" +
+        """"responseData":{"resultCode":3,"referenceId":"101-first"}}"""
+
+/** A JSON 409 body that names no earlier sale. */
+private const val KEY_IN_PROGRESS = """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}"""
+
+/** A JSON 422 body. */
+private const val KEY_REUSED = """{"code":"IDEMPOTENCY_KEY_REUSED","reason":"Different request"}"""
 
 private fun script(
     updates: Int = 1,
@@ -1103,10 +1111,11 @@ class TapToPayChargeRunnerTest {
             assertEquals("the withdrawn sale replaced the open sale's key", "$MINTED_KEY-1", fixture.keySent(1))
         }
 
-    /** A ready session whose [opening]-th charge opening, counting from 1, is answered 409 with [refusal]. */
+    /** A ready session whose [opening]-th charge opening, counting from 1, is answered [status] with [refusal]. */
     private suspend fun conflictOnOpening(
         opening: Int,
         refusal: String = KEY_REFUSED,
+        status: Int = 409,
     ): SessionFixture {
         var openings = 0
         return SessionFixture(
@@ -1118,10 +1127,26 @@ class TapToPayChargeRunnerTest {
                 INITIATE to
                     List(2) { if (it == opening - 1) refusal else approved("{\"paymentTransId\":\"$TRANS_ID\"}") },
                 UPDATE to List(2) { "{}" },
-                statusFor = { path -> if (path == INITIATE && ++openings == opening) 409 else 200 },
+                statusFor = { path -> if (path == INITIATE && ++openings == opening) status else 200 },
             ),
         ).also { it.coordinator.initialize() }
     }
+
+    /** A 422 on a key this SDK has not resent lands as the status it is: no earlier charge can be running. */
+    @Test
+    fun `a 422 on a key this SDK has not resent is not an earlier charge unfinished`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = conflictOnOpening(1, refusal = KEY_REUSED, status = 422)
+
+            val failure =
+                runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                    .exceptionOrNull() as? TapToPayException
+
+            assertEquals(PayabliErrorType.UNKNOWN, failure?.type)
+            assertEquals(422, failure?.httpStatus)
+            val cause = failure?.cause
+            assertTrue(cause.toString(), cause is PayabliException && cause !is ChargeKeyRefusal)
+        }
 
     @Test
     fun `a charge refused as a repeat of an earlier one says the earlier charge has not finished`() =
@@ -1233,6 +1258,22 @@ class TapToPayChargeRunnerTest {
                 listOf(resend.firstSentAt),
                 ChargeKeyStore.heldSince(),
             )
+        }
+
+    @Test
+    fun `a resend refused without naming the earlier sale is an earlier charge unfinished, key and clock kept`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            for ((status, body) in listOf(409 to KEY_IN_PROGRESS, 409 to "{}", 422 to KEY_REUSED, 422 to "")) {
+                ChargeKeyStore.forgetHeld()
+                val resend = resendAnswered(body, status = status)
+
+                assertEquals("$status $body", PayabliErrorType.CHARGE_NOT_FINISHED, resend.failure?.type)
+                assertEquals(
+                    "$status $body: the refusal restarted the clock",
+                    listOf(resend.firstSentAt),
+                    ChargeKeyStore.heldSince(),
+                )
+            }
         }
 
     @Test

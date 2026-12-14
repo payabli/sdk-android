@@ -324,7 +324,9 @@ internal class TapToPayChargeRunner(
                 if (!askedForCard && !sendMark.mayHaveLeft) arrivedAt = null
                 endingWith = withdrawn
                 throw withdrawn
-            } catch (failure: Throwable) {
+            } catch (caught: Throwable) {
+                // A key this SDK has not resent names no earlier sale, so its refusal lands as the answer it carries.
+                val failure = if (caught is ChargeKeyRefusal && !resentKey) caught.answer else caught
                 // A refused key extends no marker an earlier send wrote, and a send that never left writes none.
                 // Any other answer may have reached the key check, and restarting errs toward holding the key.
                 if (!askedForCard && openedAs == null && (failure is ChargeKeyRefusal || !sendMark.mayHaveLeft)) {

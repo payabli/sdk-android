@@ -238,14 +238,41 @@ class TTPTransactionClientTest {
         }
 
     @Test
-    fun `a 409 carrying a JSON object is a conflict, not the key being refused`() =
+    fun `a 409 naming the earlier sale is a conflict, not the key being refused`() =
         runTest(timeout = timeout) {
-            val (_, client) = client(answer("""{"responseText":"Possible duplicate payment","isSuccess":false}""", 409))
+            val duplicate =
+                """{"responseText":"Possible duplicate payment","isSuccess":false,""" +
+                    """"responseData":{"referenceId":"101-first"}}"""
+            val (_, client) = client(answer(duplicate, 409))
 
             val failure = runCatching { client.open() }.exceptionOrNull()
 
             assertFalse("$failure", failure is ChargeKeyRefusal)
             assertEquals(PayabliErrorType.CONFLICT, (failure as? PayabliException)?.type)
+        }
+
+    /** Every 409 that names no earlier sale, and every 422, keeps the key. */
+    @Test
+    fun `a 409 naming no earlier sale, and any 422, is the key being refused`() =
+        runTest(timeout = timeout) {
+            val answers =
+                listOf(
+                    409 to """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}""",
+                    409 to """{"responseText":"Possible duplicate payment","isSuccess":false}""",
+                    409 to """{"isSuccess":false,"responseData":{"referenceId":"  "}}""",
+                    409 to """{"isSuccess":false,"responseData":{"referenceId":101}}""",
+                    422 to """{"code":"IDEMPOTENCY_KEY_REUSED"}""",
+                    422 to "",
+                )
+            for ((status, body) in answers) {
+                val (_, client) = client(answer(body, status))
+
+                val failure = runCatching { client.open() }.exceptionOrNull()
+
+                assertTrue("$status $body: $failure", failure is ChargeKeyRefusal)
+                assertEquals("$status $body", status, (failure as ChargeKeyRefusal).httpStatus)
+                assertEquals("$status $body", status, failure.answer.httpStatus)
+            }
         }
 
     @Test

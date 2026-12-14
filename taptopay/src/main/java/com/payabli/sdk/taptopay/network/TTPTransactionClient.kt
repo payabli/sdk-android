@@ -229,10 +229,9 @@ internal class TTPTransactionClient(
         response: PayabliResponse,
     ): InitiatePayload {
         failureFor(route, response)?.let { failure ->
-            // A 409 whose body is not a JSON object is the idempotency check refusing the key. Any other 409,
-            // such as a refused duplicate sale, stays a conflict.
+            // A 409 naming the earlier sale is a conflict. Any other 409, and any 422, refuses the key.
             throw when {
-                failure.isConflict() && !response.bodyAsText().isJsonObject() -> ChargeKeyRefusal()
+                failure is PayabliException && refusesTheKey(response) -> ChargeKeyRefusal(failure)
                 failure is PayabliValidationException -> CustomerDataRefusal.of(failure) ?: failure
                 else -> failure
             }
@@ -368,12 +367,19 @@ internal fun String.isUsableTransId(): Boolean {
 }
 
 /**
- * The service refused the opening's idempotency key because it had already seen it.
+ * An answer that refuses the opening's idempotency key rather than answering the opening.
  *
- * A conflict like any other until the charge reads it, which tells a resent held key from a new one.
+ * Only a resent key can be refused this way. The charge reads which one it sent: a resent key is an earlier charge
+ * not finished, and a new key lands as [answer].
+ *
+ * @property answer the failure this response is when the key was new, whose type, status and code this carries.
  */
-internal class ChargeKeyRefusal : PayabliException(PayabliErrorType.CONFLICT, "Conflict (409)") {
-    override val httpStatus: Int get() = HTTP_CONFLICT
+internal class ChargeKeyRefusal(
+    val answer: PayabliException,
+) : PayabliException(answer.type, answer.reason, answer.detail, answer) {
+    override val httpStatus: Int? get() = answer.httpStatus
+
+    override val rawCode: String? get() = answer.rawCode
 }
 
 /**
@@ -446,8 +452,6 @@ internal class CustomerDataRefusal(
         }
     }
 }
-
-private fun Throwable.isConflict(): Boolean = this is PayabliException && type == PayabliErrorType.CONFLICT
 
 /**
  * The open outcome [response] is, whatever its status.
@@ -526,13 +530,34 @@ private fun stringField(
     }
 
 /**
- * Whether this body is a JSON object, which the idempotency check's refusal never is.
+ * Whether an answer refuses the opening's idempotency key rather than answering the opening. A 409 naming the
+ * earlier sale at `responseData.referenceId` answers it, as a conflict.
  *
- * @return true when the body parses as a JSON object.
+ * @param response the opening's answer.
+ * @return true for a 422, and for a 409 that names no earlier sale.
  */
-private fun String.isJsonObject(): Boolean =
+private fun refusesTheKey(response: PayabliResponse): Boolean =
+    when (response.statusCode) {
+        HTTP_UNPROCESSABLE_ENTITY -> true
+        HTTP_CONFLICT -> !namesTheEarlierSale(response)
+        else -> false
+    }
+
+/**
+ * Whether a refusal names the earlier sale it duplicates.
+ *
+ * @param response the answered request.
+ * @return true when the body carries `responseData.referenceId` as a string that is not blank.
+ */
+private fun namesTheEarlierSale(response: PayabliResponse): Boolean =
     try {
-        PayabliJson.format.parseToJsonElement(this) is JsonObject
-    } catch (unreadable: SerializationException) {
+        val root = PayabliJson.format.parseToJsonElement(response.bodyAsText()) as? JsonObject
+        ((root?.get("responseData") as? JsonObject)?.get("referenceId") as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.isNotBlank() == true
+    } catch (_: SerializationException) {
         false
     }
+
+private const val HTTP_UNPROCESSABLE_ENTITY = 422
