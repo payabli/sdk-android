@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -114,7 +115,7 @@ class ExchangeTeardownTest {
     }
 
     @Test
-    fun `a disconnect that blocks holds back no other exchange's hang-ups`() {
+    fun `a disconnect that blocks holds back no other exchange's hang-ups, and holds one thread at most`() {
         val canceller = Thread.currentThread()
         val release = CountDownLatch(1)
         val blocking =
@@ -122,13 +123,34 @@ class ExchangeTeardownTest {
                 { if (Thread.currentThread() !== canceller) release.await(5, TimeUnit.SECONDS) },
                 DefaultSdkLogger(LogCategory.NETWORK, sink),
             )
+        // Counts the blocked exchange's own runner tasks that are under way at once.
+        val running = AtomicInteger()
+        val mostRunning = AtomicInteger()
+        val blockingRunner =
+            Executor { task ->
+                runner.execute {
+                    mostRunning.accumulateAndGet(running.incrementAndGet(), ::maxOf)
+                    try {
+                        task.run()
+                    } finally {
+                        running.decrementAndGet()
+                    }
+                }
+            }
         try {
-            blocking.afterCancel(timer, runner, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
+            blocking.afterCancel(
+                timer,
+                blockingRunner,
+                cap = 10.seconds,
+                firstGap = 20.milliseconds,
+                maxGap = 40.milliseconds,
+            )
             teardown.afterCancel(timer, runner, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
 
             val repeated = awaitUntil(3_000) { disconnects.get() >= 4 }
 
             assertTrue("the other exchange hung up ${disconnects.get()} times", repeated)
+            assertEquals("the blocked exchange's hang-up threads at once", 1, mostRunning.get())
         } finally {
             release.countDown()
             blocking.end(failed = false)
