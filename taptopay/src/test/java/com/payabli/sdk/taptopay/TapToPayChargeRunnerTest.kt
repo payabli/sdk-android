@@ -714,12 +714,14 @@ class TapToPayChargeRunnerTest {
 
                 val sent = SentCall(BigDecimal("12.34"), TRANS_ID, TRANS_ID)
                 assertEquals(case.name, List(case.cancels.size) { sent }, calls.cancelsSent)
+                assertEquals("${case.name}: the payment was not closed exactly once", 1, closes.size)
+                assertEquals(
+                    "${case.name}: whether the close carried a reversal",
+                    case.reversed,
+                    closes.single()!!.contains("VOIDED"),
+                )
                 assertEquals(case.name, case.type, failure.type)
                 assertEquals(case.name, TapToPayCapture.UNKNOWN, failure.capture)
-                assertEquals("${case.name}: the payment was not closed exactly once", 1, closes.size)
-                if (case.reversed) {
-                    assertTrue("${case.name}: the close did not carry the cancel", closes.single()!!.contains("VOIDED"))
-                }
                 assertEquals("${case.name}: the retry named another attempt", "$MINTED_KEY-1", fixture.keySent(1))
             }
         }
