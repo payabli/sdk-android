@@ -84,17 +84,16 @@ class ExchangeTeardownTest {
                 counting,
                 runner,
                 cap = 10.seconds,
-                firstGap = 50.milliseconds,
+                // Far longer than any pause before the end below, so no tick is under way when it lands.
+                firstGap = 500.milliseconds,
                 maxGap = 50.milliseconds,
             )
 
             teardown.end(failed = false)
             val scheduledAtEnd = counting.scheduled.get()
-            Thread.sleep(300)
+            Thread.sleep(900)
 
-            // One tick may already be past its check when the end lands, and it schedules the last.
-            val after = counting.scheduled.get() - scheduledAtEnd
-            assertTrue("repeats scheduled after the end: $after", after <= 1)
+            assertEquals("repeats scheduled after the end", scheduledAtEnd, counting.scheduled.get())
             assertEquals("hang-ups after the end", 1, disconnects.get())
         } finally {
             counting.shutdownNow()
