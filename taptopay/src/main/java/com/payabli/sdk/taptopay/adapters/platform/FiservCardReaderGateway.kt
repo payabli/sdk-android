@@ -167,7 +167,7 @@ internal suspend fun reversingTimeout(
     try {
         return charge()
     } catch (internal: FSSDKInternalSDKException) {
-        if (internal.additionalInfo !in TIMEOUT_TEXTS) throw internal
+        if (!internal.additionalInfo.namesATimeout()) throw internal
     }
     return withContext(NonCancellable) { reversing(cancel) }
 }
@@ -178,7 +178,7 @@ private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord
             try {
                 withTimeoutOrNull(CANCEL_DEADLINE) { Answered(cancel()) }?.response ?: return@repeat
             } catch (internal: FSSDKInternalSDKException) {
-                if (internal.additionalInfo in TIMEOUT_TEXTS) return@repeat
+                if (internal.additionalInfo.namesATimeout()) return@repeat
                 throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
             } catch (vendor: FiservTTPCardReaderException) {
                 throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
@@ -206,10 +206,11 @@ private class Answered(
 )
 
 /**
- * The vendor's text for a processor request whose answer did not arrive in time. It carries the code every
- * vendor internal failure carries, so the text is the only thing that names it.
+ * Whether a vendor internal failure's text says its request ran out of time, the only thing that names one.
+ * The client's own timer reports `timeout`; over HTTP/1.1 the socket's can fire first and pass its text through.
  */
-private val TIMEOUT_TEXTS = setOf("timeout")
+private fun String?.namesATimeout(): Boolean =
+    this == "timeout" || this?.contains("timed out", ignoreCase = true) == true
 
 /** The sale a cancel reverses, named by the ids the charge was sent with. Internal so a test can read them. */
 internal fun ReaderCharge.cancelReference(): ReferenceTransactionDetails =

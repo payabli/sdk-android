@@ -22,6 +22,9 @@ import kotlin.time.Duration.Companion.seconds
 
 private val TEST_TIMEOUT = 5.seconds
 
+/** What a socket's own read timeout reports. */
+private const val READ_TIMED_OUT = "Read timed out"
+
 /**
  * A processor request that times out is cancelled by the charge's own ids, and what the cancel ends in is
  * what the read ends in. The vendor texts are copied from the pinned version as measured on a handset; a
@@ -144,6 +147,36 @@ class TimeoutReversalTest {
 
             assertEquals(2, cancels)
             assertEquals("VOIDED", record.gatewayResponse?.transactionState)
+        }
+
+    @Test
+    fun `a socket's own read timeout starts a reversal and sends a cancel again`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // Over HTTP/1.1 the socket's timer can fire before the client's, and its text passes through.
+            var cancels = 0
+
+            val record =
+                reversingTimeout(charge = { throw FSSDKInternalSDKException(READ_TIMED_OUT) }, cancel = {
+                    cancels++
+                    if (cancels == 1) throw FSSDKInternalSDKException(READ_TIMED_OUT)
+                    voided()
+                })
+
+            assertEquals(2, cancels)
+            assertEquals("VOIDED", record.gatewayResponse?.transactionState)
+        }
+
+    @Test
+    fun `the reader's own busy text is not a timeout`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            var cancels = 0
+            val busy = FSSDKInternalSDKException("System Busy or Time Out, Please Retry")
+
+            val failure =
+                failureOf { reversingTimeout(charge = { throw busy }, cancel = { cancels++.let { voided() } }) }
+
+            assertEquals(0, cancels)
+            assertSame(busy, failure)
         }
 
     @Test
