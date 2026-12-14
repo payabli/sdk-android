@@ -164,9 +164,10 @@ reaches the branch under test.
 - Two transport behaviours cannot be shown on the JVM, and both are now covered on-device in
   `PayabliServiceInstrumentedTest`: transparent gzip and `PATCH` acceptance. **"Cancellation unblocking a
   blocked read" used to be listed here and was wrong.** Measured, `disconnect()` from another thread unblocks
-  a parked `HttpURLConnection` read on this JVM within about two milliseconds, and the whole-call timeout
-  tests assert exactly that. The entry was not describing a platform limit; it was shielding a defect from
-  scrutiny, since the teardown had never fired at all. Before adding a behaviour to this list, measure it.
+  a parked `HttpURLConnection` read of the status line and headers on this JVM within about two milliseconds,
+  and the whole-call timeout tests assert exactly that. During a body read it waits for the read instead. The
+  entry was not describing a platform limit; it was shielding a defect from scrutiny, since the teardown had
+  never fired at all. Before adding a behaviour to this list, measure it.
 - **A wall-clock assertion on an emulator is asserted over attempts, never once.** The call-budget claim is
   the only one here that can only be shown by elapsed time, and on the nightly's emulator that measurement
   is not reliable: under CPU load the same working cut-off landed at 591ms, 1195ms and 1230ms across 40 runs,

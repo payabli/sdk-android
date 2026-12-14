@@ -762,7 +762,7 @@ internal fun assertADisconnectIsSafeAtEveryPoint() {
 
 /**
  * A deadline that passes while `connect()` waits on a listener whose accept queue is full ends the call as a timeout.
- * Device tier only: Linux drops the handshake to a full queue, which stalls the connect, where macOS refuses it.
+ * Device tier only: the JVM's disconnect cannot reach a connect in progress, so there the connect timeout ends it.
  */
 internal suspend fun assertADeadlineDuringAStalledConnectEndsTheCall() =
     assertOverAttempts("a deadline during a stalled connect ended the call within ${ENDS_WITHIN_MILLIS}ms") {

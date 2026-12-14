@@ -81,7 +81,7 @@ class PayabliServiceCancelRaceInstrumentedTest {
         runTest(timeout = RACE_TIMEOUT) { assertACancelledCallLeavesAConcurrentCallAlone() }
 
     private companion object {
-        /** From API 24 a disconnect, once the connection exists, makes every later call on it fail rather than open again. */
+        /** From API 24, measured on API 37, a disconnect once the connection exists fails every later call on it. */
         val REOPENS: Boolean? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) false else null
 
         val RACE_TIMEOUT = 3.minutes
