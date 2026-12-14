@@ -26,7 +26,7 @@ private val TEST_TIMEOUT = 5.seconds
 /** The text the pinned vendor version reports for a request whose answer did not arrive in time. */
 private const val TIMED_OUT = "timeout"
 
-/** What the same version reports for a connection dropped before an answer. */
+/** What the same version reports for a connection the far end reset. */
 private const val DROPPED = "stream was reset: INTERNAL_ERROR"
 
 /**
@@ -182,7 +182,7 @@ class TimeoutReversalTest {
     @Test
     fun `a caller withdrawing during the cancel does not stop it`() =
         runTest(timeout = TEST_TIMEOUT) {
-            // Once the card is read, the processor request and the reversal it starts run to the end.
+            // A reversal under way runs to the end after its caller has gone.
             val answer = CompletableDeferred<Unit>()
             var finished = false
             val caller =
