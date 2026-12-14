@@ -155,6 +155,20 @@ class ExchangeTeardownTest {
     }
 
     @Test
+    fun `a hang-up thread made for a low-priority caller runs at normal priority`() {
+        var made: Thread? = null
+        val caller = Thread { made = ExchangeTeardown.daemonThreads("payabli-hang-up").newThread {} }
+        caller.priority = Thread.MIN_PRIORITY
+        caller.start()
+        caller.join(5_000)
+
+        val thread = checkNotNull(made)
+        assertEquals("priority", Thread.NORM_PRIORITY, thread.priority)
+        assertTrue("daemon", thread.isDaemon)
+        assertEquals("name", "payabli-hang-up", thread.name)
+    }
+
+    @Test
     fun `a hang-up after the end disconnects nothing`() {
         teardown.end(failed = false)
 

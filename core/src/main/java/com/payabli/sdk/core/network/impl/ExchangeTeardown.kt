@@ -33,7 +33,7 @@ internal class ExchangeTeardown(
     private var ended = false
     private val failureReported = AtomicBoolean(false)
 
-    /** Disconnects, unless the exchange has already ended: a connection it handed back is no longer its own. */
+    /** Disconnects, unless the exchange has already ended. */
     fun hangUp() {
         synchronized(lock) {
             if (!ended) disconnectQuietly()
@@ -159,6 +159,18 @@ internal class ExchangeTeardown(
 
         private const val IDLE_SECONDS = 10L
 
-        private fun daemonThreads(name: String) = ThreadFactory { task -> Thread(task, name).apply { isDaemon = true } }
+        /**
+         * Makes the hang-up threads, setting what each would otherwise copy from whichever thread first needed one.
+         *
+         * @param name each thread's name.
+         * @return the factory.
+         */
+        internal fun daemonThreads(name: String): ThreadFactory =
+            ThreadFactory { task ->
+                Thread(task, name).apply {
+                    isDaemon = true
+                    priority = Thread.NORM_PRIORITY
+                }
+            }
     }
 }
