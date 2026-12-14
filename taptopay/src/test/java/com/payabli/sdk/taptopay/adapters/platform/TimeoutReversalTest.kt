@@ -130,7 +130,7 @@ class TimeoutReversalTest {
 
             assertEquals(3, cancels)
             assertTimedOut(failure)
-            assertEquals("the attempts outlived their deadlines", 60_000L, currentTime)
+            assertEquals("the attempts outlived their deadlines", 30_000L, currentTime)
         }
 
     @Test
