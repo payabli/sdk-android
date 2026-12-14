@@ -39,7 +39,7 @@ internal class ExchangeTeardown(
     /**
      * Hangs up at once on the cancelling thread, then hands the repeats to [executor] so that thread is not held.
      *
-     * @param executor where the repeated hang-ups run.
+     * @param executor where the repeated hang-ups run; it must run a task beside the blocked exchange, as an IO pool does.
      * @param cap how long the repeats may run if the exchange never ends.
      */
     fun afterCancel(
@@ -74,7 +74,7 @@ internal class ExchangeTeardown(
      * @param cap how long to keep going if the exchange never ends.
      * @param firstGap the first wait between hang-ups.
      * @param maxGap the longest wait between hang-ups.
-     * @return whether the exchange ended before the cap.
+     * @return whether the exchange ended before the cap, false too when the thread was interrupted.
      */
     fun hangUpUntilEnded(
         cap: Duration,
@@ -84,7 +84,15 @@ internal class ExchangeTeardown(
         val stopsAt = System.nanoTime() + cap.inWholeNanoseconds
         var gapMillis = firstGap.inWholeMilliseconds
         while (true) {
-            if (endedSignal.await(gapMillis, TimeUnit.MILLISECONDS)) return true
+            val ended =
+                try {
+                    endedSignal.await(gapMillis, TimeUnit.MILLISECONDS)
+                } catch (_: InterruptedException) {
+                    // An interrupt left on a shared worker ends the repeats, never the app; the flag stays for its owner.
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            if (ended) return true
             if (System.nanoTime() - stopsAt >= 0) {
                 logger.warn(LogField.safe("timeoutMs", cap.inWholeMilliseconds)) { "hang-up stopped at its cap" }
                 return false

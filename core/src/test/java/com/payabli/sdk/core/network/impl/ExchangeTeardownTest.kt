@@ -6,10 +6,13 @@ import com.payabli.sdk.core.logging.RecordingLogSink
 import com.payabli.sdk.core.logging.impl.DefaultSdkLogger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -120,5 +123,53 @@ class ExchangeTeardownTest {
 
         assertEquals(1, disconnects.get())
         assertEquals(1, ran.size)
+    }
+
+    @Test
+    fun `an interrupt ends the repeats without throwing and leaves the flag set`() {
+        val result = AtomicReference<Boolean?>(null)
+        val thrown = AtomicReference<Throwable?>(null)
+        val flagAfter = AtomicReference<Boolean?>(null)
+        val runner =
+            thread {
+                Thread.currentThread().interrupt()
+                try {
+                    result.set(teardown.hangUpUntilEnded(10.seconds))
+                } catch (e: Throwable) {
+                    thrown.set(e)
+                }
+                flagAfter.set(Thread.currentThread().isInterrupted)
+            }
+        runner.join(2_000)
+
+        assertNull(thrown.get())
+        assertEquals(false, result.get())
+        assertEquals(true, flagAfter.get())
+    }
+
+    @Test
+    fun `the end waits for a hang-up that is still disconnecting`() {
+        val inDisconnect = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val held =
+            ExchangeTeardown(
+                {
+                    inDisconnect.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                },
+                DefaultSdkLogger(LogCategory.NETWORK, sink),
+            )
+        val hanger = thread { held.hangUp() }
+        assertTrue(inDisconnect.await(2, TimeUnit.SECONDS))
+
+        val ender = thread { held.end(failed = false) }
+        ender.join(300)
+        val endWaited = ender.isAlive
+        release.countDown()
+        ender.join(2_000)
+        hanger.join(2_000)
+
+        assertTrue("the end returned while a hang-up was still disconnecting", endWaited)
+        assertFalse(ender.isAlive)
     }
 }

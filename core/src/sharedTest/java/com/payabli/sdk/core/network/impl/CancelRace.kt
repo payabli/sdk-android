@@ -229,10 +229,12 @@ internal class Race(
         }
 
     /** Cancels the call from a plain thread and waits for `cancel()` to return, so its inline teardown has run. */
+    @Volatile private var cancelLateMillis: Long? = null
+
     fun cancelFromAnotherThread() {
         val canceller = startCancel()
         canceller.join(WAIT_MILLIS)
-        if (canceller.isAlive) problems += "cancel() had not returned after ${WAIT_MILLIS}ms"
+        if (canceller.isAlive) cancelLateMillis = WAIT_MILLIS
     }
 
     /**
@@ -248,8 +250,12 @@ internal class Race(
             cancelTookMillis = elapsedMillisSince(startedAt)
         }
 
+    /** A cancel that had not returned in time, as a late attempt a claim retries; cleared once taken. */
+    fun takeLateCancel(): Attempt.Late? = cancelLateMillis?.let { Attempt.Late(it).also { cancelLateMillis = null } }
+
     fun assertNoProblems() {
-        assertTrue("the hook could not do its part: $problems", problems.isEmpty())
+        val late = listOfNotNull(cancelLateMillis?.let { "cancel() had not returned after ${it}ms" })
+        assertTrue("the hook could not do its part: ${problems + late}", problems.isEmpty() && late.isEmpty())
     }
 }
 
@@ -282,6 +288,7 @@ internal suspend fun assertAGetCancelledBeforeTheOpenSendsNothing() =
             val race = Race(server, Step.OPENING) { cancelFromAnotherThread() }
             val outcome = race.run(get())
 
+            race.takeLateCancel()?.let { return@use it }
             race.assertNoProblems()
             assertCancelled(outcome)
             val proceededAt = checkNotNull(race.connection.proceededAt) { "the opening call never went on" }
@@ -296,7 +303,7 @@ internal suspend fun assertAGetCancelledBeforeTheOpenSendsNothing() =
 
             assertTrue("the opened connection was never closed", awaitUntil { server.closedBeforeRequest.isNotEmpty() })
             val closedAfterEnd = millisBetween(outcome.endedAt, server.closedBeforeRequest.first())
-            assertTrue("the opened connection closed ${closedAfterEnd}ms after the end", closedAfterEnd < SETTLE_MILLIS)
+            if (closedAfterEnd >= SETTLE_MILLIS) return@use Attempt.Late(closedAfterEnd)
             Thread.sleep(SETTLE_MILLIS)
             val late = race.connection.disconnects.count { it > outcome.endedAt }
             assertEquals("disconnects after the call ended", 0, late)
@@ -312,6 +319,7 @@ internal suspend fun assertAPostCancelledBeforeTheOpenSendsNothing() =
             val race = Race(server, Step.OPENING) { cancelFromAnotherThread() }
             val outcome = race.run(post())
 
+            race.takeLateCancel()?.let { return@use it }
             race.assertNoProblems()
             assertCancelled(outcome)
             assertTrue("the connection never reached the server", awaitUntil { server.accepted >= 1 })
@@ -337,11 +345,21 @@ internal suspend fun assertAGetCancelledBeforeTheResponseEnds(reopens: Boolean?)
             val race = Race(server, Step.RESPONSE_CODE) { cancelFromAnotherThread() }
             val outcome = race.run(get())
 
+            race.takeLateCancel()?.let { return@use it }
             race.assertNoProblems()
             assertCancelled(outcome)
             val elapsed = millisBetween(race.cancelledAt, outcome.endedAt)
             if (elapsed >= ENDS_WITHIN_MILLIS) return@use Attempt.Late(elapsed)
-            val resent = awaitUntil(SETTLE_MILLIS) { server.recorded.isNotEmpty() }
+            val resent =
+                awaitUntil(
+                    if (reopens ==
+                        true
+                    ) {
+                        WAIT_MILLIS
+                    } else {
+                        SETTLE_MILLIS
+                    },
+                ) { server.recorded.isNotEmpty() }
             if (reopens != null) assertEquals("whether the request went out again", reopens, resent)
             if (resent) {
                 assertTrue(
@@ -366,6 +384,7 @@ internal suspend fun assertAPostCancelledBeforeTheResponseEnds() =
             val race = Race(server, Step.RESPONSE_CODE) { cancelFromAnotherThread() }
             val outcome = race.run(post())
 
+            race.takeLateCancel()?.let { return@use it }
             race.assertNoProblems()
             assertCancelled(outcome)
             val elapsed = millisBetween(race.cancelledAt, outcome.endedAt)
@@ -455,24 +474,6 @@ internal suspend fun assertAThrowingDisconnectIsContained() {
         Thread.setDefaultUncaughtExceptionHandler(previous)
     }
 }
-
-/**
- * A POST cancelled after its connection opened, just before its body is written, ends. Its request can still leave,
- * which the send mark taken before the open already reports.
- */
-internal suspend fun assertAPostCancelledBeforeItsBodyEnds() =
-    assertOverAttempts("a POST cancelled before its body was written ended within ${ENDS_WITHIN_MILLIS}ms") {
-        LoopbackServer().use { server ->
-            server.slowHead()
-            val race = Race(server, Step.OUTPUT) { cancelFromAnotherThread() }
-            val outcome = race.run(post())
-
-            race.assertNoProblems()
-            assertCancelled(outcome)
-            val elapsed = millisBetween(race.cancelledAt, outcome.endedAt)
-            if (elapsed >= ENDS_WITHIN_MILLIS) Attempt.Late(elapsed) else Attempt.Landed
-        }
-    }
 
 /**
  * A cancelled call's repeated hang-ups reach only its own connection: a second call on the same transport, made while

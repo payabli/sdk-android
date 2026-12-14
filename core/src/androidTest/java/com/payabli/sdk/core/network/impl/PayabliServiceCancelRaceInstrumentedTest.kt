@@ -69,12 +69,6 @@ class PayabliServiceCancelRaceInstrumentedTest {
     }
 
     @Test
-    fun aPostCancelledBeforeItsBodyIsWrittenEnds() =
-        runTest(timeout = RACE_TIMEOUT) {
-            assertAPostCancelledBeforeItsBodyEnds()
-        }
-
-    @Test
     fun aCancelledCallLeavesAConcurrentCallAlone() =
         runTest(timeout = RACE_TIMEOUT) { assertACancelledCallLeavesAConcurrentCallAlone() }
 

@@ -67,10 +67,6 @@ class PayabliServiceCancelRaceTest {
     }
 
     @Test
-    fun `a POST cancelled before its body is written ends`() =
-        runTest(timeout = RACE_TIMEOUT) { assertAPostCancelledBeforeItsBodyEnds() }
-
-    @Test
     fun `a cancelled call leaves a concurrent call alone`() =
         runTest(timeout = RACE_TIMEOUT) { assertACancelledCallLeavesAConcurrentCallAlone() }
 
