@@ -24,6 +24,7 @@ import com.payabli.sdk.taptopay.adapters.ReaderFailureKind
 import com.payabli.sdk.taptopay.adapters.eligibility
 import com.payabli.sdk.taptopay.adapters.platform.DROPPED
 import com.payabli.sdk.taptopay.adapters.platform.FakeReaderCalls
+import com.payabli.sdk.taptopay.adapters.platform.PAYER_CANCELLED
 import com.payabli.sdk.taptopay.adapters.platform.ReadingGateway
 import com.payabli.sdk.taptopay.adapters.platform.SentCall
 import com.payabli.sdk.taptopay.adapters.platform.refused
@@ -689,8 +690,15 @@ class TapToPayChargeRunnerTest {
                     Reversal("three cancel timeouts", { timesOut() }, List(3) { { timesOut() } }, NOT_COMPLETED, false),
                     Reversal("a refused cancel", { timesOut() }, listOf { refused() }, NOT_COMPLETED, false),
                     Reversal(
-                        "a sale failing for another reason",
+                        "a sale whose connection was reset",
                         { throw FSSDKInternalSDKException(DROPPED) },
+                        listOf { voided() },
+                        OUTCOME_UNKNOWN,
+                        true,
+                    ),
+                    Reversal(
+                        "a sale failing for another reason",
+                        { throw FSSDKInternalSDKException(PAYER_CANCELLED) },
                         emptyList(),
                         NOT_COMPLETED,
                         false,

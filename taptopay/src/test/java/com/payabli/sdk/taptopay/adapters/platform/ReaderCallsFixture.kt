@@ -20,6 +20,9 @@ internal const val TIMED_OUT = "timeout"
 /** What the same version reports for a connection the far end reset. */
 internal const val DROPPED = "stream was reset: INTERNAL_ERROR"
 
+/** What the same version reports for a payer cancelling the tap, which fails before any processor request. */
+internal const val PAYER_CANCELLED = "Failed to complete payment. Code: 881 Message: Cancelled By User"
+
 /** One sale or cancel as the reader was asked for it. */
 internal data class SentCall(
     val amount: BigDecimal,

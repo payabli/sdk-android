@@ -150,12 +150,13 @@ private fun ReaderCharge.saleDetails(): TransactionDetailsRequest =
     )
 
 /**
- * Runs [charge], and cancels the sale by the charge's own ids when its processor request timed out.
+ * Runs [charge], and cancels the sale by the charge's own ids when its processor request timed out or lost its
+ * connection after it was sent.
  *
  * Up to [REVERSAL_ATTEMPTS] cancels are sent, another only after a cancel timed out, or went unanswered past
  * [CANCEL_DEADLINE], and the reversal runs to the end whether or not the caller is still waiting.
  *
- * @param charge sends the sale. A failure other than a timeout passes on unchanged.
+ * @param charge sends the sale. A failure other than a timeout or a lost connection passes on unchanged.
  * @param cancel sends one cancel for the same sale.
  * @return the sale's record, or the cancel's when the sale was reversed.
  * @throws CardReaderFailure of kind [ReaderFailureKind.TIMED_OUT] when no cancel reversed the sale.
@@ -167,7 +168,9 @@ internal suspend fun reversingTimeout(
     try {
         return charge()
     } catch (internal: FSSDKInternalSDKException) {
-        if (!internal.additionalInfo.namesATimeout()) throw internal
+        if (!internal.additionalInfo.namesATimeout() && !internal.additionalInfo.namesALostConnection()) {
+            throw internal
+        }
     }
     return withContext(NonCancellable) { reversing(cancel) }
 }
@@ -211,6 +214,9 @@ private class Answered(
  */
 private fun String?.namesATimeout(): Boolean =
     this == "timeout" || this?.contains("timed out", ignoreCase = true) == true
+
+/** Whether a vendor internal failure's text says the connection was reset after its request was sent. */
+private fun String?.namesALostConnection(): Boolean = this?.startsWith("stream was reset") == true
 
 /** The sale a cancel reverses, named by the ids the charge was sent with. Internal so a test can read them. */
 internal fun ReaderCharge.cancelReference(): ReferenceTransactionDetails =

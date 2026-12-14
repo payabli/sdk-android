@@ -230,13 +230,28 @@ class TimeoutReversalTest {
     fun `a charge failing for another reason sends no cancel and passes the failure on`() =
         runTest(timeout = TEST_TIMEOUT) {
             var cancels = 0
-            val dropped = FSSDKInternalSDKException(DROPPED)
+            val cancelled = FSSDKInternalSDKException(PAYER_CANCELLED)
 
             val failure =
-                failureOf { reversingTimeout(charge = { throw dropped }, cancel = { cancels++.let { voided() } }) }
+                failureOf { reversingTimeout(charge = { throw cancelled }, cancel = { cancels++.let { voided() } }) }
 
             assertEquals(0, cancels)
-            assertSame(dropped, failure)
+            assertSame(cancelled, failure)
+        }
+
+    @Test
+    fun `a charge whose connection was reset is cancelled with its amount and ids`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val calls =
+                FakeReaderCalls(
+                    sales = listOf { throw FSSDKInternalSDKException(DROPPED) },
+                    cancels = listOf { voided() },
+                )
+
+            val record = readingCard(charge, calls)
+
+            assertEquals("VOIDED", record.gatewayResponse?.transactionState)
+            assertEquals(listOf(SentCall(BigDecimal("1.50"), "32-txn", "32-order")), calls.cancelsSent)
         }
 
     @Test
