@@ -64,6 +64,18 @@ class LoopbackServerTest {
     }
 
     @Test
+    fun `closing ends a response stalled part way, rather than leaving it to write later`() {
+        val server = LoopbackServer().respondWith(200, "0123456789").stallMidBody(2, 10_000)
+        server.millisToStatusLine()
+
+        val startedAt = System.nanoTime()
+        server.close()
+        val took = (System.nanoTime() - startedAt) / 1_000_000
+
+        assertTrue("close() took $took ms behind a stalled response", took < 1_000)
+    }
+
+    @Test
     fun `a request line cut off part way is not a request`() = assertCutOffIsNotARequest("GET")
 
     @Test

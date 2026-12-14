@@ -244,6 +244,8 @@ public class LoopbackServer : AutoCloseable {
 
     override fun close() {
         socket.close()
+        // Wakes a paced or stalled response, so the worker ends here rather than writing into the next test.
+        worker.interrupt()
         worker.join(SHUTDOWN_TIMEOUT_MILLIS)
         // Surface a harness bug here: it would otherwise reach the test as an opaque IOException from
         // the client side. Kotlin's `use` records this as suppressed, so a real assertion still wins.
@@ -278,6 +280,9 @@ public class LoopbackServer : AutoCloseable {
                 }
             } catch (_: EOFException) {
                 closesBeforeRequest += System.nanoTime()
+            } catch (_: InterruptedException) {
+                // Only close() interrupts the worker.
+                return
             } catch (_: IOException) {
                 // The client hanging up mid-response is expected: the response-ceiling tests abandon
                 // the read and disconnect, which breaks the pipe mid-write.
