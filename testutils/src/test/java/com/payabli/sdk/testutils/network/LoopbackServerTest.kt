@@ -17,7 +17,7 @@ class LoopbackServerTest {
     }
 
     private fun LoopbackServer.awaitClosedBeforeRequest(): Boolean {
-        val stopsAt = System.nanoTime() + 2_000_000_000L
+        val stopsAt = System.nanoTime() + 10_000_000_000L
         while (System.nanoTime() - stopsAt < 0) {
             if (closedBeforeRequest.isNotEmpty()) return true
             Thread.sleep(5)

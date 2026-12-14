@@ -130,7 +130,7 @@ class ExchangeTeardownTest {
         val mostRunning = AtomicInteger()
         val blockingRunner =
             Executor { task ->
-                runner.execute {
+                ExchangeTeardown.RUNNER.execute {
                     mostRunning.accumulateAndGet(running.incrementAndGet(), ::maxOf)
                     try {
                         task.run()
@@ -147,7 +147,13 @@ class ExchangeTeardownTest {
                 firstGap = 20.milliseconds,
                 maxGap = 40.milliseconds,
             )
-            teardown.afterCancel(timer, runner, cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
+            teardown.afterCancel(
+                timer,
+                ExchangeTeardown.RUNNER,
+                cap = 10.seconds,
+                firstGap = 20.milliseconds,
+                maxGap = 40.milliseconds,
+            )
 
             val repeated = awaitUntil(3_000) { disconnects.get() >= 4 }
 
