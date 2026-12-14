@@ -383,7 +383,7 @@ internal suspend fun assertAGetCancelledBeforeTheResponseEnds(reopens: Boolean?)
                     } else {
                         SETTLE_MILLIS
                     },
-                ) { server.recorded.isNotEmpty() }
+                ) { server.bytesReceived > 0 }
             if (reopens != null) assertEquals("whether the request went out again", reopens, resent)
             if (resent) {
                 // The inline hang-up, at least one repeat, and the failed exchange's own disconnect.

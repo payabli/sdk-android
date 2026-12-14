@@ -329,8 +329,8 @@ public class LoopbackServer : AutoCloseable {
 
         val headers = linkedMapOf<String, MutableList<String>>()
         while (true) {
-            val line = input.readAsciiLine()
-            if (line.isNullOrEmpty()) break
+            val line = input.readAsciiLine() ?: throw EOFException("request head ended before its blank line")
+            if (line.isEmpty()) break
             val colon = line.indexOf(':')
             require(colon > 0) { "malformed header line: $line" }
             headers.getOrPut(line.take(colon)) { mutableListOf() } += line.substring(colon + 1).trim()
@@ -404,12 +404,20 @@ private fun Map<String, List<String>>.contentLength(): Int =
         ?.toInt()
         ?: 0
 
-/** Header bytes are ISO-8859-1 per RFC 9110, so each byte maps straight to a char. */
+/**
+ * Reads one line of a request head. Header bytes are ISO-8859-1 per RFC 9110, so each byte maps straight to a char.
+ *
+ * @return the line without its line break, or null at the end of the stream before any byte of one.
+ * @throws EOFException when the stream ends part way through a line.
+ */
 private fun InputStream.readAsciiLine(): String? {
     val line = StringBuilder()
     while (true) {
         val byte = read()
-        if (byte < 0) return if (line.isEmpty()) null else line.toString()
+        if (byte < 0) {
+            if (line.isEmpty()) return null
+            throw EOFException("request line ended without its line break")
+        }
         if (byte == '\n'.code) return line.toString().removeSuffix("\r")
         line.append(byte.toChar())
     }
