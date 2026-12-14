@@ -1,5 +1,6 @@
 package com.payabli.sdk.core.network.impl
 
+import android.os.Build
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
@@ -22,7 +23,7 @@ class PayabliServiceCancelRaceInstrumentedTest {
 
     @Test
     fun aGetCancelledBeforeItsResponseIsAskedForEnds() =
-        runTest(timeout = RACE_TIMEOUT) { assertAGetCancelledBeforeTheResponseEnds() }
+        runTest(timeout = RACE_TIMEOUT) { assertAGetCancelledBeforeTheResponseEnds(reopens = REOPENS) }
 
     @Test
     fun aPostCancelledBeforeItsResponseIsAskedForEnds() =
@@ -67,7 +68,20 @@ class PayabliServiceCancelRaceInstrumentedTest {
         assertADisconnectIsSafeAtEveryPoint()
     }
 
+    @Test
+    fun aPostCancelledBeforeItsBodyIsWrittenEnds() =
+        runTest(timeout = RACE_TIMEOUT) {
+            assertAPostCancelledBeforeItsBodyEnds()
+        }
+
+    @Test
+    fun aCancelledCallLeavesAConcurrentCallAlone() =
+        runTest(timeout = RACE_TIMEOUT) { assertACancelledCallLeavesAConcurrentCallAlone() }
+
     private companion object {
+        /** From API 24 a disconnect, once the connection exists, makes every later call on it fail rather than open again. */
+        val REOPENS: Boolean? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) false else null
+
         val RACE_TIMEOUT = 3.minutes
     }
 }

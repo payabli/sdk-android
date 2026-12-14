@@ -19,7 +19,7 @@ class PayabliServiceCancelRaceTest {
 
     @Test
     fun `a GET cancelled before its response is asked for ends`() =
-        runTest(timeout = RACE_TIMEOUT) { assertAGetCancelledBeforeTheResponseEnds() }
+        runTest(timeout = RACE_TIMEOUT) { assertAGetCancelledBeforeTheResponseEnds(reopens = true) }
 
     @Test
     fun `a POST cancelled before its response is asked for ends`() =
@@ -65,6 +65,14 @@ class PayabliServiceCancelRaceTest {
     fun `a disconnect is safe at every point`() {
         assertADisconnectIsSafeAtEveryPoint()
     }
+
+    @Test
+    fun `a POST cancelled before its body is written ends`() =
+        runTest(timeout = RACE_TIMEOUT) { assertAPostCancelledBeforeItsBodyEnds() }
+
+    @Test
+    fun `a cancelled call leaves a concurrent call alone`() =
+        runTest(timeout = RACE_TIMEOUT) { assertACancelledCallLeavesAConcurrentCallAlone() }
 
     private companion object {
         val RACE_TIMEOUT = 3.minutes

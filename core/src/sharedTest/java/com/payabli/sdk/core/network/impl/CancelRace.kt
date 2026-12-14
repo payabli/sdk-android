@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertArrayEquals
@@ -28,6 +29,8 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
@@ -59,6 +62,9 @@ private const val SLOW_BODY = "0123456789012345678901234567890123456789"
 private const val BODY_DRIBBLE_GAP_MILLIS = 60L
 private const val MID_BODY_STALL_MILLIS = 4_000L
 private const val MID_BODY_ENDS_WITHIN_MILLIS = 2_000L
+
+/** Long enough that the second call is still in flight while the first call's hang-ups go on. */
+private const val SECOND_CALL_STALL_MILLIS = 300L
 
 private const val RACE_ATTEMPTS = 3
 private const val WAIT_MILLIS = 2_000L
@@ -321,8 +327,10 @@ internal suspend fun assertAPostCancelledBeforeTheOpenSendsNothing() =
 /**
  * A GET cancelled after its connection opened, just before the response is asked for, ends. Where the platform opens
  * the connection again and sends the request, a second disconnect is what ended it.
+ *
+ * @param reopens whether this platform's next stream call opens a disconnected connection again, or null where unknown.
  */
-internal suspend fun assertAGetCancelledBeforeTheResponseEnds() =
+internal suspend fun assertAGetCancelledBeforeTheResponseEnds(reopens: Boolean?) =
     assertOverAttempts("a GET cancelled before its response was asked for ended within ${ENDS_WITHIN_MILLIS}ms") {
         LoopbackServer().use { server ->
             server.slowHead()
@@ -333,7 +341,9 @@ internal suspend fun assertAGetCancelledBeforeTheResponseEnds() =
             assertCancelled(outcome)
             val elapsed = millisBetween(race.cancelledAt, outcome.endedAt)
             if (elapsed >= ENDS_WITHIN_MILLIS) return@use Attempt.Late(elapsed)
-            if (awaitUntil(SETTLE_MILLIS) { server.recorded.isNotEmpty() }) {
+            val resent = awaitUntil(SETTLE_MILLIS) { server.recorded.isNotEmpty() }
+            if (reopens != null) assertEquals("whether the request went out again", reopens, resent)
+            if (resent) {
                 assertTrue(
                     "the request went out again, yet one disconnect ended it",
                     race.connection.disconnects.size >= 2,
@@ -443,6 +453,52 @@ internal suspend fun assertAThrowingDisconnectIsContained() {
         }
     } finally {
         Thread.setDefaultUncaughtExceptionHandler(previous)
+    }
+}
+
+/**
+ * A POST cancelled after its connection opened, just before its body is written, ends. Its request can still leave,
+ * which the send mark taken before the open already reports.
+ */
+internal suspend fun assertAPostCancelledBeforeItsBodyEnds() =
+    assertOverAttempts("a POST cancelled before its body was written ended within ${ENDS_WITHIN_MILLIS}ms") {
+        LoopbackServer().use { server ->
+            server.slowHead()
+            val race = Race(server, Step.OUTPUT) { cancelFromAnotherThread() }
+            val outcome = race.run(post())
+
+            race.assertNoProblems()
+            assertCancelled(outcome)
+            val elapsed = millisBetween(race.cancelledAt, outcome.endedAt)
+            if (elapsed >= ENDS_WITHIN_MILLIS) Attempt.Late(elapsed) else Attempt.Landed
+        }
+    }
+
+/**
+ * A cancelled call's repeated hang-ups reach only its own connection: a second call on the same transport, made while
+ * they go on, completes and is never disconnected.
+ */
+internal suspend fun assertACancelledCallLeavesAConcurrentCallAlone() {
+    LoopbackServer().use { server ->
+        server.respondWith(200, """{"ok":true}""").stallBeforeResponding(SECOND_CALL_STALL_MILLIS)
+        val cancelled = CountDownLatch(1)
+        val race =
+            Race(server, Step.OPENING) {
+                cancelFromAnotherThread()
+                cancelled.countDown()
+                Thread.sleep(HELD_MILLIS)
+            }
+        coroutineScope {
+            val first = async(Dispatchers.IO) { race.run(get()) }
+            assertTrue("the first call was never cancelled", cancelled.await(WAIT_MILLIS, TimeUnit.MILLISECONDS))
+            val second = race.run(get())
+
+            assertNull("the second call failed: ${second.thrown}", second.thrown)
+            assertEquals(200, checkNotNull(second.response).statusCode)
+            assertCancelled(first.await())
+        }
+        race.assertNoProblems()
+        assertEquals("disconnects on the second call's connection", 0, race.connections[1].disconnects.size)
     }
 }
 
