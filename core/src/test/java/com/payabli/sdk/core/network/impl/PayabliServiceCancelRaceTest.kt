@@ -56,6 +56,10 @@ class PayabliServiceCancelRaceTest {
         runTest(timeout = RACE_TIMEOUT) { assertADribbledBodyIsCutOffByTheCallBudget() }
 
     @Test
+    fun `a dribbled body no disconnect reaches ends at the check between reads`() =
+        runTest(timeout = RACE_TIMEOUT) { assertADribbledBodyEndsAtTheCheckBetweenReads() }
+
+    @Test
     fun `repeated disconnects end a head read`() =
         runTest(timeout = RACE_TIMEOUT) {
             assertRepeatedDisconnectsEndAHeadRead()

@@ -639,6 +639,28 @@ internal suspend fun assertADribbledBodyIsCutOffByTheCallBudget() =
     }
 
 /**
+ * A body sent a byte at a time is cut off by the call budget even when every disconnect fails, because the exchange
+ * checks for the cancel between reads.
+ */
+internal suspend fun assertADribbledBodyEndsAtTheCheckBetweenReads() =
+    assertCutOff(
+        "a dribbled body no disconnect reached was cut off within ${BODY_ENDS_WITHIN_MILLIS}ms",
+        BODY_ENDS_WITHIN_MILLIS,
+    ) {
+        respondWith(200, SLOW_BODY).dribbleBodyAfterHead(BODY_DRIBBLE_GAP_MILLIS)
+        PayabliService.createWithConnections(
+            baseUrl,
+            connections = { url ->
+                OrderedConnection(url.openConnection() as HttpURLConnection, Step.CONNECT) {}
+                    .apply { disconnectThrows = true }
+            },
+            dispatcher = Dispatchers.IO,
+            callTimeout = BODY_BUDGET_MILLIS.milliseconds,
+            logger = DefaultSdkLogger(LogCategory.NETWORK, RecordingLogSink()),
+        )
+    }
+
+/**
  * A body that stops part way, for less than the read timeout, is cut off by the call budget. Only a disconnect can end
  * that wait, because no byte arrives for a check between reads to act on.
  */
