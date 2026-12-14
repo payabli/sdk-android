@@ -7,11 +7,13 @@ import com.payabli.sdk.core.logging.impl.DefaultSdkLogger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.ThreadPoolExecutor
@@ -189,6 +191,37 @@ class ExchangeTeardownTest {
         assertTrue("daemon", thread.isDaemon)
         assertEquals("name", "payabli-hang-up", thread.name)
     }
+
+    @Test
+    fun `a runner that refuses leaves the hang-ups already made, and says so`() {
+        val refusing = Executor { throw RejectedExecutionException("refused") }
+
+        teardown.afterCancel(timer, refusing, cap = 10.seconds, firstGap = 10.milliseconds, maxGap = 10.milliseconds)
+        val reported =
+            awaitUntil(
+                3_000,
+            ) { sink.records.any { it.level == LogLevel.WARN && it.message.contains("runner refused") } }
+
+        assertTrue("the refusal was never reported", reported)
+        assertEquals("hang-ups", 1, disconnects.get())
+    }
+
+    @Test
+    fun `an end whose disconnect throws an error still ends the exchange`() {
+        val calls = AtomicInteger()
+        val failing =
+            ExchangeTeardown({
+                calls.incrementAndGet()
+                throw TeardownError()
+            }, DefaultSdkLogger(LogCategory.NETWORK, sink))
+
+        assertThrows(TeardownError::class.java) { failing.end(failed = true) }
+        failing.hangUp()
+
+        assertEquals("disconnects, the end's included", 1, calls.get())
+    }
+
+    private class TeardownError : Error("disconnect failed on purpose")
 
     @Test
     fun `a hang-up after the end disconnects nothing`() {

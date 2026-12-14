@@ -71,8 +71,11 @@ internal class ExchangeTeardown(
      */
     fun end(failed: Boolean) {
         synchronized(lock) {
-            if (failed) disconnectQuietly()
-            ended = true
+            try {
+                if (failed) disconnectQuietly()
+            } finally {
+                ended = true
+            }
         }
     }
 
@@ -113,9 +116,17 @@ internal class ExchangeTeardown(
          */
         fun scheduleAfter(gapMillis: Long) {
             try {
-                timer.schedule({ runner.execute { runAfter(gapMillis) } }, gapMillis, TimeUnit.MILLISECONDS)
+                timer.schedule({ runOnRunner(gapMillis) }, gapMillis, TimeUnit.MILLISECONDS)
             } catch (_: RejectedExecutionException) {
                 // A timer that refuses leaves the hang-ups already made.
+            }
+        }
+
+        private fun runOnRunner(gapMillis: Long) {
+            try {
+                runner.execute { runAfter(gapMillis) }
+            } catch (_: RejectedExecutionException) {
+                logger.warn { "hang-up runner refused" }
             }
         }
 
@@ -160,7 +171,8 @@ internal class ExchangeTeardown(
         private const val IDLE_SECONDS = 10L
 
         /**
-         * Makes the hang-up threads, setting what each would otherwise copy from whichever thread first needed one.
+         * Makes the hang-up threads as daemons at normal priority, which each would otherwise copy from the thread that
+         * first needed one.
          *
          * @param name each thread's name.
          * @return the factory.
