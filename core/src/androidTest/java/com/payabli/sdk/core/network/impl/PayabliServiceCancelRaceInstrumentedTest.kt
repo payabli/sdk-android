@@ -57,6 +57,10 @@ class PayabliServiceCancelRaceInstrumentedTest {
         runTest(timeout = RACE_TIMEOUT) { assertADribbledBodyIsCutOffByTheCallBudget() }
 
     @Test
+    fun aDeadlineDuringAStalledConnectEndsTheCall() =
+        runTest(timeout = RACE_TIMEOUT) { assertADeadlineDuringAStalledConnectEndsTheCall() }
+
+    @Test
     fun aBodyStalledPartWayIsCutOffByTheCallBudget() =
         runTest(timeout = RACE_TIMEOUT) { assertABodyStalledPartWayIsCutOffByTheCallBudget() }
 

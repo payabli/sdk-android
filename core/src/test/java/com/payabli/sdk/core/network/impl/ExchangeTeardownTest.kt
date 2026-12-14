@@ -118,11 +118,32 @@ class ExchangeTeardownTest {
     @Test
     fun `the first hang-up is made before the repeats are handed off`() {
         val ran = mutableListOf<Runnable>()
+        var disconnectsAtHandOff = -1
 
-        teardown.afterCancel({ ran += it }, 1.seconds)
+        teardown.afterCancel({
+            disconnectsAtHandOff = disconnects.get()
+            ran += it
+        }, 1.seconds)
+
+        assertEquals(1, disconnectsAtHandOff)
+        assertEquals(1, ran.size)
+    }
+
+    @Test
+    fun `an executor that runs the task inline does not hold the cancelling thread`() {
+        val startedAt = System.nanoTime()
+
+        teardown.afterCancel({ it.run() }, 10.seconds)
+
+        assertTrue("afterCancel held its caller", System.nanoTime() - startedAt < 2_000_000_000L)
+        assertEquals(1, disconnects.get())
+    }
+
+    @Test
+    fun `an executor that fails with something other than a refusal leaves one hang-up`() {
+        teardown.afterCancel({ throw IllegalStateException("dispatcher failed") }, 1.seconds)
 
         assertEquals(1, disconnects.get())
-        assertEquals(1, ran.size)
     }
 
     @Test

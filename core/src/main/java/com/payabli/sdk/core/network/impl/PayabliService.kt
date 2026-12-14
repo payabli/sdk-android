@@ -324,6 +324,13 @@ internal class PayabliService private constructor(
         connection.outputStream.use { it.write(body) }
     }
 
+    /**
+     * Reads the status, the headers and the body, bounded, from whichever stream carries it.
+     *
+     * @param connection the opened connection.
+     * @param continuation the continuation whose activity is read before each chunk of the body.
+     * @return the response.
+     */
     private fun readResponse(
         connection: HttpURLConnection,
         continuation: CancellableContinuation<*>,

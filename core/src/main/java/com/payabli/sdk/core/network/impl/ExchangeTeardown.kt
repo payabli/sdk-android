@@ -5,7 +5,6 @@ import com.payabli.sdk.core.logging.SdkLogger
 import com.payabli.sdk.core.logging.warn
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
@@ -47,10 +46,17 @@ internal class ExchangeTeardown(
         cap: Duration,
     ) {
         hangUp()
+        val canceller = Thread.currentThread()
+        val handingOff = AtomicBoolean(true)
         try {
-            executor.execute { hangUpUntilEnded(cap) }
-        } catch (_: RejectedExecutionException) {
-            // An executor that refuses leaves the one hang-up above.
+            executor.execute {
+                // An executor that runs the task inline would hold the cancelling thread until the exchange ends.
+                if (!(handingOff.get() && Thread.currentThread() === canceller)) hangUpUntilEnded(cap)
+            }
+        } catch (_: Exception) {
+            // A refusal, or a dispatcher's own failure wrapped by kotlinx, leaves the one hang-up above.
+        } finally {
+            handingOff.set(false)
         }
     }
 

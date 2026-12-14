@@ -27,6 +27,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -71,6 +76,10 @@ private const val WAIT_MILLIS = 2_000L
 private const val SETTLE_MILLIS = 500L
 private const val POLL_MILLIS = 5L
 private const val DISCONNECT_EVERY_MILLIS = 20L
+private const val AFTER_END_DISCONNECTS = 3
+private const val LOOPBACK = "127.0.0.1"
+private const val QUEUE_FILLERS = 4
+private const val FILL_MILLIS = 300
 
 /** How one attempt at a wall-clock claim came out. */
 internal sealed interface Attempt {
@@ -160,8 +169,9 @@ internal class Outcome(
  * A transport whose first connection runs [hook] in front of [at], with each call run on a job of its own so the hook
  * can cancel it from inside the exchange.
  *
- * @property server where every call goes.
+ * @param server where every call goes.
  * @property at the call the hook runs in front of.
+ * @param callTimeout the budget each call through [transport] gets.
  * @property hook runs on the exchange's thread; it reports what it could not do through [problems], never by throwing.
  */
 internal class Race(
@@ -362,9 +372,10 @@ internal suspend fun assertAGetCancelledBeforeTheResponseEnds(reopens: Boolean?)
                 ) { server.recorded.isNotEmpty() }
             if (reopens != null) assertEquals("whether the request went out again", reopens, resent)
             if (resent) {
+                // The inline hang-up, at least one repeat, and the failed exchange's own disconnect.
                 assertTrue(
-                    "the request went out again, yet one disconnect ended it",
-                    race.connection.disconnects.size >= 2,
+                    "the request went out again, yet no repeat ended it: ${race.connection.disconnects.size} disconnects",
+                    race.connection.disconnects.size >= 3,
                 )
             }
             Attempt.Landed
@@ -671,9 +682,10 @@ internal suspend fun assertRepeatedDisconnectsEndAHeadRead() =
             val elapsed = elapsedMillisSince(startedAt)
             stop.set(true)
             disconnector.join(WAIT_MILLIS)
+            repeat(AFTER_END_DISCONNECTS) { disconnectCatching(connection)?.let { escaped += it } }
 
             assertTrue("the read was not ended by a disconnect: $failure", failure is IOException)
-            assertTrue("escaped a disconnect: $escaped", escaped.all { it is RuntimeException })
+            assertTrue("a disconnect threw: $escaped", escaped.isEmpty())
             if (elapsed >= ENDS_WITHIN_MILLIS) Attempt.Late(elapsed) else Attempt.Landed
         }
     }
@@ -706,6 +718,41 @@ internal fun assertADisconnectIsSafeAtEveryPoint() {
         threads.forEach { it.join(WAIT_MILLIS) }
         escaped += together
 
-        assertTrue("escaped a disconnect: $escaped", escaped.all { it is RuntimeException })
+        assertTrue("a disconnect threw: $escaped", escaped.isEmpty())
+        val after = url.openConnection() as HttpURLConnection
+        assertEquals("a call after the disconnects", 200, after.responseCode)
+        after.inputStream.use { it.readBytes() }
     }
 }
+
+/**
+ * A deadline that passes while `connect()` waits on a listener whose accept queue is full ends the call as a timeout.
+ * Device tier only: Linux drops the handshake to a full queue, which stalls the connect, where macOS refuses it.
+ */
+internal suspend fun assertADeadlineDuringAStalledConnectEndsTheCall() =
+    assertOverAttempts("a deadline during a stalled connect ended the call within ${ENDS_WITHIN_MILLIS}ms") {
+        ServerSocket(0, 1, InetAddress.getByName(LOOPBACK)).use { listener ->
+            val address = InetSocketAddress(LOOPBACK, listener.localPort)
+            val fillers = List(QUEUE_FILLERS) { Socket().also { runCatching { it.connect(address, FILL_MILLIS) } } }
+            try {
+                val stalls = runCatching { Socket().use { it.connect(address, FILL_MILLIS) } }.exceptionOrNull()
+                assertTrue("a connect to the full queue did not stall: $stalls", stalls is SocketTimeoutException)
+                val transport =
+                    PayabliService.createWithConnections(
+                        "http://$LOOPBACK:${listener.localPort}",
+                        connections = { url -> url.openConnection() },
+                        dispatcher = Dispatchers.IO,
+                        callTimeout = DEADLINE_MILLIS.milliseconds,
+                    )
+                val startedAt = System.nanoTime()
+                val thrown = runCatching { transport.execute(get()) }.exceptionOrNull()
+                val elapsed = elapsedMillisSince(startedAt)
+
+                assertTrue("expected a PayabliException, got $thrown", thrown is PayabliException)
+                assertEquals(PayabliService.REASON_CALL_TIMED_OUT, (thrown as PayabliException).reason)
+                if (elapsed >= ENDS_WITHIN_MILLIS) Attempt.Late(elapsed) else Attempt.Landed
+            } finally {
+                fillers.forEach { it.close() }
+            }
+        }
+    }
