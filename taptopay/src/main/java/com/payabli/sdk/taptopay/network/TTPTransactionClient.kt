@@ -229,7 +229,7 @@ internal class TTPTransactionClient(
         response: PayabliResponse,
     ): InitiatePayload {
         failureFor(route, response)?.let { failure ->
-            // Only a 409 naming the earlier sale lets a held key go. Any other 409, and any 422, keeps it.
+            // A 409 naming the earlier sale is a conflict. Any other 409, and any 422, refuses the key.
             throw when {
                 failure is PayabliException && refusesTheKey(response) -> ChargeKeyRefusal(failure)
                 failure is PayabliValidationException -> CustomerDataRefusal.of(failure) ?: failure
@@ -367,7 +367,7 @@ internal fun String.isUsableTransId(): Boolean {
 }
 
 /**
- * An answer that refuses the opening's idempotency key rather than answering the opening, so the key stays held.
+ * An answer that refuses the opening's idempotency key rather than answering the opening.
  *
  * Only a resent key can be refused this way. The charge reads which one it sent: a resent key is an earlier charge
  * not finished, and a new key lands as [answer].
@@ -530,8 +530,8 @@ private fun stringField(
     }
 
 /**
- * Whether an answer refuses the opening's idempotency key rather than answering the opening. Only a 409 naming
- * the earlier sale at `responseData.referenceId` lets a held key go.
+ * Whether an answer refuses the opening's idempotency key rather than answering the opening. A 409 naming the
+ * earlier sale at `responseData.referenceId` answers it, as a conflict.
  *
  * @param response the opening's answer.
  * @return true for a 422, and for a 409 that names no earlier sale.
