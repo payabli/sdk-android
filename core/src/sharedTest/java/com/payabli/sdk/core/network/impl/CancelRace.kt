@@ -534,13 +534,14 @@ internal suspend fun assertTheNextCallSucceedsAfterACancelledOne() {
         val race = Race(server, Step.OPENING) { cancelFromAnotherThread() }
 
         assertCancelled(race.run(get()))
+        assertNoRequestBytes(server, after = "cancel")
         val next = race.run(get())
 
         race.assertNoProblems()
         assertNull("the next call failed: ${next.thrown}", next.thrown)
         assertEquals(200, checkNotNull(next.response).statusCode)
         assertEquals("""{"ok":true}""", next.response.bodyAsText())
-        assertEquals("requests the server received, the cancelled call's included", 1, server.recorded.size)
+        assertEquals("requests the server received", 1, server.recorded.size)
     }
 }
 
