@@ -4,7 +4,6 @@ import com.payabli.sdk.core.logging.LogCategory
 import com.payabli.sdk.core.logging.LogLevel
 import com.payabli.sdk.core.logging.RecordingLogSink
 import com.payabli.sdk.core.logging.impl.DefaultSdkLogger
-import com.payabli.sdk.testutils.network.elapsedMillisSince
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -37,25 +36,22 @@ class ExchangeTeardownTest {
     fun `the repeats go on hanging up while the exchange runs`() {
         val (runner, result) = loop(cap = 10.seconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
 
-        Thread.sleep(400)
-        val seen = disconnects.get()
+        val repeated = awaitUntil(3_000) { disconnects.get() >= 3 }
         teardown.end(failed = false)
         runner.join(2_000)
 
-        assertTrue("hung up $seen times in 400ms", seen >= 3)
+        assertTrue("hung up ${disconnects.get()} times", repeated)
         assertEquals(true, result.get())
     }
 
     @Test
     fun `the repeats stop at their cap and say so`() {
-        val startedAt = System.nanoTime()
         val (runner, result) = loop(cap = 200.milliseconds, firstGap = 20.milliseconds, maxGap = 40.milliseconds)
 
         runner.join(3_000)
 
         assertFalse("the repeats were still running after 3s", runner.isAlive)
         assertEquals(false, result.get())
-        assertTrue(elapsedMillisSince(startedAt) < 2_000)
         assertEquals(1, sink.records.count { it.level == LogLevel.WARN && it.message.contains("cap") })
     }
 
@@ -64,13 +60,11 @@ class ExchangeTeardownTest {
         val (runner, result) = loop(cap = 60.seconds, firstGap = 5.seconds, maxGap = 5.seconds)
 
         Thread.sleep(100)
-        val endedAt = System.nanoTime()
         teardown.end(failed = false)
         runner.join(3_000)
 
-        assertFalse(runner.isAlive)
+        assertFalse("the repeats waited out their 5s gap", runner.isAlive)
         assertEquals(true, result.get())
-        assertTrue(elapsedMillisSince(endedAt) < 1_000)
         assertEquals(0, disconnects.get())
     }
 

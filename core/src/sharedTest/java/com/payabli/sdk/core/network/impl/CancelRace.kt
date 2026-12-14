@@ -529,16 +529,16 @@ internal suspend fun assertTheWrapperForwardsWhatTheServiceSets() {
             Triple(get(), 200, """{"ok":true}"""),
             Triple(post(), 201, """{"id":"abc"}"""),
             Triple(post(), 404, """{"error":"missing"}"""),
+            Triple(get(), 302, ""),
         )
     for ((request, status, body) in cases) {
-        val headers = mapOf("X-Echo" to "echo")
         val plain =
             LoopbackServer().use { server ->
-                server.respondWith(status, body, headers)
+                server.respondWith(status, body, echoHeaders(server))
                 runCatching { plainTransport(server).execute(request) }.getOrThrow() to server.onlyRequest
             }
         LoopbackServer().use { server ->
-            server.respondWith(status, body, headers)
+            server.respondWith(status, body, echoHeaders(server))
             val race = Race(server, Step.OPENING)
             val wrapped = race.run(request)
             val response = checkNotNull(wrapped.response) { "the wrapped call failed: ${wrapped.thrown}" }
@@ -557,11 +557,14 @@ internal suspend fun assertTheWrapperForwardsWhatTheServiceSets() {
             assertEquals(PayabliService.DEFAULT_CONNECT_TIMEOUT_MILLIS, real.connectTimeout)
             assertEquals(PayabliService.DEFAULT_READ_TIMEOUT_MILLIS, real.readTimeout)
             assertFalse(real.useCaches)
-            assertFalse(real.instanceFollowRedirects)
             assertEquals(request.body != null, real.doOutput)
         }
     }
 }
+
+/** A header to echo, and a redirect the transport must hand back rather than follow, which is one request either way. */
+private fun echoHeaders(server: LoopbackServer): Map<String, String> =
+    mapOf("X-Echo" to "echo", "Location" to "${server.baseUrl}/api/elsewhere")
 
 /**
  * A POST's body reaches the server before the response is asked for, which only fixed-length streaming does on the
