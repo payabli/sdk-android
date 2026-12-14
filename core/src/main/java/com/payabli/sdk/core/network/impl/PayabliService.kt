@@ -34,6 +34,7 @@ import java.net.ProtocolException
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
+import java.net.URLConnection
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -49,6 +50,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * @property callTimeout the budget for one whole exchange, never a sequence: a refresh is its own call with its own budget.
  * @property dispatcher where the blocking work runs, injected so a test can substitute one; per instance, never on the interface.
  * @property maxResponseBytes the ceiling on a response body, so a hostile or misconfigured server cannot exhaust the app's heap.
+ * @property openUrl opens the connection for a resolved URL; only a debug build's tests replace it.
  */
 internal class PayabliService private constructor(
     baseUrl: String,
@@ -59,6 +61,7 @@ internal class PayabliService private constructor(
     private val callTimeout: Duration,
     private val dispatcher: CoroutineDispatcher,
     private val maxResponseBytes: Long,
+    private val openUrl: (URL) -> URLConnection,
 ) : PayabliTransport {
     /**
      * Kept with a trailing slash so [URI.resolve] appends to it rather than replacing its last segment.
@@ -213,7 +216,7 @@ internal class PayabliService private constructor(
         val url = resolveOrThrow(request)
         val connection =
             try {
-                url.openConnection() as? HttpURLConnection
+                openUrl(url) as? HttpURLConnection
                     ?: throw PayabliGenericException(PayabliErrorType.INVALID_CONFIGURATION, REASON_INVALID_URL)
             } catch (e: IOException) {
                 throw PayabliGenericException(PayabliErrorType.NETWORK_ERROR, REASON_NETWORK_FAILED, cause = e)
@@ -458,6 +461,7 @@ internal class PayabliService private constructor(
                 callTimeout,
                 dispatcher,
                 maxResponseBytes,
+                wiring.connections ?: { url -> url.openConnection() },
             )
     }
 }
