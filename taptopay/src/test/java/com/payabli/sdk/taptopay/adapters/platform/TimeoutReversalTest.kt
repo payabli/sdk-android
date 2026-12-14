@@ -6,7 +6,9 @@ import com.payabli.sdk.taptopay.adapters.ChargeRecord
 import com.payabli.sdk.taptopay.adapters.ReaderCharge
 import com.payabli.sdk.taptopay.adapters.ReaderFailureKind
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -15,6 +17,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigDecimal
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 private val TEST_TIMEOUT = 5.seconds
@@ -106,6 +109,41 @@ class TimeoutReversalTest {
 
             assertEquals(1, cancels)
             assertTimedOut(failure)
+        }
+
+    @Test
+    fun `a cancel that does not answer in time is given up at its deadline and counts as timed out`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            var cancels = 0
+
+            val failure =
+                failureOf {
+                    reversingTimeout(charge = { timesOut() }, cancel = {
+                        cancels++
+                        delay(1.hours)
+                        timesOut()
+                    })
+                }
+
+            assertEquals(3, cancels)
+            assertTimedOut(failure)
+            assertEquals("the attempts outlived their deadlines", 60_000L, currentTime)
+        }
+
+    @Test
+    fun `a stalled cancel is followed by another that can still reverse the sale`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            var cancels = 0
+
+            val record =
+                reversingTimeout(charge = { timesOut() }, cancel = {
+                    cancels++
+                    if (cancels == 1) delay(1.hours)
+                    voided()
+                })
+
+            assertEquals(2, cancels)
+            assertEquals("VOIDED", record.gatewayResponse?.transactionState)
         }
 
     @Test

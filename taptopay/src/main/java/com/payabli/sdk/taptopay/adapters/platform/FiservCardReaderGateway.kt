@@ -37,7 +37,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.math.BigDecimal
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * The gateway against the real card reader, and all of the vendor surface this SDK has.
@@ -150,8 +152,8 @@ private fun ReaderCharge.saleDetails(): TransactionDetailsRequest =
 /**
  * Runs [charge], and cancels the sale by the charge's own ids when its processor request timed out.
  *
- * Up to [REVERSAL_ATTEMPTS] cancels are sent, another only after a cancel timed out too, and the reversal
- * runs to the end whether or not the caller is still waiting.
+ * Up to [REVERSAL_ATTEMPTS] cancels are sent, another only after a cancel timed out, or went unanswered past
+ * [CANCEL_DEADLINE], and the reversal runs to the end whether or not the caller is still waiting.
  *
  * @param charge sends the sale. A failure other than a timeout passes on unchanged.
  * @param cancel sends one cancel for the same sale.
@@ -174,7 +176,7 @@ private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord
     repeat(REVERSAL_ATTEMPTS) {
         val answer =
             try {
-                cancel()
+                withTimeoutOrNull(CANCEL_DEADLINE) { Answered(cancel()) }?.response ?: return@repeat
             } catch (internal: FSSDKInternalSDKException) {
                 if (internal.additionalInfo in TIMEOUT_TEXTS) return@repeat
                 throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
@@ -191,6 +193,17 @@ private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord
 }
 
 private const val REVERSAL_ATTEMPTS = 3
+
+/**
+ * How long one cancel may run. The reader's own timeouts restart on every byte that arrives, so they do not
+ * bound a slow answer, and this is what keeps a reversal the caller cannot leave from running forever.
+ */
+private val CANCEL_DEADLINE = 20.seconds
+
+/** Tells a cancel that answered nothing apart from one that ran out of time. */
+private class Answered(
+    val response: VoidResponse?,
+)
 
 /**
  * The vendor's text for a processor request whose answer did not arrive in time. It carries the code every
