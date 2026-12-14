@@ -72,7 +72,9 @@ private const val MID_BODY_ENDS_WITHIN_MILLIS = 2_000L
 private const val SECOND_CALL_STALL_MILLIS = 300L
 
 private const val RACE_ATTEMPTS = 3
-private const val WAIT_MILLIS = 2_000L
+
+/** The longest wait for an event a claim needs, such as a request arriving: a ceiling, never a bound a claim makes. */
+private const val WAIT_MILLIS = 10_000L
 private const val SETTLE_MILLIS = 500L
 private const val POLL_MILLIS = 5L
 private const val DISCONNECT_EVERY_MILLIS = 20L
@@ -238,9 +240,10 @@ internal class Race(
             checkNotNull(outcome)
         }
 
-    /** Cancels the call from a plain thread and waits for `cancel()` to return, so its inline teardown has run. */
+    /** How long a `cancel()` that had not returned was waited for, until [takeLateCancel] reads it. */
     @Volatile private var cancelLateMillis: Long? = null
 
+    /** Cancels the call from a plain thread and waits for `cancel()` to return, so its inline teardown has run. */
     fun cancelFromAnotherThread() {
         val canceller = startCancel()
         canceller.join(WAIT_MILLIS)
