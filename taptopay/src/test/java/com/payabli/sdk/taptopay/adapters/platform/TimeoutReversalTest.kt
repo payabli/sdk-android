@@ -22,12 +22,12 @@ import kotlin.time.Duration.Companion.seconds
 
 private val TEST_TIMEOUT = 5.seconds
 
-/** What a socket's own read timeout reports. */
+/** What a socket's own read timeout reports, read from the HTTP client's source rather than measured. */
 private const val READ_TIMED_OUT = "Read timed out"
 
 /**
  * A processor request that times out is cancelled by the charge's own ids, and what the cancel ends in is
- * what the read ends in. The vendor texts are copied from the pinned version as measured on a handset; a
+ * what the read ends in. The vendor's own texts were measured on a handset with the pinned version, and a
  * version bump re-reads them.
  */
 class TimeoutReversalTest {
