@@ -1,10 +1,6 @@
 package com.payabli.sdk.taptopay.adapters.platform
 
 import com.fiserv.commercehub.ttp.provider.exception.FSSDKInternalSDKException
-import com.fiserv.commercehub.ttp.provider.model.Error
-import com.fiserv.commercehub.ttp.provider.model.GatewayResponse
-import com.fiserv.commercehub.ttp.provider.model.TransactionProcessingDetails
-import com.fiserv.commercehub.ttp.provider.model.VoidResponse
 import com.payabli.sdk.taptopay.adapters.CardReaderFailure
 import com.payabli.sdk.taptopay.adapters.ChargeRecord
 import com.payabli.sdk.taptopay.adapters.ReaderCharge
@@ -23,12 +19,6 @@ import kotlin.time.Duration.Companion.seconds
 
 private val TEST_TIMEOUT = 5.seconds
 
-/** The text the pinned vendor version reports for a request whose answer did not arrive in time. */
-private const val TIMED_OUT = "timeout"
-
-/** What the same version reports for a connection the far end reset. */
-private const val DROPPED = "stream was reset: INTERNAL_ERROR"
-
 /**
  * A processor request that times out is cancelled by the charge's own ids, and what the cancel ends in is
  * what the read ends in. The vendor texts are copied from the pinned version as measured on a handset; a
@@ -36,6 +26,9 @@ private const val DROPPED = "stream was reset: INTERNAL_ERROR"
  */
 class TimeoutReversalTest {
     private val charged = ChargeRecord(gatewayResponse = null, paymentReceipt = null, cardNetwork = "VISA")
+
+    private val charge =
+        ReaderCharge(amount = BigDecimal("1.50"), merchantTransactionId = "32-txn", merchantOrderId = "32-order")
 
     @Test
     fun `a charge that answers is returned and cancels nothing`() =
@@ -203,10 +196,46 @@ class TimeoutReversalTest {
         }
 
     @Test
-    fun `the cancel names the charge by its own ids`() {
-        val charge =
-            ReaderCharge(amount = BigDecimal("1.50"), merchantTransactionId = "32-txn", merchantOrderId = "32-order")
+    fun `the sale and every cancel are sent with the charge's amount and ids`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val calls =
+                FakeReaderCalls(
+                    sales = listOf { timesOut() },
+                    cancels = listOf({ timesOut() }, { timesOut() }, { voided() }),
+                )
 
+            val record = readingCard(charge, calls)
+
+            assertEquals("VOIDED", record.gatewayResponse?.transactionState)
+            val sent = SentCall(BigDecimal("1.50"), "32-txn", "32-order")
+            assertEquals(listOf(sent), calls.salesSent)
+            assertEquals(List(3) { sent }, calls.cancelsSent)
+        }
+
+    @Test
+    fun `the sale is captured as it is authorized and stores nothing`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val calls = FakeReaderCalls()
+
+            readingCard(charge, calls)
+
+            val details = calls.saleDetails.single()
+            assertTrue("the sale was sent uncaptured", details.captureFlag)
+            assertEquals("the sale asked for a token", false, details.createToken)
+        }
+
+    @Test
+    fun `a reversal that did not land reaches the reader as timed out`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val calls = FakeReaderCalls(sales = listOf { timesOut() }, cancels = listOf { refused() })
+
+            val failure = failureOf { readingCard(charge, calls) }
+
+            assertTimedOut(failure)
+        }
+
+    @Test
+    fun `the cancel names the charge by its own ids`() {
         val reference = charge.cancelReference()
 
         assertEquals("32-txn", reference.referenceMerchantTransactionId)
@@ -214,40 +243,6 @@ class TimeoutReversalTest {
         assertNull(reference.referenceTransactionId)
         assertNull(reference.referenceOrderId)
     }
-
-    private fun voided(): VoidResponse = voidResponse("VOIDED", errors = null)
-
-    private fun refused(): VoidResponse =
-        voidResponse(
-            null,
-            errors = listOf(Error("APIM", null, null, "ApiKey and/or Authentication supplied are invalid.", null)),
-        )
-
-    private fun voidResponse(
-        state: String?,
-        errors: List<Error>?,
-    ): VoidResponse =
-        VoidResponse(
-            gatewayResponse =
-                GatewayResponse(
-                    transactionType = "CANCEL",
-                    transactionState = state,
-                    transactionProcessingDetails =
-                        TransactionProcessingDetails(
-                            clientRequestId = "cancel-request",
-                            transactionId = "cancel-ref",
-                        ),
-                ),
-            transactionDetails = null,
-            source = null,
-            merchantDetails = null,
-            paymentReceipt = null,
-            transactionBatch = null,
-            networkDetails = null,
-            storedCredentials = null,
-            additionalDataCommon = null,
-            error = errors,
-        )
 
     private suspend fun failureOf(block: suspend () -> Any?): Throwable? = runCatching { block() }.exceptionOrNull()
 

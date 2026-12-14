@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
 
 /**
  * The gateway against the real card reader, and all of the vendor surface this SDK has.
@@ -49,6 +50,7 @@ import kotlinx.coroutines.withContext
 internal class FiservCardReaderGateway(
     context: Context,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val calls: ReaderCalls = FiservReaderCalls,
 ) : CardReaderGateway {
     private val context = context.applicationContext
 
@@ -69,35 +71,81 @@ internal class FiservCardReaderGateway(
     }
 
     override suspend fun startReading(request: ReaderCharge): ChargeRecord =
-        withContext(dispatcher) {
-            mappingFailures {
-                reversingTimeout(
-                    charge = {
-                        FiservTTPCardReader
-                            .charges(
-                                request.amount,
-                                PaymentTransactionType.SALE,
-                                TransactionDetailsRequest(
-                                    // A sale is captured as it is authorized. The reader refuses one that is not.
-                                    true,
-                                    request.merchantTransactionId,
-                                    request.merchantOrderId,
-                                    // Nothing here stores an instrument. A token is the card-not-present path's to mint.
-                                    false,
-                                ),
-                                null,
-                                null,
-                            ).first()
-                            .getOrThrow()
-                            .toRecord()
-                    },
-                    cancel = {
-                        FiservTTPCardReader.cancels(request.amount, request.cancelReference()).first().getOrThrow()
-                    },
-                )
-            }
-        }
+        withContext(dispatcher) { readingCard(request, calls) }
 }
+
+/** The reader's two processor calls for a sale, as the SDK sends them. */
+internal interface ReaderCalls {
+    /**
+     * Sends the sale.
+     *
+     * @param amount what the payer is charged.
+     * @param details the sale's own ids and how it is captured.
+     * @return what the processor answered.
+     */
+    suspend fun sale(
+        amount: BigDecimal,
+        details: TransactionDetailsRequest,
+    ): ChargeRecord
+
+    /**
+     * Sends one cancel.
+     *
+     * @param amount the amount of the sale it cancels.
+     * @param reference the sale it cancels.
+     * @return what the processor answered, a refusal included.
+     */
+    suspend fun cancel(
+        amount: BigDecimal,
+        reference: ReferenceTransactionDetails,
+    ): VoidResponse?
+}
+
+private object FiservReaderCalls : ReaderCalls {
+    override suspend fun sale(
+        amount: BigDecimal,
+        details: TransactionDetailsRequest,
+    ): ChargeRecord =
+        FiservTTPCardReader
+            .charges(amount, PaymentTransactionType.SALE, details, null, null)
+            .first()
+            .getOrThrow()
+            .toRecord()
+
+    override suspend fun cancel(
+        amount: BigDecimal,
+        reference: ReferenceTransactionDetails,
+    ): VoidResponse? = FiservTTPCardReader.cancels(amount, reference).first().getOrThrow()
+}
+
+/**
+ * Reads a card for [request] through [calls], cancelling the sale when its processor request timed out.
+ *
+ * @param request the sale and the ids it is sent with.
+ * @param calls the reader's processor calls.
+ * @return the sale's record, or the cancel's when the sale was reversed.
+ * @throws CardReaderFailure for every failure the reader raises.
+ */
+internal suspend fun readingCard(
+    request: ReaderCharge,
+    calls: ReaderCalls,
+): ChargeRecord =
+    mappingFailures {
+        reversingTimeout(
+            charge = { calls.sale(request.amount, request.saleDetails()) },
+            cancel = { calls.cancel(request.amount, request.cancelReference()) },
+        )
+    }
+
+private fun ReaderCharge.saleDetails(): TransactionDetailsRequest =
+    TransactionDetailsRequest(
+        // A sale is captured as it is authorized. The reader refuses one that is not.
+        true,
+        merchantTransactionId,
+        merchantOrderId,
+        // Nothing here stores an instrument. A token is the card-not-present path's to mint.
+        false,
+    )
 
 /**
  * Runs [charge], and cancels the sale by the charge's own ids when its processor request timed out.
