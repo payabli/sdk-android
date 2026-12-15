@@ -3,6 +3,7 @@ package com.payabli.example.app.demo.ui.setup
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.payabli.example.app.AppContainer
+import com.payabli.example.app.demo.config.AutomaticActivationSetting
 import com.payabli.example.app.demo.config.DemoConfiguration
 import com.payabli.example.app.demo.config.SimpleCaptureSetting
 import com.payabli.example.app.demo.config.TokenServerTarget
@@ -47,6 +48,8 @@ data class SetupUiState(
     val demoCustomerSummary: String = "",
     /** Whether the fifth tab is in the bar. */
     val showSimpleCapture: Boolean = false,
+    /** Whether the Tap to Pay screen activates a waiting device by itself. */
+    val activatesAutomatically: Boolean = true,
 ) {
     /** Says whether a device ID is held, never the ID: a synthesized `toString` would print it. */
     override fun toString(): String =
@@ -61,6 +64,7 @@ class SetupViewModel(
     private val readDeviceId: suspend () -> Result<String?>,
     private val demoCustomer: DemoCustomerSetting,
     private val simpleCapture: SimpleCaptureSetting,
+    private val automaticActivation: AutomaticActivationSetting,
     formSetup: PayInFormSetup,
 ) : ViewModel() {
     private val _uiState =
@@ -73,6 +77,7 @@ class SetupViewModel(
                 suppliesDemoCustomer = demoCustomer.suppliesDemoCustomer.value,
                 demoCustomerSummary = demoCustomer.summary,
                 showSimpleCapture = simpleCapture.shown.value,
+                activatesAutomatically = automaticActivation.enabled.value,
             ),
         )
     val uiState: StateFlow<SetupUiState> = _uiState.asStateFlow()
@@ -89,11 +94,18 @@ class SetupViewModel(
                 _uiState.update { it.copy(showSimpleCapture = shown) }
             }
         }
+        viewModelScope.launch {
+            automaticActivation.enabled.collect { enabled ->
+                _uiState.update { it.copy(activatesAutomatically = enabled) }
+            }
+        }
     }
 
     fun setSuppliesDemoCustomer(supplies: Boolean) = demoCustomer.setSuppliesDemoCustomer(supplies)
 
     fun setShowSimpleCapture(shown: Boolean) = simpleCapture.setShown(shown)
+
+    fun setActivatesAutomatically(enabled: Boolean) = automaticActivation.setEnabled(enabled)
 
     fun recheck() {
         val facts = readDeviceFacts()
@@ -156,6 +168,7 @@ class SetupViewModel(
                 readDeviceId = container.sessionSource::deviceId,
                 demoCustomer = container.demoCustomer,
                 simpleCapture = container.simpleCapture,
+                automaticActivation = container.automaticActivation,
                 // The stored-method form. The capture form differs in more than its summary section: the
                 // stored-method route needs a customer number and collects one, and capture does not.
                 formSetup = PayInForms.storePaymentMethod(),

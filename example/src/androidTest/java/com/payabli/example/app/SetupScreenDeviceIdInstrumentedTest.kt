@@ -112,6 +112,7 @@ class SetupScreenDeviceIdInstrumentedTest {
                     onRecheck = {},
                     onSuppliesDemoCustomerChange = {},
                     onShowSimpleCaptureChange = {},
+                    onActivatesAutomaticallyChange = {},
                 )
             }
         }

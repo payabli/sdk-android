@@ -1,5 +1,6 @@
 package com.payabli.example.app.demo.ui.setup
 
+import com.payabli.example.app.demo.config.AutomaticActivationSetting
 import com.payabli.example.app.demo.config.DemoConfiguration
 import com.payabli.example.app.demo.config.SimpleCaptureSetting
 import com.payabli.example.app.demo.config.TokenHostSource
@@ -106,6 +107,7 @@ class SetupViewModelDeviceIdTest {
             readDeviceId = readDeviceId,
             demoCustomer = DemoCustomerSetting(SampleIdentity.from("Test Device")),
             simpleCapture = SimpleCaptureSetting(),
+            automaticActivation = AutomaticActivationSetting(),
             formSetup = PayInForms.storePaymentMethod(),
         )
     }

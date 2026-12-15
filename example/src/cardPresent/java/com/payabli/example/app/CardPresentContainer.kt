@@ -1,6 +1,8 @@
 package com.payabli.example.app
 
+import com.payabli.example.app.demo.net.TokenServerActivation
 import com.payabli.example.app.demo.terminal.TerminalController
+import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan
 import com.payabli.example.app.sdk.TapToPayTerminal
 import kotlinx.coroutines.MainScope
 
@@ -26,4 +28,10 @@ class CardPresentContainer(
             identity = container.sampleIdentity,
         )
     }
+
+    /** Which activation IDs the Tap to Pay screen has acted on. Held here, so it outlives the screen. */
+    val activationPlan: PendingActivationPlan = PendingActivationPlan()
+
+    /** The token server's activation routes, at the address the container holds when each call is made. */
+    val tokenServerActivation: TokenServerActivation = TokenServerActivation.over { container.tokenClient }
 }

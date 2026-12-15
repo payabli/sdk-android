@@ -129,8 +129,8 @@ class DemoTerminalController(
         /** The id the stand-in hands over while it waits for a code. */
         const val DEMO_ACTIVATION_ID: String = "demo-activation-0001"
 
-        /** Type this to see the activation failure path. Named in the screen's own help text. */
-        const val REJECTED_ACTIVATION_CODE: String = "REJECT"
+        /** Type this to see the activation failure path. */
+        const val REJECTED_ACTIVATION_CODE: String = "000000"
     }
 }
 
