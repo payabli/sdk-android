@@ -309,9 +309,9 @@ is `null` when the platform gives no device identifier.
 ### Diagnostic logs
 
 The SDK writes no logs until your app calls `PayabliSession.setLogLevel(level)`, which you can call before
-`PayabliSession.initialize`. When your app's build is debuggable, the SDK logs at `LogLevel.DEBUG` once your app
-calls `initialize`, without that call. A level your app sets always wins, whether it's set before or after
-`initialize`.
+`PayabliSession.initialize`. The one exception is a debuggable build: there the SDK logs at `LogLevel.DEBUG` once
+your app calls `initialize`, without calling `setLogLevel`. A level your app sets always wins, whether it's set
+before or after `initialize`.
 
 Turn logging on only in your app's own debug build. Records go to logcat, under tags that start with `Payabli`.
 Logcat shows info records and above by default; to see debug records, also lower the tag's level, for example
