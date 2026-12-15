@@ -202,16 +202,16 @@ public class LoopbackServer : AutoCloseable {
      */
     fun dribbleBodyAfterHead(gapMillis: Long): LoopbackServer = pace(gapMillis, bodyOnly = true, stall = null)
 
-    /**
-     * Sends the status line, the headers and the first [afterBytes] of the body at once, then waits [millis] before
-     * the rest. Below the client's read timeout, so only a teardown of the socket can end the wait early.
-     */
-
     /** Keeps each connection open after its response, so the client can pool and reuse it. */
     fun keepAlive(): LoopbackServer = apply { keepAlive = true }
 
     @Volatile
     private var keepAlive = false
+
+    /**
+     * Sends the status line, the headers and the first [afterBytes] of the body at once, then waits [millis] before
+     * the rest. Below the client's read timeout, so only a teardown of the socket can end the wait early.
+     */
 
     fun stallMidBody(
         afterBytes: Int,
