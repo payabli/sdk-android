@@ -184,6 +184,30 @@ class TimeoutReversalTest {
         }
 
     @Test
+    fun `any stream reset starts a reversal and a text only mentioning one does not`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val texts =
+                mapOf(
+                    DROPPED to 1,
+                    "stream was reset: PROTOCOL_ERROR" to 1,
+                    "payment failed after the stream was reset" to 0,
+                    "connection reset" to 0,
+                    "stream closed" to 0,
+                    null to 0,
+                )
+            for ((text, expected) in texts) {
+                var cancels = 0
+                runCatching {
+                    reversingTimeout(charge = { throw FSSDKInternalSDKException(text) }, cancel = {
+                        cancels++
+                        voided()
+                    })
+                }
+                assertEquals("$text", expected, cancels)
+            }
+        }
+
+    @Test
     fun `the reader's own busy text is not a timeout`() =
         runTest(timeout = TEST_TIMEOUT) {
             var cancels = 0
