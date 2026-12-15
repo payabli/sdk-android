@@ -5,10 +5,9 @@ import org.junit.Test
 import kotlin.time.Duration.Companion.minutes
 
 /**
- * A cancel or a call deadline placed at an exact point of the exchange, against the JVM's `HttpURLConnection`. The
- * claims are shared with the instrumented copy. A body stalled part way and a stalled connect run on the device only,
- * because here a disconnect waits for a body read and cannot reach a connect in progress. `PayabliServiceTest` runs
- * the dribbled-head claim on this tier.
+ * Cancels and call deadlines at exact points of the exchange, against the JVM's `HttpURLConnection`. The claims are
+ * the device copy's, less a body stalled part way and a stalled connect: here a disconnect waits for a body read and
+ * cannot reach a connect in progress. `PayabliServiceTest` runs the dribbled-head claim.
  */
 class PayabliServiceCancelRaceTest {
     @Test
