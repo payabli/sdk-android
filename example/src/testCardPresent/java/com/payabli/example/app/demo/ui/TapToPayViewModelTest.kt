@@ -25,6 +25,7 @@ import com.payabli.example.app.demo.ui.taptopay.ActivationCodeEntry
 import com.payabli.example.app.demo.ui.taptopay.PendingActivationPlan
 import com.payabli.example.app.demo.ui.taptopay.TapToPayUiState
 import com.payabli.example.app.demo.ui.taptopay.TapToPayViewModel
+import com.payabli.example.app.drainHttpRequest
 import com.payabli.example.app.sdk.DemoEnvironment
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -38,12 +39,14 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,6 +57,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.math.BigDecimal
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import kotlin.concurrent.thread
 
 /**
  * What the view model owns: parsing the amount, turning each action's outcome into its step's line, holding the
@@ -80,12 +89,14 @@ class TapToPayViewModelTest {
         plan: PendingActivationPlan = PendingActivationPlan(),
         activation: TokenServerActivation = FakeTokenServerActivation(),
         setting: AutomaticActivationSetting = AutomaticActivationSetting(initial = automatic),
-    ) = TapToPayViewModel(
-        terminal = terminal,
         // The client's own IO dispatcher, so the probe finishes before the assertion reads the
         // state. Left on Dispatchers.IO the socket work lands on a real thread and the test sees
         // "Checking…", which is the line the probe starts with.
-        tokenClient = TokenServerClient(target, ioDispatcher = UnconfinedTestDispatcher(testScheduler)),
+        tokenClient: TokenServerClient =
+            TokenServerClient(target, ioDispatcher = UnconfinedTestDispatcher(testScheduler)),
+    ) = TapToPayViewModel(
+        terminal = terminal,
+        tokenClient = tokenClient,
         configuration =
             DemoConfiguration(
                 "test6",
@@ -1128,6 +1139,62 @@ class TapToPayViewModelTest {
 
             assertEquals(TerminalSessionState.Ready, viewModel.uiState.value.session)
             assertEquals("✓ Device activated", viewModel.uiState.value.activationLine)
+        }
+
+    @Test
+    fun `leaving the screen cancels Get activation code, and coming back offers it again`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = CompletableDeferred())
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+            viewModel.getActivationCode()
+            assertTrue("the fetch never started", viewModel.uiState.value.isFetchingCode)
+
+            viewModel.onDisappear()
+            viewModel.onAppear()
+
+            assertFalse("the controls stayed disabled", viewModel.uiState.value.isWorking)
+            activation.code.complete(TokenServerCodeAnswer.Code("012345"))
+            assertEquals("a cancelled fetch filled the boxes", "", viewModel.uiState.value.codeEntry.digits)
+        }
+
+    @Test
+    fun `a Get activation code that unwinds once the screen is back frees the controls and fills nothing`() =
+        runTest {
+            val terminal = PendingDeviceTerminal()
+            val activation = FakeTokenServerActivation(code = CompletableDeferred(), outlivesCaller = true)
+            val viewModel = model(terminal, automatic = false, activation = activation)
+            terminal.startPending()
+            viewModel.getActivationCode()
+
+            viewModel.onDisappear()
+            viewModel.onAppear()
+            activation.code.complete(TokenServerCodeAnswer.Code("012345"))
+
+            assertFalse("the controls stayed disabled", viewModel.uiState.value.isWorking)
+            assertEquals("a cancelled fetch filled the boxes", "", viewModel.uiState.value.codeEntry.digits)
+        }
+
+    @Test
+    fun `leaving the screen cancels a token check, and coming back offers it again with no line`() =
+        runTest {
+            HeldRequests().use { server ->
+                val client = TokenServerClient(TokenServerTarget(server.baseUrl, TokenHostSource.Emulator))
+                val viewModel = model(automatic = false, tokenClient = client)
+                viewModel.probeToken()
+                assertTrue("the check never reached the server", server.arrived.await(BOUND_MILLIS, MILLISECONDS))
+
+                viewModel.onDisappear()
+                viewModel.onAppear()
+
+                val freed =
+                    withContext(Dispatchers.Default) {
+                        withTimeoutOrNull(BOUND_MILLIS) { viewModel.uiState.first { !it.isWorking } }
+                    }
+                assertNotNull("the controls stayed disabled", freed)
+                assertEquals("the cancelled check left its line", "", freed?.tokenProbeText)
+            }
         }
 
     @Test
@@ -2634,6 +2701,9 @@ class TapToPayViewModelTest {
 
     private companion object {
         const val PENDING_ID = "pending-1"
+
+        /** How long a test waits on a real socket before calling the screen stuck. */
+        const val BOUND_MILLIS = 3_000L
     }
 }
 
@@ -2884,4 +2954,44 @@ private class PendingDeviceTerminal(
 
     override fun activationId(): String? =
         pendingId.takeIf { session.value == TerminalSessionState.PendingActivation && !waitEnded }
+}
+
+/**
+ * A token server that takes every request and answers none, until it is closed.
+ *
+ * @property arrived counted down once a whole request has arrived.
+ */
+private class HeldRequests : java.io.Closeable {
+    private val listener = ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))
+    private val release = CountDownLatch(1)
+    val arrived = CountDownLatch(1)
+    val baseUrl = "http://127.0.0.1:${listener.localPort}"
+
+    private val accepting =
+        thread(isDaemon = true) {
+            runCatching {
+                while (!listener.isClosed) {
+                    val socket = listener.accept()
+                    thread(isDaemon = true) { socket.use(::hold) }
+                }
+            }
+        }
+
+    private fun hold(socket: Socket) {
+        runCatching {
+            drainHttpRequest(socket.getInputStream())
+            arrived.countDown()
+            release.await(HOLD_MILLIS, MILLISECONDS)
+        }
+    }
+
+    override fun close() {
+        release.countDown()
+        listener.close()
+        accepting.join(HOLD_MILLIS)
+    }
+
+    private companion object {
+        const val HOLD_MILLIS = 30_000L
+    }
 }

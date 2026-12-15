@@ -142,8 +142,8 @@ class TapToPayViewModel(
     /** Whether the screen is shown. A tab left keeps this view model, so the plan starts nothing while hidden. */
     private val shown: Boolean get() = !everAppeared || appearances > 0
 
-    /** The plan's token server request, until a code is sent: leaving the screen cancels it. */
-    private var plannedRequest: Job? = null
+    /** The token server request this screen started, until a code is sent: leaving the screen cancels it. */
+    private var tokenServerRequest: Job? = null
 
     /** Counts the sheet's dismissals, so a request that outlives one does not open the sheet again. */
     private var dismissals = 0
@@ -224,11 +224,11 @@ class TapToPayViewModel(
         evaluate(PendingActivationPlan.Trigger.Appeared)
     }
 
-    /** Cancels the plan's token server request while it has sent no code; the next [onAppear] runs it again. */
+    /** Cancels the screen's token server request while it has sent no code; the next [onAppear] runs the plan again. */
     fun onDisappear() {
         everAppeared = true
         appearances = (appearances - 1).coerceAtLeast(0)
-        if (!shown) plannedRequest?.cancel()
+        if (!shown) tokenServerRequest?.cancel()
     }
 
     fun setCloseTransactionId(text: String) = _uiState.update { it.copy(closeTransactionId = text) }
@@ -334,7 +334,7 @@ class TapToPayViewModel(
             return
         }
         _uiState.update { it.copy(sheetMessage = "", isFetchingCode = true) }
-        viewModelScope.launch {
+        startTokenServerRequest {
             try {
                 val answer = tokenServerActivation.issueCode(configuration.entryPoint, activationId)
                 val takesAnswer =
@@ -351,16 +351,17 @@ class TapToPayViewModel(
         }
     }
 
+    /** Checks the token server's token route. Leaving the screen cancels the check and clears its line. */
     fun probeToken() {
         if (_uiState.value.isWorking) return
         _uiState.update { it.copy(tokenProbeText = "Checking…", isProbingToken = true) }
-        viewModelScope.launch {
-            val outcome = tokenClient.probeAccessToken()
-            _uiState.update {
-                it.copy(
-                    tokenProbeText = outcome.displayText(TokenServerProbe.TOKEN_LABEL),
-                    isProbingToken = false,
-                )
+        startTokenServerRequest {
+            var outcome: TokenServerProbe? = null
+            try {
+                outcome = tokenClient.probeAccessToken()
+            } finally {
+                val line = outcome?.displayText(TokenServerProbe.TOKEN_LABEL).orEmpty()
+                _uiState.update { it.copy(tokenProbeText = line, isProbingToken = false) }
             }
             evaluate(PendingActivationPlan.Trigger.WorkEnded)
         }
@@ -402,7 +403,7 @@ class TapToPayViewModel(
         _uiState.update { it.copy(activationPath = PATH_FETCHING) }
         // No code has been sent before the token server answers, so until then the next screen may fetch one.
         activationPlan.awaitingAnswer(step)
-        startPlannedRequest {
+        startTokenServerRequest {
             var settled = false
             try {
                 val answer = tokenServerActivation.issueCode(configuration.entryPoint, step.activationId)
@@ -440,7 +441,7 @@ class TapToPayViewModel(
             return askForCode("✗ The token server's code is not six digits, so it was not sent")
         }
         // A code may be sent from here, and a sent code is spent, so leaving the screen no longer cancels this.
-        plannedRequest = null
+        tokenServerRequest = null
         if (!activationPlan.claimCodeSend(step.activationId)) {
             release(path = PATH_WAITING)
             return
@@ -572,7 +573,7 @@ class TapToPayViewModel(
         _uiState.update { it.copy(activationPath = PATH_WAITING, isReportingId = true) }
         activationPlan.awaitingAnswer(step)
         val dismissalsAtStart = dismissals
-        startPlannedRequest {
+        startTokenServerRequest {
             try {
                 val report = tokenServerActivation.reportId(configuration.entryPoint, step.activationId)
                 activationPlan.answered(step)
@@ -609,12 +610,12 @@ class TapToPayViewModel(
     }
 
     /**
-     * Starts [block] as the plan's request, so [onDisappear] can cancel it. Started after the job is kept, so a block
-     * that clears [plannedRequest] before suspending is not overwritten.
+     * Starts [block] as the screen's token server request, so [onDisappear] can cancel it. Started after the job is
+     * kept, so a block that clears [tokenServerRequest] before suspending is not overwritten.
      *
      * @param block the request and what follows it.
      */
-    private fun startPlannedRequest(block: suspend () -> Unit) {
+    private fun startTokenServerRequest(block: suspend () -> Unit) {
         val job =
             viewModelScope.launch(start = CoroutineStart.LAZY) {
                 try {
@@ -624,7 +625,7 @@ class TapToPayViewModel(
                     if (!isActive && shown && viewModelScope.isActive) evaluate(PendingActivationPlan.Trigger.Appeared)
                 }
             }
-        plannedRequest = job
+        tokenServerRequest = job
         job.start()
     }
 
