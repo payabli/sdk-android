@@ -151,13 +151,11 @@ private fun ReaderCharge.saleDetails(): TransactionDetailsRequest =
     )
 
 /**
- * Runs [charge], and cancels the sale by the charge's own ids when its processor request timed out or lost its
- * connection after it was sent.
+ * Runs [charge], and cancels the sale by its own ids when its processor request timed out or its stream was reset.
+ * Up to [REVERSAL_ATTEMPTS] cancels are sent, another only after one timed out or passed [CANCEL_DEADLINE], and
+ * the reversal runs to the end whether or not the caller is still waiting.
  *
- * Up to [REVERSAL_ATTEMPTS] cancels are sent, another only after a cancel timed out, or went unanswered past
- * [CANCEL_DEADLINE], and the reversal runs to the end whether or not the caller is still waiting.
- *
- * @param charge sends the sale. A failure other than a timeout or a lost connection passes on unchanged.
+ * @param charge sends the sale. A failure other than a timeout or a stream reset passes on unchanged.
  * @param cancel sends one cancel for the same sale.
  * @return the sale's record, or the cancel's when the sale was reversed.
  * @throws CardReaderFailure of kind [ReaderFailureKind.TIMED_OUT] when no cancel reversed the sale.
