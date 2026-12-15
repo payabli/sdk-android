@@ -325,7 +325,7 @@ class TapToPayViewModel(
         }
     }
 
-    /** Fills the sheet's boxes with this device's code from the local token server. */
+    /** Fills the sheet's boxes with this device's code from the local token server. Leaving the screen cancels it. */
     fun getActivationCode() {
         if (_uiState.value.isWorking) return
         val activationId = terminal.activationId()

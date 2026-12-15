@@ -67,15 +67,20 @@ class ExchangeHangUpTest {
     fun `no hang-up follows the end of the exchange`() {
         val hangUps = AtomicInteger()
         val hangUp = ExchangeHangUp { hangUps.incrementAndGet() }
+        val handedOut = AtomicInteger()
+        val runner = Executor { task -> handedOut.incrementAndGet().also { ExchangeHangUp.RUNNER.execute(task) } }
 
-        hangUp.afterCancel(timer, ExchangeHangUp.RUNNER, SHORT_BUDGET_MILLIS * 4, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
+        hangUp.afterCancel(timer, runner, SHORT_BUDGET_MILLIS * 4, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
         Thread.sleep(SHORT_GAP_MILLIS * 3)
         hangUp.end()
         val atEnd = hangUps.get()
+        // One hang-up scheduled before the end may still be handed out, and finds the exchange ended.
+        Thread.sleep(SHORT_GAP_MILLIS * 3)
+        val settled = handedOut.get()
         Thread.sleep(SHORT_GAP_MILLIS * 6)
 
         assertEquals("a hang-up ran after the exchange ended", atEnd, hangUps.get())
-        assertEquals("a hang-up is still scheduled after the exchange ended", 0, timer.queue.size)
+        assertEquals("the hang-ups went on being handed out after the exchange ended", settled, handedOut.get())
     }
 
     @Test

@@ -28,9 +28,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
- * A cancellation that lands after the exchange's last check and before it touches the connection. Its hang-up runs
- * once, before the exchange's next call opens the connection again, so only a hang-up that lasts as long as the
- * exchange ends that second connection.
+ * Cancelled exchanges against a local server: one cancelled after its last check reopens its connection, one holds the
+ * only IO thread, and one ends while its hang-ups are still scheduled. Only hang-ups that last as long as the exchange,
+ * and run off the IO pool, end each of them.
  */
 class TokenServerClientCancelRaceTest {
     @Test
