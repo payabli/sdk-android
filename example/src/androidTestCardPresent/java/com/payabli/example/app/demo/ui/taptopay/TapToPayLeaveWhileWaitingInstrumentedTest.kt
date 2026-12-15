@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.payabli.example.app.demo.config.AutomaticActivationSetting
 import com.payabli.example.app.demo.config.DemoConfiguration
@@ -23,6 +24,7 @@ import com.payabli.example.app.demo.terminal.DemoTerminalController
 import com.payabli.example.app.demo.ui.theme.PayabliDemoTheme
 import com.payabli.example.app.drainHttpRequest
 import com.payabli.example.app.sdk.DemoEnvironment
+import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -50,9 +52,13 @@ class TapToPayLeaveWhileWaitingInstrumentedTest {
 
     private val server = HoldingTokenServer()
     private var onScreen by mutableStateOf(true)
+    private var model: TapToPayViewModel? = null
 
     @After
-    fun stopServer() = server.close()
+    fun stop() {
+        model?.viewModelScope?.cancel()
+        server.close()
+    }
 
     @Test
     fun getActivationCodeIsOfferedAgainOnceTheScreenIsBack() {
@@ -83,7 +89,6 @@ class TapToPayLeaveWhileWaitingInstrumentedTest {
     private fun render() {
         val target = TokenServerTarget(server.baseUrl, TokenHostSource.Emulator)
         val client = TokenServerClient(target)
-        lateinit var model: TapToPayViewModel
         compose.runOnUiThread {
             model =
                 TapToPayViewModel(
@@ -104,10 +109,11 @@ class TapToPayLeaveWhileWaitingInstrumentedTest {
                     tokenServerActivation = TokenServerActivation.over { client },
                 )
         }
-        val actions = TapToPayActions.from(model)
+        val shownModel = checkNotNull(model)
+        val actions = TapToPayActions.from(shownModel)
         compose.setContent {
             PayabliDemoTheme {
-                val state by model.uiState.collectAsState()
+                val state by shownModel.uiState.collectAsState()
                 if (onScreen) TapToPayScreen(state = state, actions = actions)
             }
         }

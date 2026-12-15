@@ -172,8 +172,8 @@ class TokenServerClientCancelRaceTest {
                     withTimeoutOrNull(BOUND_MILLIS) { call.join() }
                 }
             assertNotNull("the cancelled exchange outlived the cancellation", ended)
-            // One hang-up scheduled before the end may still be handed out, and finds the exchange ended.
-            Thread.sleep(ExchangeHangUp.FIRST_GAP_MILLIS * 6)
+            // One hang-up scheduled before the end may still be handed out, at most one longest gap later.
+            Thread.sleep(ExchangeHangUp.MAX_GAP_MILLIS + ExchangeHangUp.FIRST_GAP_MILLIS * 4)
             val settled = handedOut.get()
             Thread.sleep(ExchangeHangUp.FIRST_GAP_MILLIS * 12)
 
