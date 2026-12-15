@@ -79,9 +79,18 @@ class ExchangeHangUpTest {
     }
 
     @Test
-    fun `two cancelled exchanges on a one-thread timer each go on hanging up while one disconnect blocks`() {
+    fun `two cancelled exchanges on a one-thread timer each go on hanging up while one's repeat blocks`() {
         val unblock = CountDownLatch(1)
-        val slow = ExchangeHangUp { unblock.await(BOUND_MILLIS, TimeUnit.MILLISECONDS) }
+        val slowCalls = AtomicInteger()
+        // Its first hang-up returns, so its blocking one is a repeat, which is what the timer hands out.
+        val slow =
+            ExchangeHangUp {
+                if (slowCalls.incrementAndGet() >
+                    1
+                ) {
+                    unblock.await(BOUND_MILLIS, TimeUnit.MILLISECONDS)
+                }
+            }
         val quickHangUps = AtomicInteger()
         val quick = ExchangeHangUp { quickHangUps.incrementAndGet() }
 
@@ -90,6 +99,7 @@ class ExchangeHangUpTest {
             quick.afterCancel(timer, ExchangeHangUp.RUNNER, BOUND_MILLIS, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
             Thread.sleep(SHORT_GAP_MILLIS * 10)
 
+            assertTrue("the slow exchange never repeated its hang-up", slowCalls.get() >= 2)
             assertTrue("one blocked disconnect held back the other exchange", quickHangUps.get() >= 4)
         } finally {
             unblock.countDown()

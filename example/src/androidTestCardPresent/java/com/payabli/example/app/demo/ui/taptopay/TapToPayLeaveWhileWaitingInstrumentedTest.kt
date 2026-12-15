@@ -19,6 +19,7 @@ import com.payabli.example.app.demo.config.TokenHostSource
 import com.payabli.example.app.demo.config.TokenServerTarget
 import com.payabli.example.app.demo.net.TokenServerActivation
 import com.payabli.example.app.demo.net.TokenServerClient
+import com.payabli.example.app.demo.net.TokenServerProbe
 import com.payabli.example.app.demo.preflight.DeviceFacts
 import com.payabli.example.app.demo.terminal.DemoTerminalController
 import com.payabli.example.app.demo.ui.theme.PayabliDemoTheme
@@ -71,7 +72,7 @@ class TapToPayLeaveWhileWaitingInstrumentedTest {
         assertEquals("the fetch did not disable the button", 0, enabled("Get activation code"))
         leaveAndComeBack()
 
-        compose.waitUntil(BOUND_MILLIS) { offered("Get activation code") }
+        compose.waitUntil(BACK_MILLIS) { offered("Get activation code") }
     }
 
     @Test
@@ -82,8 +83,10 @@ class TapToPayLeaveWhileWaitingInstrumentedTest {
         assertTrue("the check did not say it was running", compose.onAllNodesWithText("Checking…").count() > 0)
         leaveAndComeBack()
 
-        compose.waitUntil(BOUND_MILLIS) { offered("Check token endpoint") }
+        compose.waitUntil(BACK_MILLIS) { offered("Check token endpoint") }
         assertEquals("the cancelled check left its line", 0, compose.onAllNodesWithText("Checking…").count())
+        val outcomes = compose.onAllNodesWithText(TokenServerProbe.TOKEN_LABEL, substring = true).count()
+        assertEquals("the check ended on its own rather than being cancelled", 0, outcomes)
     }
 
     private fun render() {
@@ -136,6 +139,9 @@ class TapToPayLeaveWhileWaitingInstrumentedTest {
 
     private companion object {
         const val BOUND_MILLIS = 5_000L
+
+        /** Well under the token check's 5 s read timeout, so a check that ends on its own is not read as cancelled. */
+        const val BACK_MILLIS = 2_000L
         const val PACKAGE = "com.payabli.example.app"
         const val CERTIFICATE = "AB:CD"
 
