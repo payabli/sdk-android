@@ -299,6 +299,39 @@ class TimeoutReversalTest {
         }
 
     @Test
+    fun `a caller withdrawing during a cancel that times out does not stop the next cancel`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            for (firstEnds in listOf("with the reader's timeout text", "past its deadline")) {
+                val firstSent = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                var cancels = 0
+                var answered = false
+                val caller =
+                    launch {
+                        reversingTimeout(charge = { timesOut() }, cancel = {
+                            cancels++
+                            if (cancels == 1) {
+                                firstSent.complete(Unit)
+                                if (firstEnds == "past its deadline") delay(1.hours)
+                                release.await()
+                                timesOut()
+                            }
+                            answered = true
+                            voided()
+                        })
+                    }
+                firstSent.await()
+
+                caller.cancel()
+                release.complete(Unit)
+                caller.join()
+
+                assertEquals(firstEnds, 2, cancels)
+                assertTrue("$firstEnds: the second cancel did not run to its answer", answered)
+            }
+        }
+
+    @Test
     fun `the sale and every cancel are sent with the charge's amount and ids`() =
         runTest(timeout = TEST_TIMEOUT) {
             val calls =
