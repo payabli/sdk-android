@@ -9,6 +9,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
@@ -27,11 +28,14 @@ class ExchangeHangUpTest {
     fun `the hang-up goes on past one budget while the exchange is still running`() {
         val started = System.nanoTime()
         val lastHangUp = AtomicLong()
-        val hangUp = ExchangeHangUp { lastHangUp.set(System.nanoTime() - started) }
+        val exchangeEnded = AtomicBoolean(false)
+        // The disconnect [ExchangeHangUp.end] makes is the exchange's own, not a hang-up.
+        val hangUp = ExchangeHangUp { if (!exchangeEnded.get()) lastHangUp.set(System.nanoTime() - started) }
         // Ends as an exchange whose reopened connects each stall for their own timeout would.
         val ending =
             thread(isDaemon = true) {
                 Thread.sleep(SHORT_BUDGET_MILLIS * 5 / 2)
+                exchangeEnded.set(true)
                 hangUp.end()
             }
 

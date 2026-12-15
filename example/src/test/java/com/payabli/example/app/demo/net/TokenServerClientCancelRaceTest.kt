@@ -2,6 +2,7 @@ package com.payabli.example.app.demo.net
 
 import com.payabli.example.app.demo.config.TokenHostSource
 import com.payabli.example.app.demo.config.TokenServerTarget
+import com.payabli.example.app.drainHttpRequest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +12,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,6 +21,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -138,6 +141,58 @@ class TokenServerClientCancelRaceTest {
 
         assertNotNull("the hang-up waited behind the exchange it ends", ended)
     }
+
+    @Test
+    fun `the hang-ups stop once a cancelled exchange has ended`() {
+        val accepted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val listener = ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))
+        val serving =
+            thread(isDaemon = true) {
+                runCatching {
+                    listener.accept().use { socket ->
+                        drainHttpRequest(socket.getInputStream())
+                        accepted.countDown()
+                        release.await(BOUND_MILLIS * 2, TimeUnit.MILLISECONDS)
+                    }
+                }
+            }
+        val handedOut = AtomicInteger()
+        val runner = Executor { task -> handedOut.incrementAndGet().also { ExchangeHangUp.RUNNER.execute(task) } }
+
+        try {
+            val ended =
+                runBlocking {
+                    val call =
+                        CoroutineScope(Dispatchers.IO).launch {
+                            client(listener, runner).postJson("/held", JsonObject(emptyMap()), 30_000)
+                        }
+                    assertTrue("the request never arrived", accepted.await(BOUND_MILLIS, TimeUnit.MILLISECONDS))
+                    call.cancel()
+                    withTimeoutOrNull(BOUND_MILLIS) { call.join() }
+                }
+            assertNotNull("the cancelled exchange outlived the cancellation", ended)
+            // One hang-up scheduled before the end may still be handed out, and finds the exchange ended.
+            Thread.sleep(ExchangeHangUp.FIRST_GAP_MILLIS * 6)
+            val settled = handedOut.get()
+            Thread.sleep(ExchangeHangUp.FIRST_GAP_MILLIS * 12)
+
+            assertEquals("the hang-ups went on after the exchange ended", settled, handedOut.get())
+        } finally {
+            release.countDown()
+            listener.close()
+            serving.join(BOUND_MILLIS)
+        }
+    }
+
+    private fun client(
+        listener: ServerSocket,
+        runner: Executor = ExchangeHangUp.RUNNER,
+    ): TokenServerClient =
+        TokenServerClient(
+            TokenServerTarget("http://127.0.0.1:${listener.localPort}", TokenHostSource.Emulator),
+            hangUpRunner = runner,
+        )
 
     private fun answer(
         socket: java.net.Socket,
