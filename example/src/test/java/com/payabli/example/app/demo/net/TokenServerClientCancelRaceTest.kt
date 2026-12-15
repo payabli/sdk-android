@@ -38,6 +38,7 @@ class TokenServerClientCancelRaceTest {
         val release = CountDownLatch(1)
         val firstClosed = CountDownLatch(1)
         val hangUpReturned = CountDownLatch(1)
+        val secondAccepted = CountDownLatch(1)
         val accepted = AtomicInteger()
         val listener = ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))
         val serving =
@@ -46,6 +47,7 @@ class TokenServerClientCancelRaceTest {
                     while (!listener.isClosed) {
                         val socket = listener.accept()
                         val index = accepted.incrementAndGet()
+                        if (index == 2) secondAccepted.countDown()
                         thread(isDaemon = true) { socket.use { answer(it, index, firstClosed, release) } }
                     }
                 }
@@ -59,6 +61,8 @@ class TokenServerClientCancelRaceTest {
             }
         val connection = URL("http://127.0.0.1:${listener.localPort}/").openConnection() as HttpURLConnection
 
+        var closedFirst = false
+        var reopened = false
         var hungUpFirst = false
         val ended =
             try {
@@ -80,8 +84,8 @@ class TokenServerClientCancelRaceTest {
                                     runBlocking { self.await() }.cancel()
                                     // Read after the call, since the exchange keeps what it throws once cancelled. The
                                     // socket closes before disconnect() returns, and a write in between is not a reopen.
-                                    hungUpFirst = firstClosed.await(BOUND_MILLIS, TimeUnit.MILLISECONDS) &&
-                                        hangUpReturned.await(BOUND_MILLIS, TimeUnit.MILLISECONDS)
+                                    closedFirst = firstClosed.await(BOUND_MILLIS, TimeUnit.MILLISECONDS)
+                                    hungUpFirst = hangUpReturned.await(BOUND_MILLIS, TimeUnit.MILLISECONDS)
                                     it.outputStream.use { stream -> stream.write("{}".toByteArray()) }
                                     it.responseCode
                                 }
@@ -91,13 +95,16 @@ class TokenServerClientCancelRaceTest {
                     withTimeoutOrNull(BOUND_MILLIS) { call.join() }
                 }
             } finally {
+                // A connection the exchange opened again may still wait to be accepted, and closing drops it.
+                reopened = secondAccepted.await(BOUND_MILLIS, TimeUnit.MILLISECONDS)
                 release.countDown()
                 listener.close()
                 serving.join(BOUND_MILLIS)
             }
 
-        assertTrue("the cancellation's hang-up never closed the first connection", hungUpFirst)
-        assertTrue("the exchange never opened the connection again", accepted.get() >= 2)
+        assertTrue("the cancellation's hang-up never closed the first connection", closedFirst)
+        assertTrue("the cancellation's hang-up never returned", hungUpFirst)
+        assertTrue("the exchange never opened the connection again", reopened)
         assertNotNull("the cancelled exchange outlived the cancellation", ended)
     }
 
