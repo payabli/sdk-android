@@ -37,6 +37,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
@@ -536,28 +537,36 @@ internal suspend fun assertAHangUpAtTheEndOfTheBodyLeavesTheNextCallWorking() {
         server.respondWith(200, """{"ok":true}""")
         val opened = CopyOnWriteArrayList<OrderedConnection>()
         val call = AtomicReference<Job>()
+        val hangUpsBeforeClose = AtomicInteger(-1)
         val transport =
             PayabliService.createWithConnections(
                 server.baseUrl,
-                connections = { url -> endOfBodyCancel(url, opened, call) },
+                connections = { url -> endOfBodyCancel(url, opened, call, hangUpsBeforeClose) },
                 dispatcher = Dispatchers.IO,
                 callTimeout = 5_000.milliseconds,
                 logger = DefaultSdkLogger(LogCategory.NETWORK, RecordingLogSink()),
             )
 
         transport.execute(get())
+        val secondResult = AtomicReference<Result<PayabliResponse>>()
         coroutineScope {
             val second =
-                launch(Dispatchers.IO, start = CoroutineStart.LAZY) { runCatching { transport.execute(get()) } }
+                launch(
+                    Dispatchers.IO,
+                    start = CoroutineStart.LAZY,
+                ) { secondResult.set(runCatching { transport.execute(get()) }) }
             call.set(second)
             second.start()
         }
         val acceptedForTwo = server.accepted
-        val hangUps = opened[1].disconnects.size
         val third = transport.execute(get())
 
         assertEquals("sockets accepted for the first two calls", 1, acceptedForTwo)
-        assertTrue("the cancel's hang-up never reached the second call's connection", hangUps >= 1)
+        assertTrue("hang-ups before the body's stream closed", hangUpsBeforeClose.get() >= 1)
+        assertTrue(
+            "the cancelled call returned its response",
+            secondResult.get()?.exceptionOrNull() is CancellationException,
+        )
         assertEquals(200, third.statusCode)
         assertEquals("""{"ok":true}""", third.bodyAsText())
         assertEquals("requests the server answered", 3, server.recorded.size)
@@ -568,10 +577,14 @@ private fun endOfBodyCancel(
     url: URL,
     opened: MutableList<OrderedConnection>,
     call: AtomicReference<Job>,
+    hangUps: AtomicInteger,
 ): OrderedConnection =
     OrderedConnection(url.openConnection() as HttpURLConnection, Step.CONNECT) {}.also { connection ->
         if (opened.size == 1) {
-            connection.onEndOfBody = { thread(name = "race-canceller") { call.get().cancel() }.join(WAIT_MILLIS) }
+            connection.onEndOfBody = {
+                thread(name = "race-canceller") { call.get().cancel() }.join(WAIT_MILLIS)
+                hangUps.set(connection.disconnects.size)
+            }
         }
         opened += connection
     }

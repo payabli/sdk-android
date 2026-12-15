@@ -69,7 +69,7 @@ internal class OrderedConnection(
 
     /** Runs once when the body's last byte has been read, before the stream is closed. */
     @Volatile
-    var onEndOfBody: ((OrderedConnection) -> Unit)? = null
+    var onEndOfBody: (() -> Unit)? = null
 
     override fun getInputStream(): InputStream {
         before(Step.RESPONSE_CODE)
@@ -86,7 +86,7 @@ internal class OrderedConnection(
     }
 
     private fun endOfBody() {
-        onEndOfBody?.also { onEndOfBody = null }?.invoke(this)
+        onEndOfBody?.also { onEndOfBody = null }?.invoke()
     }
 
     override fun getErrorStream(): InputStream? = delegate.errorStream
