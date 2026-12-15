@@ -314,8 +314,8 @@ your app calls `initialize`, without calling `setLogLevel`. A level your app set
 before or after `initialize`.
 
 Turn logging on only in your app's own debug build. Records go to logcat, under tags that start with `Payabli`.
-Logcat shows info records and above by default; to see debug records, also lower the tag's level, for example
-`adb shell setprop log.tag.PayabliNetwork DEBUG`. `LogLevel.NONE` turns the SDK's logs off. It doesn't turn off
+The SDK writes a record only when the tag's platform log level allows it, which by default is info and above.
+To see debug records, also lower the tag's level, for example `adb shell setprop log.tag.PayabliNetwork DEBUG`. `LogLevel.NONE` turns the SDK's logs off. It doesn't turn off
 telemetry, the events described under [Privacy and data collection](#privacy-and-data-collection).
 
 ## Take a payment
