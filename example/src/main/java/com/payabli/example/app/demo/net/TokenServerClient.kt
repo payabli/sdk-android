@@ -5,7 +5,6 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -21,8 +20,8 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executor
+import java.util.concurrent.ScheduledExecutorService
 import kotlin.coroutines.resume
 
 /**
@@ -38,6 +37,10 @@ class TokenServerClient(
     private val target: TokenServerTarget,
     /** The socket work moves off the caller's thread. A test substitutes its own. */
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    /** Times a cancelled exchange's repeated hang-ups. A test substitutes its own. */
+    private val hangUpTimer: ScheduledExecutorService = ExchangeHangUp.TIMER,
+    /** Runs each hang-up, off [ioDispatcher], whose threads the blocked exchanges may all be holding. */
+    private val hangUpRunner: Executor = ExchangeHangUp.RUNNER,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -180,16 +183,14 @@ class TokenServerClient(
         configure: HttpURLConnection.() -> Unit,
         exchange: (HttpURLConnection) -> T,
     ): T {
-        val hangUpLock = Any()
-        val hangUp = { synchronized(hangUpLock) { disconnect() } }
-        val ended = CountDownLatch(1)
+        val hangUp = ExchangeHangUp(this::disconnect)
         val outcome =
             withTimeoutOrNull(deadline.budgetMillis) {
                 suspendCancellableCoroutine { continuation ->
                     // Armed before connecting, so a platform whose disconnect stops a connect in progress does not
                     // wait for it. Run off the cancelling thread, which is the main thread when a screen goes away.
                     continuation.invokeOnCancellation {
-                        ioDispatcher.asExecutor().execute { hangUpUntilEnded(hangUp, ended, deadline) }
+                        hangUp.afterCancel(hangUpTimer, hangUpRunner, ExchangeHangUp.capFor(deadline.budgetMillis))
                     }
                     val result =
                         runCatching {
@@ -200,8 +201,7 @@ class TokenServerClient(
                             continuation.throwIfGone()
                             exchange(this@exchangeCancellably)
                         }
-                    ended.countDown()
-                    hangUp()
+                    hangUp.end()
                     // A value, so a failure reaches the caller as thrown. After a cancellation the resume is dropped.
                     continuation.resume(result)
                 }
@@ -212,27 +212,6 @@ class TokenServerClient(
             throw deadline.expired()
         }
         return outcome.getOrThrow()
-    }
-
-    /**
-     * Disconnects until the exchange ends. A write after a disconnect opens the connection again, so one disconnect
-     * can miss a read that a slow server keeps alive.
-     *
-     * @param hangUp disconnects the exchange's connection.
-     * @param ended counted down once the exchange has returned.
-     * @param deadline bounds this by the clock, at [HANG_UP_BUDGETS] budgets: a reopened connect can stall a whole
-     *   connect timeout between disconnects.
-     */
-    internal fun hangUpUntilEnded(
-        hangUp: () -> Unit,
-        ended: CountDownLatch,
-        deadline: Deadline,
-    ) {
-        val stopsAt = System.nanoTime() + deadline.budgetMillis * HANG_UP_BUDGETS * NANOS_PER_MILLI
-        do {
-            hangUp()
-            if (ended.await(HANG_UP_RETRY_MILLIS, TimeUnit.MILLISECONDS)) return
-        } while (System.nanoTime() - stopsAt < 0)
     }
 
     /** Throws a cancellation once the caller has gone, so nothing more is sent for it. */
@@ -362,12 +341,6 @@ class TokenServerClient(
 
     private companion object {
         const val TIMEOUT_MILLIS = 5_000
-
-        /** How often a hang-up is repeated while the exchange it ends is still running. */
-        const val HANG_UP_RETRY_MILLIS = 50L
-
-        /** How many budgets a cancelled exchange gets to end, each reopened connect costing at most its timeout. */
-        const val HANG_UP_BUDGETS = 4L
         const val REQUEST_DEADLINE_MILLIS = 2L * TIMEOUT_MILLIS
         const val MILLIS_PER_SECOND = 1_000L
         const val NANOS_PER_MILLI = 1_000_000L

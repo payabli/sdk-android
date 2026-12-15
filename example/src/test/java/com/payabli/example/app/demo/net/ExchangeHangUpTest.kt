@@ -1,0 +1,134 @@
+package com.payabli.example.app.demo.net
+
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
+
+/** The repeated hang-up a cancelled exchange gets, timed apart from the threads that run it. */
+class ExchangeHangUpTest {
+    /** One thread, as the shared timer has, so a hang-up that ran on it would hold back every other. */
+    private val timer = ScheduledThreadPoolExecutor(1)
+
+    @After
+    fun stopTimer() {
+        timer.shutdownNow()
+    }
+
+    @Test
+    fun `the hang-up goes on past one budget while the exchange is still running`() {
+        val started = System.nanoTime()
+        val lastHangUp = AtomicLong()
+        val hangUp = ExchangeHangUp { lastHangUp.set(System.nanoTime() - started) }
+        // Ends as an exchange whose reopened connects each stall for their own timeout would.
+        val ending =
+            thread(isDaemon = true) {
+                Thread.sleep(SHORT_BUDGET_MILLIS * 5 / 2)
+                hangUp.end()
+            }
+
+        val cap = ExchangeHangUp.capFor(SHORT_BUDGET_MILLIS)
+        hangUp.afterCancel(timer, ExchangeHangUp.RUNNER, cap, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
+        ending.join()
+
+        assertTrue(
+            "the hang-up stopped while the exchange still ran",
+            lastHangUp.get() >= TimeUnit.MILLISECONDS.toNanos(SHORT_BUDGET_MILLIS * 2),
+        )
+    }
+
+    @Test
+    fun `the hang-up stops at its cap when the exchange never ends`() {
+        val hangUps = AtomicInteger()
+        val hangUp = ExchangeHangUp { hangUps.incrementAndGet() }
+
+        hangUp.afterCancel(timer, ExchangeHangUp.RUNNER, SHORT_BUDGET_MILLIS, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
+        Thread.sleep(SHORT_BUDGET_MILLIS + SETTLE_MILLIS)
+        val atCap = hangUps.get()
+        Thread.sleep(SHORT_GAP_MILLIS * 6)
+
+        assertTrue("the hang-up never repeated", atCap >= 2)
+        assertEquals("the hang-up outlived its cap", atCap, hangUps.get())
+    }
+
+    @Test
+    fun `no hang-up follows the end of the exchange`() {
+        val hangUps = AtomicInteger()
+        val hangUp = ExchangeHangUp { hangUps.incrementAndGet() }
+
+        hangUp.afterCancel(timer, ExchangeHangUp.RUNNER, SHORT_BUDGET_MILLIS * 4, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
+        Thread.sleep(SHORT_GAP_MILLIS * 3)
+        hangUp.end()
+        val atEnd = hangUps.get()
+        Thread.sleep(SHORT_GAP_MILLIS * 6)
+
+        assertEquals("a hang-up ran after the exchange ended", atEnd, hangUps.get())
+        assertEquals("a hang-up is still scheduled after the exchange ended", 0, timer.queue.size)
+    }
+
+    @Test
+    fun `two cancelled exchanges on a one-thread timer each go on hanging up while one disconnect blocks`() {
+        val unblock = CountDownLatch(1)
+        val slow = ExchangeHangUp { unblock.await(BOUND_MILLIS, TimeUnit.MILLISECONDS) }
+        val quickHangUps = AtomicInteger()
+        val quick = ExchangeHangUp { quickHangUps.incrementAndGet() }
+
+        try {
+            slow.afterCancel(timer, ExchangeHangUp.RUNNER, BOUND_MILLIS, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
+            quick.afterCancel(timer, ExchangeHangUp.RUNNER, BOUND_MILLIS, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
+            Thread.sleep(SHORT_GAP_MILLIS * 10)
+
+            assertTrue("one blocked disconnect held back the other exchange", quickHangUps.get() >= 4)
+        } finally {
+            unblock.countDown()
+            slow.end()
+            quick.end()
+        }
+    }
+
+    @Test
+    fun `a disconnect that throws reaches no thread, and the hang-ups go on`() {
+        val attempts = AtomicInteger()
+        val escaped = Collections.synchronizedList(mutableListOf<Throwable>())
+        // Fails a hang-up the way a worker thread would, so a throw that is not caught is recorded.
+        val runner =
+            Executor { task ->
+                thread(isDaemon = true) {
+                    try {
+                        task.run()
+                    } catch (e: Throwable) {
+                        escaped += e
+                    }
+                }
+            }
+        val hangUp =
+            ExchangeHangUp {
+                attempts.incrementAndGet()
+                throw NullPointerException("the reading thread cleared the connection")
+            }
+
+        hangUp.afterCancel(timer, runner, SHORT_BUDGET_MILLIS, SHORT_GAP_MILLIS, SHORT_GAP_MILLIS)
+        Thread.sleep(SHORT_GAP_MILLIS * 6)
+        hangUp.end()
+
+        assertEquals("a failed disconnect escaped", emptyList<Throwable>(), escaped.toList())
+        assertTrue("one failed disconnect stopped the rest", attempts.get() >= 3)
+    }
+
+    private companion object {
+        const val SHORT_BUDGET_MILLIS = 400L
+        const val SHORT_GAP_MILLIS = 20L
+        const val BOUND_MILLIS = 3_000L
+
+        /** Long enough for a hang-up scheduled just before the cap to have run and returned. */
+        const val SETTLE_MILLIS = 200L
+    }
+}
