@@ -527,6 +527,35 @@ internal suspend fun assertACancelledCallLeavesAConcurrentCallAlone() {
     }
 }
 
+/**
+ * A hang-up that lands after a call's body was read, before the exchange ends, leaves the pool working. The control
+ * asserts the second call reused the first socket, so the third call is the one that meets a disconnected one.
+ */
+internal suspend fun assertALateHangUpLeavesPooledConnectionsWorking() {
+    LoopbackServer().keepAlive().use { server ->
+        server.respondWith(200, """{"ok":true}""")
+        val opened = CopyOnWriteArrayList<HttpURLConnection>()
+        val transport =
+            PayabliService.createWithConnections(
+                server.baseUrl,
+                connections = { url -> (url.openConnection() as HttpURLConnection).also { opened += it } },
+                dispatcher = Dispatchers.IO,
+                callTimeout = 5_000.milliseconds,
+                logger = DefaultSdkLogger(LogCategory.NETWORK, RecordingLogSink()),
+            )
+
+        transport.execute(get())
+        transport.execute(get())
+        assertEquals("sockets accepted for two calls, so the second reused the first", 1, server.accepted)
+        repeat(3) { opened.last().disconnect() }
+        val third = transport.execute(get())
+
+        assertEquals(200, third.statusCode)
+        assertEquals("""{"ok":true}""", third.bodyAsText())
+        assertEquals("requests the server answered", 3, server.recorded.size)
+    }
+}
+
 /** A cancelled call leaves the transport working: the next call on it completes. */
 internal suspend fun assertTheNextCallSucceedsAfterACancelledOne() {
     LoopbackServer().use { server ->

@@ -206,6 +206,13 @@ public class LoopbackServer : AutoCloseable {
      * Sends the status line, the headers and the first [afterBytes] of the body at once, then waits [millis] before
      * the rest. Below the client's read timeout, so only a teardown of the socket can end the wait early.
      */
+
+    /** Keeps each connection open after its response, so the client can pool and reuse it. */
+    fun keepAlive(): LoopbackServer = apply { keepAlive = true }
+
+    @Volatile
+    private var keepAlive = false
+
     fun stallMidBody(
         afterBytes: Int,
         millis: Long,
@@ -263,20 +270,24 @@ public class LoopbackServer : AutoCloseable {
             acceptedCount.incrementAndGet()
             try {
                 connection.soTimeout = READ_TIMEOUT_MILLIS
-                val request =
-                    readRequest(BufferedInputStream(CountingInputStream(connection.getInputStream(), receivedBytes)))
+                val input = BufferedInputStream(CountingInputStream(connection.getInputStream(), receivedBytes))
+                var request = readRequest(input)
                 if (request == null) closesBeforeRequest += System.nanoTime()
-                if (request != null) {
+                while (request != null) {
                     // Index before appending, so the first request reads entry 0.
                     val answer = responseFor(requests.size, request)
                     requests += request
                     // Recorded before stalling, so a test can assert the request arrived even when the
                     // client gave up waiting for its response.
                     if (stallMillis > 0) Thread.sleep(stallMillis)
-                    val encoded = answer.encode(compressResponses)
+                    val encoded = answer.encode(compressResponses, keepAlive)
                     lastResponseBodyBytes = encoded.bodyBytes
                     write(connection.getOutputStream(), encoded)
-                    connection.shutdownOutput()
+                    if (!keepAlive) {
+                        connection.shutdownOutput()
+                        break
+                    }
+                    request = runCatching { readRequest(input) }.getOrNull()
                 }
             } catch (_: EOFException) {
                 closesBeforeRequest += System.nanoTime()
@@ -381,7 +392,10 @@ public class LoopbackServer : AutoCloseable {
             val bodyBytes: Int,
         )
 
-        fun encode(compress: Boolean): Encoded {
+        fun encode(
+            compress: Boolean,
+            keepAlive: Boolean = false,
+        ): Encoded {
             val payload = if (compress) gzip(body) else body
             val head =
                 buildString {
@@ -392,8 +406,9 @@ public class LoopbackServer : AutoCloseable {
                     // The compressed length, as a real server sends: a client that decompresses transparently
                     // must not trust this as the size of what it hands back.
                     append("Content-Length: ").append(payload.size).append(CRLF)
-                    // Closed after every response, so the client must not return this socket to its pool.
-                    append("Connection: close").append(CRLF).append(CRLF)
+                    // Closed after every response unless kept alive, so the client pools the socket only then.
+                    if (!keepAlive) append("Connection: close").append(CRLF)
+                    append(CRLF)
                 }.toByteArray(Charsets.ISO_8859_1)
             return Encoded(head + payload, payload.size)
         }
