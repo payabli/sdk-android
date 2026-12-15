@@ -197,8 +197,8 @@ private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord
 private const val REVERSAL_ATTEMPTS = 3
 
 /**
- * How long one cancel may run. The reader's own timeouts restart on every byte that arrives, so they do not
- * bound a slow answer, and this is what keeps a reversal the caller cannot leave from running forever.
+ * How long one cancel may run. The reader's own timeouts restart on every byte, so they do not bound a slow answer.
+ * Its cancel suspends rather than blocking a thread, so passing this deadline also closes the request it has open.
  */
 private val CANCEL_DEADLINE = 10.seconds
 
