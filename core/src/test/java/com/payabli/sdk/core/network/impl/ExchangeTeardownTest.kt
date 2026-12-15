@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -286,6 +287,43 @@ class ExchangeTeardownTest {
             scheduled.incrementAndGet()
             return super.schedule(command, delay, unit)
         }
+    }
+
+    @Test
+    fun `the wait between hang-ups doubles up to its ceiling`() {
+        val delays = CopyOnWriteArrayList<Long>()
+        val recording =
+            object : ScheduledThreadPoolExecutor(1) {
+                override fun schedule(
+                    command: Runnable,
+                    delay: Long,
+                    unit: TimeUnit,
+                ): ScheduledFuture<*> {
+                    delays += unit.toMillis(delay)
+                    return super.schedule(command, delay, unit)
+                }
+            }
+        try {
+            teardown.afterCancel(
+                recording,
+                runner,
+                cap = 10.seconds,
+                firstGap = 10.milliseconds,
+                maxGap = 40.milliseconds,
+            )
+            awaitUntil(3_000) { delays.size >= 5 }
+        } finally {
+            teardown.end(failed = false)
+            recording.shutdownNow()
+        }
+
+        assertEquals(listOf(10L, 20L, 40L, 40L, 40L), delays.take(5))
+    }
+
+    @Test
+    fun `the repeats run for four whole-call budgets, never less than the socket timeouts`() {
+        assertEquals(40.seconds, ExchangeTeardown.capFor(10.seconds, 25.seconds))
+        assertEquals(25.seconds, ExchangeTeardown.capFor(1.seconds, 25.seconds))
     }
 
     @Test

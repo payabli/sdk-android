@@ -23,7 +23,7 @@ import kotlin.time.Duration.Companion.seconds
  * so one disconnect can miss the connection a blocked read is waiting on.
  *
  * @property disconnect disconnects the exchange's connection.
- * @property logger where a failed disconnect and a hang-up that reached its cap are reported.
+ * @property logger where a failed disconnect, a refused runner and a hang-up that reached its cap are reported.
  */
 internal class ExchangeTeardown(
     private val disconnect: () -> Unit,
@@ -147,6 +147,18 @@ internal class ExchangeTeardown(
 
         /** Whole-call budgets the repeats may run for, so steps a disconnect cannot stop still end inside it. */
         internal const val CAP_BUDGETS: Int = 4
+
+        /**
+         * How long the repeats may run for one exchange.
+         *
+         * @param callTimeout the whole-call budget.
+         * @param socketTimeouts the connect and read timeouts together.
+         * @return [CAP_BUDGETS] whole-call budgets, and never less than [socketTimeouts].
+         */
+        internal fun capFor(
+            callTimeout: Duration,
+            socketTimeouts: Duration,
+        ): Duration = maxOf(callTimeout * CAP_BUDGETS, socketTimeouts)
 
         /** One daemon thread that times every exchange's waits, and ends when none is pending. */
         internal val TIMER: ScheduledExecutorService by lazy {

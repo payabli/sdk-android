@@ -91,7 +91,7 @@ internal class PayabliService private constructor(
 
     /** How long the hang-ups after a cancel go on, generous because a name lookup is a step no disconnect ends. */
     private val hangUpCap: Duration =
-        maxOf(callTimeout * ExchangeTeardown.CAP_BUDGETS, (connectTimeoutMillis + readTimeoutMillis).milliseconds)
+        ExchangeTeardown.capFor(callTimeout, (connectTimeoutMillis + readTimeoutMillis).milliseconds)
 
     override suspend fun execute(request: PayabliRequest): PayabliResponse =
         withContext(dispatcher) {
@@ -370,7 +370,7 @@ internal class PayabliService private constructor(
         val buffer = ByteArray(READ_CHUNK_BYTES)
         var total = 0L
         while (true) {
-            // A disconnect can wait on the reader's own stream lock, so the loop checks for itself between reads.
+            // On the JVM a disconnect can wait on the reader's stream lock, so the loop checks between reads.
             throwIfCancelled(continuation)
             val read = stream.read(buffer)
             if (read < 0) break
