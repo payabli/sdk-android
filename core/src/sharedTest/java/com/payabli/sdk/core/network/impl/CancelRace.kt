@@ -528,33 +528,53 @@ internal suspend fun assertACancelledCallLeavesAConcurrentCallAlone() {
 }
 
 /**
- * A hang-up that lands after a call's body was read, before the exchange ends, leaves the pool working. The control
- * asserts the second call reused the first socket, so the third call is the one that meets a disconnected one.
+ * A cancel at the end of a body, before its stream closes, hangs up a connection the pool is about to keep. The next
+ * call still succeeds, on that socket or a new one. The first two calls share one socket, so the pool is in play.
  */
-internal suspend fun assertALateHangUpLeavesPooledConnectionsWorking() {
-    LoopbackServer().keepAlive().use { server ->
+internal suspend fun assertAHangUpAtTheEndOfTheBodyLeavesTheNextCallWorking() {
+    LoopbackServer().keepAlive(responses = 3).use { server ->
         server.respondWith(200, """{"ok":true}""")
-        val opened = CopyOnWriteArrayList<HttpURLConnection>()
+        val opened = CopyOnWriteArrayList<OrderedConnection>()
+        val call = AtomicReference<Job>()
         val transport =
             PayabliService.createWithConnections(
                 server.baseUrl,
-                connections = { url -> (url.openConnection() as HttpURLConnection).also { opened += it } },
+                connections = { url -> endOfBodyCancel(url, opened, call) },
                 dispatcher = Dispatchers.IO,
                 callTimeout = 5_000.milliseconds,
                 logger = DefaultSdkLogger(LogCategory.NETWORK, RecordingLogSink()),
             )
 
         transport.execute(get())
-        transport.execute(get())
-        assertEquals("sockets accepted for two calls, so the second reused the first", 1, server.accepted)
-        repeat(3) { opened.last().disconnect() }
+        coroutineScope {
+            val second =
+                launch(Dispatchers.IO, start = CoroutineStart.LAZY) { runCatching { transport.execute(get()) } }
+            call.set(second)
+            second.start()
+        }
+        val acceptedForTwo = server.accepted
+        val hangUps = opened[1].disconnects.size
         val third = transport.execute(get())
 
+        assertEquals("sockets accepted for the first two calls", 1, acceptedForTwo)
+        assertTrue("the cancel's hang-up never reached the second call's connection", hangUps >= 1)
         assertEquals(200, third.statusCode)
         assertEquals("""{"ok":true}""", third.bodyAsText())
         assertEquals("requests the server answered", 3, server.recorded.size)
     }
 }
+
+private fun endOfBodyCancel(
+    url: URL,
+    opened: MutableList<OrderedConnection>,
+    call: AtomicReference<Job>,
+): OrderedConnection =
+    OrderedConnection(url.openConnection() as HttpURLConnection, Step.CONNECT) {}.also { connection ->
+        if (opened.size == 1) {
+            connection.onEndOfBody = { thread(name = "race-canceller") { call.get().cancel() }.join(WAIT_MILLIS) }
+        }
+        opened += connection
+    }
 
 /** A cancelled call leaves the transport working: the next call on it completes. */
 internal suspend fun assertTheNextCallSucceedsAfterACancelledOne() {

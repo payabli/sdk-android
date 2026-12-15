@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -202,11 +203,17 @@ public class LoopbackServer : AutoCloseable {
      */
     fun dribbleBodyAfterHead(gapMillis: Long): LoopbackServer = pace(gapMillis, bodyOnly = true, stall = null)
 
-    /** Keeps each connection open after its response, so the client can pool and reuse it. */
-    fun keepAlive(): LoopbackServer = apply { keepAlive = true }
+    /**
+     * Keeps each connection open after its response, for [responses] responses in all, then closes, so nothing stays
+     * pooled after the test. One connection is served at a time, so a second one waits until the first closes.
+     */
+    fun keepAlive(responses: Int): LoopbackServer = apply { keepAliveResponses = responses }
 
     @Volatile
-    private var keepAlive = false
+    private var keepAliveResponses = 0
+
+    @Volatile
+    private var current: Socket? = null
 
     /**
      * Sends the status line, the headers and the first [afterBytes] of the body at once, then waits [millis] before
@@ -251,6 +258,7 @@ public class LoopbackServer : AutoCloseable {
 
     override fun close() {
         socket.close()
+        runCatching { current?.close() }
         // Wakes a paced or stalled response, so the worker ends here rather than writing into the next test.
         worker.interrupt()
         worker.join(SHUTDOWN_TIMEOUT_MILLIS)
@@ -268,6 +276,7 @@ public class LoopbackServer : AutoCloseable {
                     return // close() was called, which is the only way this thread ends
                 }
             acceptedCount.incrementAndGet()
+            current = connection
             try {
                 connection.soTimeout = READ_TIMEOUT_MILLIS
                 val input = BufferedInputStream(CountingInputStream(connection.getInputStream(), receivedBytes))
@@ -275,19 +284,21 @@ public class LoopbackServer : AutoCloseable {
                 if (request == null) closesBeforeRequest += System.nanoTime()
                 while (request != null) {
                     // Index before appending, so the first request reads entry 0.
-                    val answer = responseFor(requests.size, request)
+                    val index = requests.size
+                    val keep = index < keepAliveResponses - 1
+                    val answer = responseFor(index, request)
                     requests += request
                     // Recorded before stalling, so a test can assert the request arrived even when the
                     // client gave up waiting for its response.
                     if (stallMillis > 0) Thread.sleep(stallMillis)
-                    val encoded = answer.encode(compressResponses, keepAlive)
+                    val encoded = answer.encode(compressResponses, keep)
                     lastResponseBodyBytes = encoded.bodyBytes
                     write(connection.getOutputStream(), encoded)
-                    if (!keepAlive) {
+                    if (!keep) {
                         connection.shutdownOutput()
                         break
                     }
-                    request = runCatching { readRequest(input) }.getOrNull()
+                    request = readRequest(input)
                 }
             } catch (_: EOFException) {
                 closesBeforeRequest += System.nanoTime()

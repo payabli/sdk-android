@@ -14,8 +14,8 @@ import kotlin.time.Duration.Companion.minutes
 @RunWith(AndroidJUnit4::class)
 class PayabliServiceCancelRaceInstrumentedTest {
     @Test
-    fun aLateHangUpLeavesPooledConnectionsWorking() =
-        runTest(timeout = RACE_TIMEOUT) { assertALateHangUpLeavesPooledConnectionsWorking() }
+    fun aHangUpAtTheEndOfTheBodyLeavesTheNextCallWorking() =
+        runTest(timeout = RACE_TIMEOUT) { assertAHangUpAtTheEndOfTheBodyLeavesTheNextCallWorking() }
 
     @Test
     fun aGetCancelledBeforeItsConnectionOpensSendsNothingAndEnds() =

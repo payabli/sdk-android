@@ -1,5 +1,6 @@
 package com.payabli.sdk.core.network.impl
 
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
@@ -66,9 +67,26 @@ internal class OrderedConnection(
         return delegate.responseCode
     }
 
+    /** Runs once when the body's last byte has been read, before the stream is closed. */
+    @Volatile
+    var onEndOfBody: ((OrderedConnection) -> Unit)? = null
+
     override fun getInputStream(): InputStream {
         before(Step.RESPONSE_CODE)
-        return delegate.inputStream
+        val stream = delegate.inputStream
+        return object : FilterInputStream(stream) {
+            override fun read(
+                b: ByteArray,
+                off: Int,
+                len: Int,
+            ): Int = super.read(b, off, len).also { if (it < 0) endOfBody() }
+
+            override fun read(): Int = super.read().also { if (it < 0) endOfBody() }
+        }
+    }
+
+    private fun endOfBody() {
+        onEndOfBody?.also { onEndOfBody = null }?.invoke(this)
     }
 
     override fun getErrorStream(): InputStream? = delegate.errorStream

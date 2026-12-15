@@ -11,8 +11,8 @@ import kotlin.time.Duration.Companion.minutes
  */
 class PayabliServiceCancelRaceTest {
     @Test
-    fun `a late hang-up leaves pooled connections working`() =
-        runTest(timeout = RACE_TIMEOUT) { assertALateHangUpLeavesPooledConnectionsWorking() }
+    fun `a hang-up at the end of the body leaves the next call working`() =
+        runTest(timeout = RACE_TIMEOUT) { assertAHangUpAtTheEndOfTheBodyLeavesTheNextCallWorking() }
 
     @Test
     fun `a GET cancelled before its connection opens sends nothing and ends`() =
