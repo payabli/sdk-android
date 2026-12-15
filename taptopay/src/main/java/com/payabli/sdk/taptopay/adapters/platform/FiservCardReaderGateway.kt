@@ -121,7 +121,8 @@ private object FiservReaderCalls : ReaderCalls {
 }
 
 /**
- * Reads a card for [request] through [calls], cancelling the sale when its processor request timed out.
+ * Reads a card for [request] through [calls], cancelling the sale when its processor request timed out or its
+ * stream was reset.
  *
  * @param request the sale and the ids it is sent with.
  * @param calls the reader's processor calls.
@@ -215,7 +216,10 @@ private class Answered(
 private fun String?.namesATimeout(): Boolean =
     this == "timeout" || this?.contains("timed out", ignoreCase = true) == true
 
-/** Whether a vendor internal failure's text says the connection was reset after its request was sent. */
+/**
+ * Whether a vendor internal failure's text says the processor request's stream was reset. The text does not say
+ * whether the request arrived, and a cancel for one that did not is refused.
+ */
 private fun String?.namesALostConnection(): Boolean = this?.startsWith("stream was reset") == true
 
 /** The sale a cancel reverses, named by the ids the charge was sent with. Internal so a test can read them. */

@@ -675,7 +675,7 @@ class TapToPayChargeRunnerTest {
     )
 
     @Test
-    fun `a timed-out sale is reversed through the reader and the host is told what the reversal ended in`() =
+    fun `a timed-out or reset sale is reversed through the reader and the host is told what the reversal ended in`() =
         runTest(timeout = TEST_TIMEOUT) {
             val cases =
                 listOf(

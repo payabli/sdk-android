@@ -17,7 +17,7 @@ import java.math.BigDecimal
 /** The text the pinned vendor version reports for a request whose answer did not arrive in time. */
 internal const val TIMED_OUT = "timeout"
 
-/** What the same version reports for a connection the far end reset. */
+/** What the same version reports for a stream the far end reset. */
 internal const val DROPPED = "stream was reset: INTERNAL_ERROR"
 
 /** What the same version reports for a payer cancelling the tap, which fails before any processor request. */
