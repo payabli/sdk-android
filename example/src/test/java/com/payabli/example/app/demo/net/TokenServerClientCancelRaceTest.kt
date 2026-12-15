@@ -89,6 +89,7 @@ class TokenServerClientCancelRaceTest {
             }
 
         assertTrue("the cancellation's hang-up never closed the first connection", hungUpFirst)
+        assertTrue("the exchange never opened the connection again", accepted.get() >= 2)
         assertNotNull("the cancelled exchange outlived the cancellation", ended)
     }
 
