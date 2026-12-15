@@ -37,6 +37,7 @@ class TokenServerClientCancelRaceTest {
     fun `an exchange cancelled before it writes ends, however slowly the server answers a connection it opens again`() {
         val release = CountDownLatch(1)
         val firstClosed = CountDownLatch(1)
+        val hangUpReturned = CountDownLatch(1)
         val accepted = AtomicInteger()
         val listener = ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))
         val serving =
@@ -50,10 +51,12 @@ class TokenServerClientCancelRaceTest {
                 }
             }
         val client =
-            TokenServerClient(
-                TokenServerTarget("http://127.0.0.1:${listener.localPort}", TokenHostSource.Emulator),
-                ioDispatcher = Dispatchers.IO,
-            )
+            client(listener) { task ->
+                ExchangeHangUp.RUNNER.execute {
+                    task.run()
+                    hangUpReturned.countDown()
+                }
+            }
         val connection = URL("http://127.0.0.1:${listener.localPort}/").openConnection() as HttpURLConnection
 
         var hungUpFirst = false
@@ -75,8 +78,10 @@ class TokenServerClientCancelRaceTest {
                                 ) {
                                     // The caller goes away here, after the exchange's own check.
                                     runBlocking { self.await() }.cancel()
-                                    // Read after the call, since the exchange keeps what it throws once cancelled.
-                                    hungUpFirst = firstClosed.await(BOUND_MILLIS, TimeUnit.MILLISECONDS)
+                                    // Read after the call, since the exchange keeps what it throws once cancelled. The
+                                    // socket closes before disconnect() returns, and a write in between is not a reopen.
+                                    hungUpFirst = firstClosed.await(BOUND_MILLIS, TimeUnit.MILLISECONDS) &&
+                                        hangUpReturned.await(BOUND_MILLIS, TimeUnit.MILLISECONDS)
                                     it.outputStream.use { stream -> stream.write("{}".toByteArray()) }
                                     it.responseCode
                                 }
