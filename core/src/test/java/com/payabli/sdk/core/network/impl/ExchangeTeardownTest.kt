@@ -155,7 +155,8 @@ class ExchangeTeardownTest {
                 maxGap = 40.milliseconds,
             )
 
-            val repeated = awaitUntil(3_000) { disconnects.get() >= 4 }
+            // Several of the blocked exchange's gaps pass first, so a second hang-up thread has time to start.
+            val repeated = awaitUntil(3_000) { disconnects.get() >= 8 }
 
             assertTrue("the other exchange hung up ${disconnects.get()} times", repeated)
             assertEquals("the blocked exchange's hang-up threads at once", 1, mostRunning.get())
