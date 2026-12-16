@@ -562,10 +562,12 @@ internal suspend fun assertAHangUpAtTheEndOfTheBodyLeavesTheNextCallWorking() {
         val third = transport.execute(get())
 
         assertEquals("sockets accepted for the first two calls", 1, acceptedForTwo)
-        assertTrue("hang-ups before the body's stream closed", hangUpsBeforeClose.get() >= 1)
+        val hangUps = hangUpsBeforeClose.get()
+        assertTrue("expected a hang-up before the body's stream closed, saw $hangUps", hangUps >= 1)
+        val second = secondResult.get()
         assertTrue(
-            "the cancelled call returned its response",
-            secondResult.get()?.exceptionOrNull() is CancellationException,
+            "expected the cancelled call to throw a CancellationException, saw ${second?.exceptionOrNull() ?: second}",
+            second?.exceptionOrNull() is CancellationException,
         )
         assertEquals(200, third.statusCode)
         assertEquals("""{"ok":true}""", third.bodyAsText())
