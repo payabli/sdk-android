@@ -158,40 +158,45 @@ private fun ReaderCharge.saleDetails(): TransactionDetailsRequest =
  * @param charge sends the sale. A failure other than a timeout or a stream reset passes on unchanged.
  * @param cancel sends one cancel for the same sale.
  * @return the sale's record, or the cancel's when the sale was reversed.
- * @throws CardReaderFailure of kind [ReaderFailureKind.TIMED_OUT] when no cancel reversed the sale.
+ * @throws CardReaderFailure of kind [ReaderFailureKind.TIMED_OUT] when no cancel reversed a timed-out sale.
+ * @throws FSSDKInternalSDKException the reset itself when no cancel reversed a reset sale.
  */
 internal suspend fun reversingTimeout(
     charge: suspend () -> ChargeRecord,
     cancel: suspend () -> VoidResponse?,
 ): ChargeRecord {
-    try {
-        return charge()
-    } catch (internal: FSSDKInternalSDKException) {
-        if (!internal.additionalInfo.namesATimeout() && !internal.additionalInfo.namesALostConnection()) {
-            throw internal
+    val unreversed: Exception =
+        try {
+            return charge()
+        } catch (internal: FSSDKInternalSDKException) {
+            when {
+                internal.additionalInfo.namesATimeout() -> CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+                internal.additionalInfo.namesALostConnection() -> internal
+                else -> throw internal
+            }
         }
-    }
-    return withContext(NonCancellable) { reversing(cancel) }
+    return withContext(NonCancellable) { reversing(cancel) } ?: throw unreversed
 }
 
-private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord {
+/** @return the cancel's record, or null when no cancel reversed the sale. */
+private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord? {
     repeat(REVERSAL_ATTEMPTS) {
         val answer =
             try {
                 (withTimeoutOrNull(CANCEL_DEADLINE) { Answered(cancel()) } ?: return@repeat).response
             } catch (internal: FSSDKInternalSDKException) {
                 if (internal.additionalInfo.namesATimeout()) return@repeat
-                throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+                return null
             } catch (vendor: FiservTTPCardReaderException) {
-                throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+                return null
             }
         // The vendor hands back a refused cancel as an answer too, so only the state says it reversed the sale.
         if (answer != null && answer.gatewayResponse?.transactionState.equals("VOIDED", ignoreCase = true)) {
             return answer.toRecord()
         }
-        throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+        return null
     }
-    throw CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+    return null
 }
 
 private const val REVERSAL_ATTEMPTS = 3

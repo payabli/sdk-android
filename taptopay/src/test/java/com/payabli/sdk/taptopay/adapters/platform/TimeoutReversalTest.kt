@@ -1,6 +1,7 @@
 package com.payabli.sdk.taptopay.adapters.platform
 
 import com.fiserv.commercehub.ttp.provider.exception.FSSDKInternalSDKException
+import com.fiserv.commercehub.ttp.provider.model.VoidResponse
 import com.payabli.sdk.taptopay.adapters.CardReaderFailure
 import com.payabli.sdk.taptopay.adapters.ChargeRecord
 import com.payabli.sdk.taptopay.adapters.ReaderCharge
@@ -276,6 +277,23 @@ class TimeoutReversalTest {
 
             assertEquals("VOIDED", record.gatewayResponse?.transactionState)
             assertEquals(listOf(SentCall(BigDecimal("1.50"), "32-txn", "32-order")), calls.cancelsSent)
+        }
+
+    @Test
+    fun `a reset charge that no cancel reversed fails as the reset itself, not as a timeout`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val reset = FSSDKInternalSDKException(DROPPED)
+            val endings: List<suspend () -> VoidResponse?> =
+                listOf({ refused() }, { timesOut() }, { throw FSSDKInternalSDKException(PAYER_CANCELLED) })
+
+            for (ending in endings) {
+                val calls = FakeReaderCalls(sales = listOf { throw reset }, cancels = List(3) { ending })
+
+                val failure = failureOf { readingCard(charge, calls) } as CardReaderFailure
+
+                assertEquals(ReaderFailureKind.UNCLASSIFIED, failure.kind)
+                assertEquals(reset.code, failure.code)
+            }
         }
 
     @Test

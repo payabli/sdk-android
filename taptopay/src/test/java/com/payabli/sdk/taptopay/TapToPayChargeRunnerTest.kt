@@ -697,6 +697,13 @@ class TapToPayChargeRunnerTest {
                         true,
                     ),
                     Reversal(
+                        "a reset sale whose cancel is refused",
+                        { throw FSSDKInternalSDKException(DROPPED) },
+                        listOf { refused() },
+                        NOT_COMPLETED,
+                        false,
+                    ),
+                    Reversal(
                         "a sale failing for another reason",
                         { throw FSSDKInternalSDKException(PAYER_CANCELLED) },
                         emptyList(),
