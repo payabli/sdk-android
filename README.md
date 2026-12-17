@@ -306,6 +306,21 @@ Two kinds of 1002 leave the session usable:
 reinstalls; a factory reset gives it a new one, and on Android 8.0 and later so does a new app signing key. It
 is `null` when the platform gives no device identifier.
 
+### Diagnostic logs
+
+The SDK writes no logs until your app calls `PayabliSession.setLogLevel(level)`, which you can call before
+`PayabliSession.initialize`. The one exception is a debuggable build: there the SDK logs at `LogLevel.DEBUG` once
+your app calls `initialize`, without calling `setLogLevel`. A level your app sets always wins, whether it's set
+before or after `initialize`.
+
+Turn logging on only in your app's own debug build. Records go to logcat under six tags: `PayabliCore`,
+`PayabliAuth`, `PayabliNetwork`, `PayabliTokenization`, `PayabliTapToPay` and `PayabliTelemetry`. The SDK writes
+a record only when the tag's platform log level allows it, which by default is info and above. To see debug
+records, also lower the level of each tag you want, for example `adb shell setprop log.tag.PayabliNetwork DEBUG`.
+`LogLevel.NONE` turns the SDK's logs off. It doesn't turn off telemetry, the events described under
+[Privacy and data collection](#privacy-and-data-collection). The log level doesn't apply to the libraries the SDK
+uses, such as Google Play Integrity, which log under their own tags.
+
 ## Take a payment
 
 ### Card-not-present
