@@ -1,5 +1,7 @@
 package com.payabli.sdk.taptopay
 
+import com.fiserv.commercehub.ttp.provider.exception.FSSDKInternalSDKException
+import com.fiserv.commercehub.ttp.provider.model.VoidResponse
 import com.payabli.sdk.core.config.PayabliEnvironment
 import com.payabli.sdk.core.model.PayabliAttempt
 import com.payabli.sdk.core.model.PayabliErrorType
@@ -17,7 +19,17 @@ import com.payabli.sdk.core.telemetry.TelemetryProperty
 import com.payabli.sdk.core.telemetry.TelemetryRecorders
 import com.payabli.sdk.taptopay.adapters.CardReaderException
 import com.payabli.sdk.taptopay.adapters.CardReaderFailure
+import com.payabli.sdk.taptopay.adapters.FiservAndroidCardReader
 import com.payabli.sdk.taptopay.adapters.ReaderFailureKind
+import com.payabli.sdk.taptopay.adapters.eligibility
+import com.payabli.sdk.taptopay.adapters.platform.DROPPED
+import com.payabli.sdk.taptopay.adapters.platform.FakeReaderCalls
+import com.payabli.sdk.taptopay.adapters.platform.PAYER_CANCELLED
+import com.payabli.sdk.taptopay.adapters.platform.ReadingGateway
+import com.payabli.sdk.taptopay.adapters.platform.SentCall
+import com.payabli.sdk.taptopay.adapters.platform.refused
+import com.payabli.sdk.taptopay.adapters.platform.timesOut
+import com.payabli.sdk.taptopay.adapters.platform.voided
 import com.payabli.sdk.taptopay.enrollment.AttestedDevice
 import com.payabli.sdk.taptopay.enrollment.DeviceActivationException
 import com.payabli.sdk.taptopay.enrollment.ENTRY
@@ -38,6 +50,7 @@ import com.payabli.sdk.taptopay.network.declined
 import com.payabli.sdk.taptopay.network.fieldRefusal
 import com.payabli.sdk.taptopay.network.rejected
 import com.payabli.sdk.taptopay.provider.CardReadOutcome
+import com.payabli.sdk.taptopay.provider.TapToPayProvider
 import com.payabli.sdk.taptopay.provider.cardRead
 import com.payabli.sdk.taptopay.session.MINTED_KEY
 import com.payabli.sdk.taptopay.session.SessionFixture
@@ -71,6 +84,8 @@ import kotlin.time.Duration.Companion.seconds
 private val TEST_TIMEOUT = 5.seconds
 
 private const val TRANS_ID = "12-abc"
+private val OUTCOME_UNKNOWN = PayabliErrorType.PAYMENT_OUTCOME_UNKNOWN
+private val NOT_COMPLETED = PayabliErrorType.TAP_NOT_COMPLETED
 
 /** The codes that leave a processor's outcome open, and what each lands as. */
 private val OPEN_OUTCOMES = mapOf("E9060" to PayabliErrorType.UNKNOWN, "E9999" to PayabliErrorType.SERVER_ERROR)
@@ -211,12 +226,13 @@ class TapToPayChargeRunnerTest {
         environment: PayabliEnvironment = PayabliEnvironment.SANDBOX,
         contactlessEnabled: () -> Boolean = { true },
         entry: String = ENTRY,
+        reader: TapToPayProvider = fixture.reader,
     ) = TapToPayChargeRunner(
         entry = entry,
         environment = environment,
         coordinator = fixture.coordinator,
         manager = fixture.manager,
-        reader = fixture.reader,
+        reader = reader,
         contactlessEnabled = contactlessEnabled,
         client = TTPTransactionClient(fixture.enrollment.transport, fixture.enrollment.logger),
         store = fixture.enrollment.store,
@@ -647,6 +663,82 @@ class TapToPayChargeRunnerTest {
             assertTrue(unknown.cause.toString(), unknown.cause is TTPTransactionException.OutcomeUnknown)
             assertEquals("an unknown outcome was reported as settled", TapToPayCapture.UNKNOWN, unknown.capture)
             assertEquals("the retry named a second attempt", "$MINTED_KEY-1", fixture.keySent(1))
+        }
+
+    /** One way a timed-out sale's reversal can end, and what the host is told. */
+    private class Reversal(
+        val name: String,
+        val sale: suspend () -> com.payabli.sdk.taptopay.adapters.ChargeRecord,
+        val cancels: List<suspend () -> VoidResponse?>,
+        val type: PayabliErrorType,
+        val reversed: Boolean,
+    )
+
+    @Test
+    fun `a timed-out or reset sale is reversed through the reader and the host is told what the reversal ended in`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val cases =
+                listOf(
+                    Reversal("first cancel voided", { timesOut() }, listOf { voided() }, OUTCOME_UNKNOWN, true),
+                    Reversal(
+                        "two cancel timeouts, then voided",
+                        { timesOut() },
+                        listOf({ timesOut() }, { timesOut() }, { voided() }),
+                        OUTCOME_UNKNOWN,
+                        true,
+                    ),
+                    Reversal("three cancel timeouts", { timesOut() }, List(3) { { timesOut() } }, NOT_COMPLETED, false),
+                    Reversal("a refused cancel", { timesOut() }, listOf { refused() }, NOT_COMPLETED, false),
+                    Reversal(
+                        "a sale whose connection was reset",
+                        { throw FSSDKInternalSDKException(DROPPED) },
+                        listOf { voided() },
+                        OUTCOME_UNKNOWN,
+                        true,
+                    ),
+                    Reversal(
+                        "a reset sale whose cancel is refused",
+                        { throw FSSDKInternalSDKException(DROPPED) },
+                        listOf { refused() },
+                        NOT_COMPLETED,
+                        false,
+                    ),
+                    Reversal(
+                        "a sale failing for another reason",
+                        { throw FSSDKInternalSDKException(PAYER_CANCELLED) },
+                        emptyList(),
+                        NOT_COMPLETED,
+                        false,
+                    ),
+                )
+            for (case in cases) {
+                ChargeKeyStore.forgetHeld()
+                val fixture = readyFixture(updates = 2, opens = 2)
+                val calls = FakeReaderCalls(sales = listOf(case.sale), cancels = case.cancels)
+                val reader = FiservAndroidCardReader(ReadingGateway(calls), eligibility())
+
+                val failure =
+                    runCatching {
+                        runnerOver(fixture, reader = reader).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                    }.exceptionOrNull() as TapToPayException
+                val closes = fixture.closesSentTo(UPDATE)
+                runCatching {
+                    runnerOver(fixture, reader = reader)
+                        .charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry)
+                }
+
+                val sent = SentCall(BigDecimal("12.34"), TRANS_ID, TRANS_ID)
+                assertEquals(case.name, List(case.cancels.size) { sent }, calls.cancelsSent)
+                assertEquals("${case.name}: the payment was not closed exactly once", 1, closes.size)
+                assertEquals(
+                    "${case.name}: whether the close carried a reversal",
+                    case.reversed,
+                    closes.single()!!.contains("VOIDED"),
+                )
+                assertEquals(case.name, case.type, failure.type)
+                assertEquals(case.name, TapToPayCapture.UNKNOWN, failure.capture)
+                assertEquals("${case.name}: the retry named another attempt", "$MINTED_KEY-1", fixture.keySent(1))
+            }
         }
 
     @Test
