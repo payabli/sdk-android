@@ -17,6 +17,7 @@ import com.payabli.sdk.core.network.PayabliV2Envelope
 import com.payabli.sdk.payin.client.FakePayInTransport
 import com.payabli.sdk.payin.client.MoneyInClient
 import com.payabli.sdk.payin.client.TEST_ACCOUNT
+import com.payabli.sdk.payin.client.TEST_EXPIRY
 import com.payabli.sdk.payin.client.TEST_EXPIRY_WIRE
 import com.payabli.sdk.payin.client.TEST_PAN
 import com.payabli.sdk.payin.client.TEST_SECURITY_CODE
@@ -28,11 +29,14 @@ import com.payabli.sdk.payin.form.PayInFormValues
 import com.payabli.sdk.payin.form.PayInMethodType
 import com.payabli.sdk.payin.model.PayInAccountHolderType
 import com.payabli.sdk.payin.model.PayInAuthorizedRequest
+import com.payabli.sdk.payin.model.PayInCardData
 import com.payabli.sdk.payin.model.PayInException
+import com.payabli.sdk.payin.model.PayInInstrument
 import com.payabli.sdk.payin.model.PayInPaymentDetails
 import com.payabli.sdk.payin.model.PayInPaymentMethod
 import com.payabli.sdk.payin.model.PayInRequest
 import com.payabli.sdk.payin.model.PayInStoreOptions
+import com.payabli.sdk.payin.model.PayInStoreRequest
 import com.payabli.sdk.payin.model.PayInStoredMethodType
 import com.payabli.sdk.payin.model.PayInTransactionOptions
 import com.payabli.sdk.testutils.logging.RecordingSdkLogger
@@ -521,6 +525,42 @@ class PayInSubmissionTest {
             assertTrue("${failed(refused).cause}", failed(refused).cause is PayInException.InvalidInput)
             assertFalse(submission.sent(refused))
             assertNull("a request was handed over for a refused amount", transport.request)
+        }
+
+    /** A postal code that is not five digits is refused before the hand-off, on the form and on every headless call. */
+    @Test
+    fun `a short postal code is refused at the postal code field and never sent`() =
+        runTest(timeout = timeout) {
+            val shortZip =
+                PayInCardData(
+                    cardNumber = TEST_PAN,
+                    expiryMonth = TEST_EXPIRY.month,
+                    expiryYear = TEST_EXPIRY.year,
+                    securityCode = TEST_SECURITY_CODE,
+                    holderName = "Integration Test",
+                    postalCode = "2203",
+                )
+            val calls: Map<String, suspend (PayInSubmission) -> PayInSubmissionState?> =
+                mapOf(
+                    "submit" to { it.submit(TEST_ENTRY_POINT, captureOf(), cardForm(postalCode = "2203")) },
+                    "capture" to { it.capture(TEST_ENTRY_POINT, cardRequest(cardData = shortZip)) },
+                    "authorize" to { it.authorize(TEST_ENTRY_POINT, cardRequest(cardData = shortZip)) },
+                    "storeMethod" to
+                        { it.storeMethod(TEST_ENTRY_POINT, PayInStoreRequest(PayInInstrument.Card(shortZip))) },
+                )
+
+            calls.forEach { (call, send) ->
+                val transport = FakePayInTransport.answering(approved)
+                val submission = submissionOver(transport)
+
+                val refused = requireNotNull(send(submission)) { call }
+
+                val cause = failed(refused).cause
+                assertTrue("$call: $cause", cause is PayInException.InvalidInput)
+                assertEquals(call, "paymentMethod.cardzip", (cause as PayInException.InvalidInput).field)
+                assertFalse(call, submission.sent(refused))
+                assertEquals("$call reached the transport", 0, transport.count)
+            }
         }
 
     /**

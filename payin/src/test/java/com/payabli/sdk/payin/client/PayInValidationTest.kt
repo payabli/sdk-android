@@ -81,7 +81,13 @@ class PayInValidationTest {
                 "paymentMethod.cardHolder" to card(holderName = " "),
                 "paymentMethod.cardHolder" to card(holderName = "n".repeat(61)),
                 "paymentMethod.cardzip" to card(postalCode = ""),
-                "paymentMethod.cardzip" to card(postalCode = "1".repeat(13)),
+                "paymentMethod.cardzip" to card(postalCode = "   "),
+                "paymentMethod.cardzip" to card(postalCode = "\t\n"),
+                "paymentMethod.cardzip" to card(postalCode = "1234"),
+                "paymentMethod.cardzip" to card(postalCode = "123456"),
+                "paymentMethod.cardzip" to card(postalCode = "123456789"),
+                "paymentMethod.cardzip" to card(postalCode = "1234a"),
+                "paymentMethod.cardzip" to card(postalCode = "12345-6789"),
             )
 
         cases.forEach { (field, data) ->
@@ -466,17 +472,17 @@ class PayInValidationTest {
         assertNull(
             refusal {
                 PayInValidation.instrument(
-                    PayInInstrument.Card(card(postalCode = "  123456789012  ")),
+                    PayInInstrument.Card(card(postalCode = "  22039  ")),
                     PayInValidationOptions(),
                 )
             },
         )
-        // Still too long once trimmed, so still refused.
+        // Six digits once trimmed, so still refused.
         assertEquals(
             "paymentMethod.cardzip",
             refusal {
                 PayInValidation.instrument(
-                    PayInInstrument.Card(card(postalCode = " 1234567890123 ")),
+                    PayInInstrument.Card(card(postalCode = " 220391 ")),
                     PayInValidationOptions(),
                 )
             }?.field,

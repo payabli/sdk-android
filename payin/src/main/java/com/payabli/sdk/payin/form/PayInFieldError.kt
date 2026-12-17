@@ -20,12 +20,7 @@ internal sealed interface PayInFieldError {
         public val maximum: Int,
     ) : PayInFieldError
 
-    /** Longer than the field accepts, counted in characters. A postal code is not digits. */
-    public data class TooManyCharacters(
-        public val maximum: Int,
-    ) : PayInFieldError
-
-    /** A field with one acceptable length. A routing number is the only one. */
+    /** A field with one acceptable length: a routing number, a postal code. */
     public data class NotExactly(
         public val length: Int,
     ) : PayInFieldError
@@ -72,7 +67,6 @@ internal val PayInFieldError.reason: String
             PayInFieldError.DigitsOnly -> "digitsOnly"
             is PayInFieldError.ShorterThan -> "shorterThan"
             is PayInFieldError.LongerThan -> "longerThan"
-            is PayInFieldError.TooManyCharacters -> "tooManyCharacters"
             is PayInFieldError.NotExactly -> "notExactly"
             is PayInFieldError.OutsideRange -> "outsideRange"
             PayInFieldError.CardNumberNotValid -> "cardNumberNotValid"

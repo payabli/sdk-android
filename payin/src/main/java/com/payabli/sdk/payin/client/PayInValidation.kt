@@ -159,11 +159,10 @@ internal object PayInValidation {
 
         name(data.holderName, FIELD_CARD_HOLDER, "A cardholder name is required")
         required(data.postalCode, FIELD_CARD_ZIP, "A postal code is required")
-        // Trimmed, because that is what the writer sends: judging the untrimmed value refuses a code that
-        // would have gone out inside the limit.
+        // Trimmed, because that is what the writer sends.
         PayInFieldRules
             .error(PayInField.CardPostalCode, data.postalCode.trim().toCharArray())
-            ?.let { throw PayInException.InvalidInput(FIELD_CARD_ZIP, "The postal code is too long") }
+            ?.let { throw PayInException.InvalidInput(FIELD_CARD_ZIP, "The postal code is not five digits") }
     }
 
     private fun bankAccount(

@@ -36,7 +36,6 @@ class PayInFieldErrorMessageInstrumentedTest {
             PayInFieldError.DigitsOnly,
             PayInFieldError.ShorterThan(minimum = 3),
             PayInFieldError.LongerThan(maximum = 9),
-            PayInFieldError.TooManyCharacters(maximum = 40),
             PayInFieldError.NotExactly(length = 4),
             PayInFieldError.OutsideRange(minimum = 2, maximum = 8),
             PayInFieldError.CardNumberNotValid,
@@ -98,7 +97,6 @@ class PayInFieldErrorMessageInstrumentedTest {
             PayInFieldError.DigitsOnly -> "DigitsOnly"
             is PayInFieldError.ShorterThan -> "ShorterThan"
             is PayInFieldError.LongerThan -> "LongerThan"
-            is PayInFieldError.TooManyCharacters -> "TooManyCharacters"
             is PayInFieldError.NotExactly -> "NotExactly"
             is PayInFieldError.OutsideRange -> "OutsideRange"
             PayInFieldError.CardNumberNotValid -> "CardNumberNotValid"
@@ -110,7 +108,7 @@ class PayInFieldErrorMessageInstrumentedTest {
         }
 
     /**
-     * The five counted messages say their number, which is the argument a plural resource can silently drop.
+     * The four counted messages say their number, which is the argument a plural resource can silently drop.
      *
      * A resource that takes the count for pluralisation but never formats it reads as a working message and
      * omits the only part a payer needs.
@@ -122,7 +120,6 @@ class PayInFieldErrorMessageInstrumentedTest {
             MaterialTheme {
                 messages["shorter"] = PayInStrings.error(PayInFieldError.ShorterThan(minimum = 3))
                 messages["longer"] = PayInStrings.error(PayInFieldError.LongerThan(maximum = 9))
-                messages["tooMany"] = PayInStrings.error(PayInFieldError.TooManyCharacters(maximum = 40))
                 messages["notExactly"] = PayInStrings.error(PayInFieldError.NotExactly(length = 4))
                 messages["range"] = PayInStrings.error(PayInFieldError.OutsideRange(minimum = 2, maximum = 8))
             }
@@ -131,7 +128,6 @@ class PayInFieldErrorMessageInstrumentedTest {
 
         assertTrue(messages.getValue("shorter"), messages.getValue("shorter").contains("3"))
         assertTrue(messages.getValue("longer"), messages.getValue("longer").contains("9"))
-        assertTrue(messages.getValue("tooMany"), messages.getValue("tooMany").contains("40"))
         assertTrue(messages.getValue("notExactly"), messages.getValue("notExactly").contains("4"))
         // Both ends, which is the one that takes three arguments and the likeliest to lose one.
         assertTrue(messages.getValue("range"), messages.getValue("range").contains("2"))

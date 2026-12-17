@@ -1006,6 +1006,26 @@ class MoneyInClientTest {
         }
 
     @Test
+    fun `a host's own billing ZIP is sent as given, since the five-digit rule is the form's`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering(approved)
+            val request =
+                PayInRequest(
+                    paymentMethod = PayInPaymentMethod.Card(testCard()),
+                    options =
+                        PayInTransactionOptions(
+                            paymentDetails = testDetails(),
+                            customerData = PayInCustomerData(billingZip = "90001-1234"),
+                        ),
+                )
+
+            MoneyInClient(transport, RecordingSdkLogger()).capture("merchant-entry", request)
+
+            assertEquals(1, transport.count)
+            assertTrue(transport.bodyText().contains(""""billingZip":"90001-1234""""))
+        }
+
+    @Test
     fun `a capture sends the customer block under the names the service reads`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(approved)
