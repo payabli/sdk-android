@@ -9,6 +9,7 @@ internal class SessionWiring private constructor() {
     val transport: Nothing? get() = null
     val decorations: Nothing? get() = null
     val authLock: Nothing? get() = null
+    val connections: Nothing? get() = null
 
     companion object {
         val PRODUCTION: SessionWiring = SessionWiring()

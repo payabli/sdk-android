@@ -7,6 +7,8 @@ import com.payabli.sdk.core.logging.LoggerRegistry
 import com.payabli.sdk.core.logging.SdkLogger
 import com.payabli.sdk.core.network.PayabliTransport
 import kotlinx.coroutines.CoroutineDispatcher
+import java.net.URL
+import java.net.URLConnection
 import kotlin.time.Duration
 
 /**
@@ -38,4 +40,33 @@ internal fun PayabliService.Companion.createWithDecorations(
         maxResponseBytes,
         ClientFacts.NONE,
         SessionWiring(decorations = decorations),
+    )
+
+/**
+ * Builds a transport that opens each connection through [connections], so a test can wrap the platform's connection
+ * and act at an exact point of the exchange.
+ *
+ * @param baseUrl the origin every request goes to.
+ * @param connections opens the connection for a resolved URL.
+ * @param dispatcher where the blocking exchange runs.
+ * @param callTimeout the budget for one whole call.
+ * @param logger where each request and response is logged.
+ * @return the transport, opening connections through [connections].
+ */
+internal fun PayabliService.Companion.createWithConnections(
+    baseUrl: String,
+    connections: (URL) -> URLConnection,
+    dispatcher: CoroutineDispatcher,
+    callTimeout: Duration = DEFAULT_CALL_TIMEOUT,
+    logger: SdkLogger = LoggerRegistry.of(LogCategory.NETWORK),
+): PayabliTransport =
+    create(
+        baseUrl,
+        testAuth(),
+        dispatcher,
+        logger,
+        callTimeout,
+        DEFAULT_MAX_RESPONSE_BYTES,
+        ClientFacts.NONE,
+        SessionWiring(connections = connections),
     )
