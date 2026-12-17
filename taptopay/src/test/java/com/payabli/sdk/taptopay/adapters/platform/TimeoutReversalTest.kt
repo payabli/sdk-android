@@ -1,6 +1,8 @@
 package com.payabli.sdk.taptopay.adapters.platform
 
+import com.fiserv.commercehub.ttp.provider.exception.FSSDKException
 import com.fiserv.commercehub.ttp.provider.exception.FSSDKInternalSDKException
+import com.fiserv.commercehub.ttp.provider.exception.FSSDKInternalServerException
 import com.fiserv.commercehub.ttp.provider.model.VoidResponse
 import com.payabli.sdk.taptopay.adapters.CardReaderFailure
 import com.payabli.sdk.taptopay.adapters.ChargeRecord
@@ -25,6 +27,8 @@ private val TEST_TIMEOUT = 5.seconds
 
 /** What a socket's own read timeout reports, read from the HTTP client's source rather than measured. */
 private const val READ_TIMED_OUT = "Read timed out"
+private const val SERVER_FAILED = "Internal Server Error"
+private const val DEVICE_DENIED = "677"
 
 /**
  * A processor request that times out is cancelled by the charge's own ids, and what the cancel ends in is
@@ -283,17 +287,40 @@ class TimeoutReversalTest {
     fun `a reset charge that no cancel reversed fails as the reset itself, not as a timeout`() =
         runTest(timeout = TEST_TIMEOUT) {
             val reset = FSSDKInternalSDKException(DROPPED)
-            val endings: List<suspend () -> VoidResponse?> =
-                listOf({ refused() }, { timesOut() }, { throw FSSDKInternalSDKException(PAYER_CANCELLED) })
+            // Each cancel's ending, and how many cancels it leads to.
+            val endings: List<Pair<suspend () -> VoidResponse?, Int>> =
+                listOf(
+                    Pair({ refused() }, 1),
+                    Pair({ timesOut() }, 3),
+                    Pair({ throw FSSDKInternalSDKException(PAYER_CANCELLED) }, 1),
+                    Pair({ throw FSSDKInternalServerException(SERVER_FAILED) }, 1),
+                    Pair({ throw FSSDKException(DEVICE_DENIED, "Device denied", null) }, 1),
+                )
 
-            for (ending in endings) {
+            for ((ending, sent) in endings) {
                 val calls = FakeReaderCalls(sales = listOf { throw reset }, cancels = List(3) { ending })
 
                 val failure = failureOf { readingCard(charge, calls) } as CardReaderFailure
 
                 assertEquals(ReaderFailureKind.UNCLASSIFIED, failure.kind)
                 assertEquals(reset.code, failure.code)
+                assertEquals(sent, calls.cancelsSent.size)
             }
+        }
+
+    @Test
+    fun `a timed-out charge whose cancel fails outside the reader's internals still ends as timed out`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val calls =
+                FakeReaderCalls(
+                    sales = listOf { throw FSSDKInternalSDKException(TIMED_OUT) },
+                    cancels = List(3) { { throw FSSDKInternalServerException(SERVER_FAILED) } },
+                )
+
+            val failure = failureOf { readingCard(charge, calls) }
+
+            assertEquals(1, calls.cancelsSent.size)
+            assertTimedOut(failure)
         }
 
     @Test
