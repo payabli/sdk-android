@@ -256,7 +256,7 @@ class PayInApiBoundsTest {
         }
     }
 
-    // --- the fields that are not digits still have a length ---
+    // --- an email address has no whitespace ---
 
     @Test
     fun `an address with whitespace in it is refused`() {

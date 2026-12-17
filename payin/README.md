@@ -91,6 +91,10 @@ Pass the expiry as a month and a four-digit year. Before anything is sent, the c
 year that isn't four digits, a year after 2099, or an expiry before the current month, with
 `PayInException.InvalidInput` at `paymentMethod.cardexp`.
 
+Pass the postal code as a five-digit US ZIP. Before anything is sent, the call refuses a value that isn't exactly five
+digits, 0 to 9, once leading and trailing whitespace is trimmed, with `PayInException.InvalidInput` at
+`paymentMethod.cardzip`. A ZIP+4 is refused, not cut to five digits.
+
 ```kotlin
 import com.payabli.sdk.payin.model.PayInCardData
 import com.payabli.sdk.payin.model.PayInPaymentDetails

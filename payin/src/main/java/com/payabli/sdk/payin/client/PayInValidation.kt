@@ -162,7 +162,10 @@ internal object PayInValidation {
         // Trimmed, because that is what the writer sends.
         PayInFieldRules
             .error(PayInField.CardPostalCode, data.postalCode.trim().toCharArray())
-            ?.let { throw PayInException.InvalidInput(FIELD_CARD_ZIP, "The postal code is not five digits") }
+            ?.let {
+                val length = PayInFieldRules.maxLength(PayInField.CardPostalCode)
+                throw PayInException.InvalidInput(FIELD_CARD_ZIP, "The postal code is not $length digits")
+            }
     }
 
     private fun bankAccount(

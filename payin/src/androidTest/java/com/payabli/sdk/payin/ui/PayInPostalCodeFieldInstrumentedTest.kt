@@ -65,7 +65,10 @@ class PayInPostalCodeFieldInstrumentedTest {
 
     private var submits = 0
 
-    /** The last request a box made to open a keyboard, captured instead of reaching the IME. */
+    private var contentSet = false
+
+    /** The last request a box made to open a keyboard, held by the interceptor and never passed to the IME. */
+    @Volatile
     private var inputRequest: PlatformTextInputMethodRequest? = null
 
     private val postalFields =
@@ -90,8 +93,7 @@ class PayInPostalCodeFieldInstrumentedTest {
                     attributes.inputType
                 }
 
-            // TYPE_CLASS_NUMBER and no flag: a password variation would keep the IME from learning, which the
-            // card number itself does not ask for, and a phone pad offers characters the box drops.
+            // Exactly TYPE_CLASS_NUMBER: no password variation and no phone class.
             assertEquals(string(label), InputType.TYPE_CLASS_NUMBER, inputType)
         }
     }
@@ -246,8 +248,6 @@ class PayInPostalCodeFieldInstrumentedTest {
         rule.waitForIdle()
     }
 
-    private var contentSet = false
-
     private fun fill(
         label: Int,
         text: String,
@@ -268,7 +268,7 @@ class PayInPostalCodeFieldInstrumentedTest {
 
     private fun notMarked(): SemanticsMatcher = SemanticsMatcher.keyNotDefined(SemanticsProperties.Error)
 
-    /** The box's own text, which a visual transformation draws from; `hasText` would also read the raw input. */
+    /** What the box draws, after any visual transformation; `hasText` would also read the raw input. */
     private fun hasEditableText(text: String): SemanticsMatcher =
         SemanticsMatcher("EditableText = $text") { it.config.getOrNull(SemanticsProperties.EditableText)?.text == text }
 

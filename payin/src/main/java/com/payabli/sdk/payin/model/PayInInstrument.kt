@@ -79,7 +79,8 @@ public class PayInCardData private constructor(
      * @param expiryYear the year the card expires, in four digits.
      * @param securityCode the security code, copied and not kept as a `String`.
      * @param holderName the cardholder's name.
-     * @param postalCode the billing postal code: five digits, 0 to 9. Anything else is refused before sending.
+     * @param postalCode the billing postal code: five digits, 0 to 9, once leading and trailing whitespace is
+     *   trimmed. Anything else is refused before sending.
      */
     public constructor(
         cardNumber: String,

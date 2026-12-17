@@ -1006,7 +1006,7 @@ class MoneyInClientTest {
         }
 
     @Test
-    fun `a host's own billing ZIP is sent as given, since the five-digit rule is the form's`() =
+    fun `a host's own billing ZIP is sent as given`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(approved)
             val request =

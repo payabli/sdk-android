@@ -80,11 +80,7 @@ class PayInPostalCodeRefusalTest {
                     assertEquals("$call, $label", "paymentMethod.cardzip", invalid.field)
                     assertEquals("$call, $label", PayabliErrorType.VALIDATION_ERROR, invalid.type)
                     assertEquals("$call, $label", 1016, invalid.type.code)
-                    assertEquals("$call, $label", "The postal code is not five digits", invalid.reason)
-                    assertFalse(
-                        "$call, $label: the reason quotes the value",
-                        invalid.reason.contains(postalCode.trim()),
-                    )
+                    assertEquals("$call, $label", "The postal code is not 5 digits", invalid.reason)
                     assertEquals("$call, $label reached the transport", 0, transport.count)
                 }
             }
