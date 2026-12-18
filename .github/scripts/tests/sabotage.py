@@ -1107,6 +1107,19 @@ MUTATIONS = [
     ("QA check refuses another branch in place of main", QA, "workflows",
      'if [ "$GITHUB_REF" = "refs/heads/main" ]; then', 'if [ "$GITHUB_REF" = "refs/heads/mainline" ]; then'),
 
+    ("QA check publishes a version at or below the newest release", QA, "workflows",
+     'if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then',
+     'if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ] && false; then'),
+
+    ("QA check publishes a snapshot of the newest release itself", QA, "workflows",
+     'tail -n 1)" = "$newest" ]; then', 'tail -n 1)" != "$base" ]; then'),
+
+    ("QA check counts a tag that is not a release as the newest", QA, "workflows",
+     '| sed -nE "/$release/p" | sort -V', '| sort -V'),
+
+    ("QA check compares against no tag, fetching none", QA, "workflows",
+     "          ref: ${{ inputs.commit }}\n          fetch-depth: 0\n", "          ref: ${{ inputs.commit }}\n"),
+
     ("QA check publishes the branch's head as the commit", QA, "workflows",
      "      commit: ${{ inputs.commit }}\n", "      commit: ${{ github.sha }}\n"),
 

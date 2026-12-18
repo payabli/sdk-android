@@ -3639,6 +3639,43 @@ def test_workflows():
     # main declares the version last released, so a snapshot of it would sort below what shipped.
     check("W16 and a dispatch from main",
           len(qa_at_head) == 1 and refuses(qa_at_head[0], "[ $GITHUB_REF = refs/heads/main ]"))
+    # A snapshot sorts below the version it names, so one at or below the newest release sorts below what
+    # shipped, from any branch. Run against a synthetic repository: 0.1.1 and 0.2.0 are releases, and
+    # qa-probe-1 is a tag that is not one, which a version comparison would otherwise sort above every number.
+    qa_name_step = next((step for step in qa_checker_steps if "%Y%m%d%H%M%S" in run_commands(step)), None)
+    qa_above = next((step for step in qa_checker_steps
+                     if step.get("name") == "Check the version is above the newest release"), None)
+    check("W16 and a version not above the newest release is refused, read from the version it publishes",
+          qa_above is not None and qa_name_step is not None
+          and env_of(qa_above, "VERSION") == "${{ steps." + str(qa_name_step.get("id", "")) + ".outputs.version }}"
+          and qa_checker_steps.index(qa_above) > qa_checker_steps.index(qa_name_step),
+          f"{qa_above.get('env') if qa_above else None}")
+    qa_checkouts = [(step.get("with") or {}) for step in qa_checker_steps
+                    if str(step.get("uses", "")).startswith("actions/checkout@")]
+    # Full history is what fetches the tags: any other depth fetches none, and every version passes.
+    check("W16 and the check fetches the tags it compares against",
+          len(qa_checkouts) == 1 and qa_checkouts[0].get("fetch-depth") == 0, f"{qa_checkouts}")
+    if qa_above is not None:
+        try:
+            tagged = make_repo({"gradle.properties": "payabli.version=0.1.1\n"})
+            untagged = make_repo({"gradle.properties": "payabli.version=0.1.1\n"})
+            for name in ("0.1.1", "0.2.0", "qa-probe-1"):
+                subprocess.run(["git", "-c", "tag.gpgSign=false", "tag", name], cwd=tagged, check=True,
+                               capture_output=True)
+            answers = {version: run_step(qa_above, {"VERSION": f"{version}-QA.20261218120000" if version else ""},
+                                         cwd=tagged)[0]
+                       for version in ("0.1.2", "0.2.0", "0.3.0", "")}
+            first = run_step(qa_above, {"VERSION": "0.1.0-QA.20261218120000"}, cwd=untagged)[0]
+        except (subprocess.CalledProcessError, OSError) as error:
+            answers, first = {}, None
+            check("W16 the snapshot version fixture builds", False, f"{error}")
+        check("W16 and a version below the newest release is refused", answers.get("0.1.2") == 1, f"{answers}")
+        check("W16 and so is the newest release itself, whose snapshot sorts below it", answers.get("0.2.0") == 1,
+              f"{answers}")
+        check("W16 and a version above it passes, a tag that is not a release not counted",
+              answers.get("0.3.0") == 0, f"{answers}")
+        check("W16 and a branch that names no version is refused", answers.get("") == 1, f"{answers}")
+        check("W16 and with no release yet, any version passes", first == 0, f"{first}")
 
     # A missing environment is created on first use with no reviewer, and the role trusts its subject, so
     # the check refuses unless the environment exists and requires one. Read off the API rather than
