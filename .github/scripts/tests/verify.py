@@ -3636,6 +3636,9 @@ def test_workflows():
     # A tag's head is a commit too, and the reviewer is approving a branch's.
     check("W16 and a dispatch that is not from a branch",
           len(qa_at_head) == 1 and refuses(qa_at_head[0], "[[ $GITHUB_REF != refs/heads/* ]]"))
+    # main declares the version last released, so a snapshot of it would sort below what shipped.
+    check("W16 and a dispatch from main",
+          len(qa_at_head) == 1 and refuses(qa_at_head[0], "[ $GITHUB_REF = refs/heads/main ]"))
 
     # A missing environment is created on first use with no reviewer, and the role trusts its subject, so
     # the check refuses unless the environment exists and requires one. Read off the API rather than

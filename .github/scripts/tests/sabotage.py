@@ -1101,6 +1101,12 @@ MUTATIONS = [
     ("QA check accepts a dispatch from a tag", QA, "workflows",
      'if [[ "$GITHUB_REF" != refs/heads/* ]]; then', 'if [[ "$GITHUB_REF" == refs/heads/* ]] && false; then'),
 
+    ("QA check accepts a dispatch from main, whose version sorts below what shipped", QA, "workflows",
+     'if [ "$GITHUB_REF" = "refs/heads/main" ]; then', 'if [ "$GITHUB_REF" = "refs/heads/main" ] && false; then'),
+
+    ("QA check refuses another branch in place of main", QA, "workflows",
+     'if [ "$GITHUB_REF" = "refs/heads/main" ]; then', 'if [ "$GITHUB_REF" = "refs/heads/mainline" ]; then'),
+
     ("QA check publishes the branch's head as the commit", QA, "workflows",
      "      commit: ${{ inputs.commit }}\n", "      commit: ${{ github.sha }}\n"),
 
