@@ -83,6 +83,11 @@ jobs:
             echo "::error::a snapshot is dispatched from a branch, not $GITHUB_REF."
             exit 1
           fi
+          # main declares the version last released, so a snapshot of it would sort below what shipped.
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            echo "::error::a QA snapshot is built from a release or hotfix branch, not main: dispatch it from release/<next version>."
+            exit 1
+          fi
           if [ "$GITHUB_SHA" != "$COMMIT" ]; then
             echo "::error::$GITHUB_REF_NAME is at $GITHUB_SHA, not $COMMIT. Name its head, or dispatch again."
             exit 1
