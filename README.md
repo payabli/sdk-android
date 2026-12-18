@@ -45,7 +45,6 @@ token in memory while the session runs.
 | `minSdk` | 23. Tap to Pay needs 31, and so does `com.payabli:sdk-android`, which includes it |
 | `compileSdk` | 31 or higher. The card-not-present form's Compose dependencies require a higher `compileSdk` of their own, and Gradle names it if yours is lower |
 | Tap to Pay | Android 12 on a 64-bit phone with NFC. See the [Tap to Pay guide](taptopay/README.md#requirements) |
-| Building from source | JDK 17 or newer to run Gradle. The build runs on JDK 21 and downloads it when it isn't installed. |
 
 ## Installation
 
@@ -504,8 +503,7 @@ A value that's missing, blank or isn't printable ASCII is left out. The header c
 
 - **Depend on the latest version** as [Installation](#installation) describes. Each version and its notes are
   on the [Releases](https://github.com/payabli/sdk-android/releases) page.
-- **`main` holds the latest release.** Work toward the next release isn't published for integration; depend on a
-  released version.
+- **Depend on a tagged version, not a branch.** Branches carry unreleased work.
 - **When a stable version is released,** this section says so.
 
 ## Support
