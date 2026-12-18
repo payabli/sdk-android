@@ -3664,7 +3664,8 @@ def test_workflows():
                                capture_output=True)
             answers = {version: run_step(qa_above, {"VERSION": f"{version}-QA.20261218120000" if version else ""},
                                          cwd=tagged)[0]
-                       for version in ("0.1.2", "0.2.0", "0.3.0", "", "banana", "0.2.1-rc1", "0.3.00")}
+                       for version in ("0.1.2", "0.2.0", "0.3.0", "", "banana", "0.2.1-rc1", "0.3.00",
+                                       "0.3.0-QA.preview")}
             first = run_step(qa_above, {"VERSION": "0.1.0-QA.20261218120000"}, cwd=untagged)[0]
         except (subprocess.CalledProcessError, OSError) as error:
             answers, first = {}, None
@@ -3678,6 +3679,29 @@ def test_workflows():
         check("W16 and so is a version that is not a plain x.y.z, which a version sort would place anywhere",
               [answers.get(v) for v in ("banana", "0.2.1-rc1", "0.3.00")] == [1, 1, 1], f"{answers}")
         check("W16 and with no release yet, any version passes", first == 0, f"{first}")
+        # Only the suffix this workflow adds is removed, so a qualifier already in the property is still read.
+        check("W16 and so is a version already carrying a QA qualifier, which stripping to the first would pass",
+              answers.get("0.3.0-QA.preview") == 1, f"{answers}")
+
+    # The same refusal again in the publishing job, after the approval: a release cut while this one waited has
+    # tagged a newer version since the check ran. The check job's script word for word, before the upload,
+    # reading the version the check named, with full history so the tags are there to read.
+    qa_again = [i for i, step in enumerate(publishing_steps)
+                if step.get("name") == "Check again that the version is above the newest release"]
+    qa_upload_at = next((i for i, step in enumerate(publishing_steps) if "publish_staging.py" in run_commands(step)), None)
+    qa_publish_checkout = next((i for i, step in enumerate(publishing_steps)
+                                if str(step.get("uses", "")).startswith("actions/checkout@")), None)
+    check("W16 and the publish refuses a version not above the newest release again, before it uploads",
+          len(qa_again) == 1 and qa_upload_at is not None and qa_again[0] < qa_upload_at
+          and env_of(publishing_steps[qa_again[0]], "VERSION") == "${{ needs.check.outputs.version }}",
+          f"at={qa_again} upload={qa_upload_at}")
+    check("W16 and its copy runs the check job's script unchanged",
+          len(qa_again) == 1 and qa_above is not None
+          and publishing_steps[qa_again[0]].get("run") == qa_above.get("run"), f"{len(qa_again)}")
+    check("W16 and the publish fetches the tags it compares against, before it compares",
+          len(qa_again) == 1 and qa_publish_checkout is not None and qa_publish_checkout < qa_again[0]
+          and (publishing_steps[qa_publish_checkout].get("with") or {}).get("fetch-depth") == 0,
+          f"checkout={qa_publish_checkout} at={qa_again}")
 
     # A missing environment is created on first use with no reviewer, and the role trusts its subject, so
     # the check refuses unless the environment exists and requires one. Read off the API rather than
