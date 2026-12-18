@@ -120,17 +120,22 @@ jobs:
             echo "> $(git log -1 --format=%s "$COMMIT")"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A snapshot sorts below the version it names, so a version at or below the newest release would
-      # publish a snapshot that sorts below what shipped: a branch that has not set the version it is heading for.
+      # Maven and Gradle sort a snapshot below the version it names, so a version at or below the newest release
+      # would publish a snapshot that sorts below what shipped: a branch that has not set the version it is heading
+      # for. The version is a plain x.y.z, like the tags it is compared with, or the comparison means nothing.
       - name: Check the version is above the newest release
         env:
           VERSION: ${{ steps.name.outputs.version }}
         run: |
           base=${VERSION%%-QA.*}
           release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "$base" =~ $release ]]; then
+            echo "::error::payabli.version is '$base', not a release version x.y.z."
+            exit 1
+          fi
           newest=$(git for-each-ref --format='%(refname:strip=2)' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)
           if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then
-            echo "::error::the newest release is $newest, and $VERSION would sort below it. Set payabli.version on this branch above $newest."
+            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."
             exit 1
           fi
 

@@ -1117,6 +1117,9 @@ MUTATIONS = [
     ("QA check counts a tag that is not a release as the newest", QA, "workflows",
      '| sed -nE "/$release/p" | sort -V', '| sort -V'),
 
+    ("QA check compares a version that is not a plain x.y.z", QA, "workflows",
+     'if [[ ! "$base" =~ $release ]]; then', 'if [[ ! "$base" =~ $release ]] && false; then'),
+
     ("QA check compares against no tag, fetching none", QA, "workflows",
      "          ref: ${{ inputs.commit }}\n          fetch-depth: 0\n", "          ref: ${{ inputs.commit }}\n"),
 
