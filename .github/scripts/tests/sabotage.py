@@ -1247,6 +1247,62 @@ MUTATIONS = [
      '            exit 1\n'
      '          fi\n'),
 
+    ("QA check compares versions as text, so 0.10.0 sorts below 0.2.0", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
+    ("QA check picks the newest release as text, so 0.9.0 outranks 0.10.0", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
     ("QA publish uploads without checking the version again after the approval", QA, "workflows",
      "      - name: Check again that the version is above the newest release\n",
      "      - name: Check the version again, renamed out of reach\n"),

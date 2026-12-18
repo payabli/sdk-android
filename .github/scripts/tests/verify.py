@@ -3665,10 +3665,17 @@ def test_workflows():
             answers = {version: run_step(qa_above, {"VERSION": f"{version}-QA.20261218120000" if version else ""},
                                          cwd=tagged)[0]
                        for version in ("0.1.2", "0.2.0", "0.3.0", "", "banana", "0.2.1-rc1", "0.3.00",
-                                       "0.3.0-QA.preview")}
+                                       "0.3.0-QA.preview", "0.10.0")}
             first = run_step(qa_above, {"VERSION": "0.1.0-QA.20261218120000"}, cwd=untagged)[0]
+            # Releases whose order a text sort reverses: 0.10.0 is the newest, and a text sort picks 0.9.0.
+            wide = make_repo({"gradle.properties": "payabli.version=0.1.1\n"})
+            for name in ("0.9.0", "0.10.0"):
+                subprocess.run(["git", "-c", "tag.gpgSign=false", "tag", name], cwd=wide, check=True,
+                               capture_output=True)
+            widely = {version: run_step(qa_above, {"VERSION": f"{version}-QA.20261218120000"}, cwd=wide)[0]
+                      for version in ("0.9.5", "0.11.0")}
         except (subprocess.CalledProcessError, OSError) as error:
-            answers, first = {}, None
+            answers, first, widely = {}, None, {}
             check("W16 the snapshot version fixture builds", False, f"{error}")
         check("W16 and a version below the newest release is refused", answers.get("0.1.2") == 1, f"{answers}")
         check("W16 and so is the newest release itself, whose snapshot sorts below it", answers.get("0.2.0") == 1,
@@ -3682,6 +3689,11 @@ def test_workflows():
         # Only the suffix this workflow adds is removed, so a qualifier already in the property is still read.
         check("W16 and so is a version already carrying a QA qualifier, which stripping to the first would pass",
               answers.get("0.3.0-QA.preview") == 1, f"{answers}")
+        # Versions compare by number, not by text: a text sort places 0.10.0 below 0.2.0 and 0.9.0 above 0.10.0.
+        check("W16 and a version above the newest release by a multi-digit number passes",
+              answers.get("0.10.0") == 0, f"{answers}")
+        check("W16 and the newest release is found by number among multi-digit releases",
+              (widely.get("0.9.5"), widely.get("0.11.0")) == (1, 0), f"{widely}")
 
     # The same refusal again in the publishing job, after the approval: a release cut while this one waited has
     # tagged a newer version since the check ran. The check job's script word for word, before the upload,
