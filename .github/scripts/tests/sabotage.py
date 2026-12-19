@@ -1101,6 +1101,225 @@ MUTATIONS = [
     ("QA check accepts a dispatch from a tag", QA, "workflows",
      'if [[ "$GITHUB_REF" != refs/heads/* ]]; then', 'if [[ "$GITHUB_REF" == refs/heads/* ]] && false; then'),
 
+    ("QA check accepts a dispatch from main, whose version sorts below what shipped", QA, "workflows",
+     'if [ "$GITHUB_REF" = "refs/heads/main" ]; then', 'if [ "$GITHUB_REF" = "refs/heads/main" ] && false; then'),
+
+    ("QA check refuses another branch in place of main", QA, "workflows",
+     'if [ "$GITHUB_REF" = "refs/heads/main" ]; then', 'if [ "$GITHUB_REF" = "refs/heads/mainline" ]; then'),
+
+    ("QA check publishes a version at or below the newest release", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ] && false; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
+    ("QA check publishes a snapshot of the newest release itself", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" != "$base" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
+    ("QA check counts a tag that is not a release as the newest", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     "          newest=$(git for-each-ref --format='%(refname:strip=2)' refs/tags | sort -V | tail -n 1)\n"
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
+    ("QA check compares a version that is not a plain x.y.z", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]] && false; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
+    ("QA check strips every QA qualifier, so one already in payabli.version passes", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
+    ("QA check compares versions as text, so 0.10.0 sorts below 0.2.0", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
+    ("QA check picks the newest release as text, so 0.9.0 outranks 0.10.0", QA, "workflows",
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n',
+     '          VERSION: ${{ steps.name.outputs.version }}\n'
+     '        run: |\n'
+     '          base=${VERSION%-QA.*}\n'
+     "          release='^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$'\n"
+     '          if [[ ! "$base" =~ $release ]]; then\n'
+     '            echo "::error::payabli.version is \'$base\', not a release version x.y.z."\n'
+     '            exit 1\n'
+     '          fi\n'
+     '          newest=$(git for-each-ref --format=\'%(refname:strip=2)\' refs/tags | sed -nE "/$release/p" | sort | tail -n 1)\n'
+     '          if [ -n "$newest" ] && [ "$(printf \'%s\\n%s\\n\' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then\n'
+     '            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."\n'
+     '            exit 1\n'
+     '          fi\n'),
+
+    ("QA publish uploads without checking the version again after the approval", QA, "workflows",
+     "      - name: Check again that the version is above the newest release\n",
+     "      - name: Check the version again, renamed out of reach\n"),
+
+    ("QA publish checks again against a version other than the one the check named", QA, "workflows",
+     "      - name: Check again that the version is above the newest release\n        env:\n"
+     "          VERSION: ${{ needs.check.outputs.version }}\n",
+     "      - name: Check again that the version is above the newest release\n        env:\n"
+     "          VERSION: 9.9.9-QA.20260101000000\n"),
+
+    ("QA publish checks again against no tag, fetching none", QA, "workflows",
+     "      - uses: actions/checkout@PIN\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n",
+     "      - uses: actions/checkout@PIN\n        with:\n          persist-credentials: false\n"),
+
+    ("QA check compares against no tag, fetching none", QA, "workflows",
+     "          ref: ${{ inputs.commit }}\n          fetch-depth: 0\n", "          ref: ${{ inputs.commit }}\n"),
+
     ("QA check publishes the branch's head as the commit", QA, "workflows",
      "      commit: ${{ inputs.commit }}\n", "      commit: ${{ github.sha }}\n"),
 
@@ -2384,14 +2603,14 @@ MUTATIONS = [
 
     # Gradle beside the token is a build script or a dependency able to reach it.
     ("QA publish runs Gradle beside the publishing token", QA, "workflows",
-     "      # For the uploader alone: this workflow's own commit, not the one being published.\n",
-     "      - run: ./gradlew help\n      # For the uploader alone: this workflow's own commit, not the one being published.\n"),
+     "      # For the uploader, and the tags the step below reads: this workflow's own commit, not the one being\n      # published.\n",
+     "      - run: ./gradlew help\n      # For the uploader, and the tags the step below reads: this workflow's own commit, not the one being\n      # published.\n"),
 
     ("QA publish leaves the checkout's credential beside the token", QA, "workflows",
-     "      # For the uploader alone: this workflow's own commit, not the one being published.\n"
-     "      - uses: actions/checkout@PIN\n        with:\n          persist-credentials: false\n",
-     "      # For the uploader alone: this workflow's own commit, not the one being published.\n"
-     "      - uses: actions/checkout@PIN\n"),
+     "      # For the uploader, and the tags the step below reads: this workflow's own commit, not the one being\n      # published.\n"
+     "      - uses: actions/checkout@PIN\n        with:\n          fetch-depth: 0\n          persist-credentials: false\n",
+     "      # For the uploader, and the tags the step below reads: this workflow's own commit, not the one being\n      # published.\n"
+     "      - uses: actions/checkout@PIN\n        with:\n          fetch-depth: 0\n"),
 
     ("QA upload is handed a literal version rather than the check's stamp", QA, "workflows",
      "          VERSION: ${{ needs.check.outputs.version }}\n          ROLE_ARN",

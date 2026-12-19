@@ -3636,6 +3636,84 @@ def test_workflows():
     # A tag's head is a commit too, and the reviewer is approving a branch's.
     check("W16 and a dispatch that is not from a branch",
           len(qa_at_head) == 1 and refuses(qa_at_head[0], "[[ $GITHUB_REF != refs/heads/* ]]"))
+    # main declares the version last released, so a snapshot of it would sort below what shipped.
+    check("W16 and a dispatch from main",
+          len(qa_at_head) == 1 and refuses(qa_at_head[0], "[ $GITHUB_REF = refs/heads/main ]"))
+    # Maven and Gradle sort a snapshot below the version it names, so one at or below the newest release sorts below what
+    # shipped, from any branch. Run against a synthetic repository: 0.1.1 and 0.2.0 are releases, and
+    # qa-probe-1 is a tag that is not one, which a version comparison would otherwise sort above every number.
+    qa_name_step = next((step for step in qa_checker_steps if "%Y%m%d%H%M%S" in run_commands(step)), None)
+    qa_above = next((step for step in qa_checker_steps
+                     if step.get("name") == "Check the version is above the newest release"), None)
+    check("W16 and a version not above the newest release is refused, read from the version it publishes",
+          qa_above is not None and qa_name_step is not None
+          and env_of(qa_above, "VERSION") == "${{ steps." + str(qa_name_step.get("id", "")) + ".outputs.version }}"
+          and qa_checker_steps.index(qa_above) > qa_checker_steps.index(qa_name_step),
+          f"{qa_above.get('env') if qa_above else None}")
+    qa_checkouts = [(step.get("with") or {}) for step in qa_checker_steps
+                    if str(step.get("uses", "")).startswith("actions/checkout@")]
+    # Full history is what fetches the tags: any other depth fetches none, and every version passes.
+    check("W16 and the check fetches the tags it compares against",
+          len(qa_checkouts) == 1 and qa_checkouts[0].get("fetch-depth") == 0, f"{qa_checkouts}")
+    if qa_above is not None:
+        try:
+            tagged = make_repo({"gradle.properties": "payabli.version=0.1.1\n"})
+            untagged = make_repo({"gradle.properties": "payabli.version=0.1.1\n"})
+            for name in ("0.1.1", "0.2.0", "qa-probe-1"):
+                subprocess.run(["git", "-c", "tag.gpgSign=false", "tag", name], cwd=tagged, check=True,
+                               capture_output=True)
+            answers = {version: run_step(qa_above, {"VERSION": f"{version}-QA.20261218120000" if version else ""},
+                                         cwd=tagged)[0]
+                       for version in ("0.1.2", "0.2.0", "0.3.0", "", "banana", "0.2.1-rc1", "0.3.00",
+                                       "0.3.0-QA.preview", "0.10.0")}
+            first = run_step(qa_above, {"VERSION": "0.1.0-QA.20261218120000"}, cwd=untagged)[0]
+            # Releases whose order a text sort reverses: 0.10.0 is the newest, and a text sort picks 0.9.0.
+            wide = make_repo({"gradle.properties": "payabli.version=0.1.1\n"})
+            for name in ("0.9.0", "0.10.0"):
+                subprocess.run(["git", "-c", "tag.gpgSign=false", "tag", name], cwd=wide, check=True,
+                               capture_output=True)
+            widely = {version: run_step(qa_above, {"VERSION": f"{version}-QA.20261218120000"}, cwd=wide)[0]
+                      for version in ("0.9.5", "0.11.0")}
+        except (subprocess.CalledProcessError, OSError) as error:
+            answers, first, widely = {}, None, {}
+            check("W16 the snapshot version fixture builds", False, f"{error}")
+        check("W16 and a version below the newest release is refused", answers.get("0.1.2") == 1, f"{answers}")
+        check("W16 and so is the newest release itself, whose snapshot sorts below it", answers.get("0.2.0") == 1,
+              f"{answers}")
+        check("W16 and a version above it passes, a tag that is not a release not counted",
+              answers.get("0.3.0") == 0, f"{answers}")
+        check("W16 and a branch that names no version is refused", answers.get("") == 1, f"{answers}")
+        check("W16 and so is a version that is not a plain x.y.z, which a version sort would place anywhere",
+              [answers.get(v) for v in ("banana", "0.2.1-rc1", "0.3.00")] == [1, 1, 1], f"{answers}")
+        check("W16 and with no release yet, any version passes", first == 0, f"{first}")
+        # Only the suffix this workflow adds is removed, so a qualifier already in the property is still read.
+        check("W16 and so is a version already carrying a QA qualifier, which stripping to the first would pass",
+              answers.get("0.3.0-QA.preview") == 1, f"{answers}")
+        # Versions compare by number, not by text: a text sort places 0.10.0 below 0.2.0 and 0.9.0 above 0.10.0.
+        check("W16 and a version above the newest release by a multi-digit number passes",
+              answers.get("0.10.0") == 0, f"{answers}")
+        check("W16 and the newest release is found by number among multi-digit releases",
+              (widely.get("0.9.5"), widely.get("0.11.0")) == (1, 0), f"{widely}")
+
+    # The same refusal again in the publishing job, after the approval: a release cut while this one waited has
+    # tagged a newer version since the check ran. The check job's script word for word, before the upload,
+    # reading the version the check named, with full history so the tags are there to read.
+    qa_again = [i for i, step in enumerate(publishing_steps)
+                if step.get("name") == "Check again that the version is above the newest release"]
+    qa_upload_at = next((i for i, step in enumerate(publishing_steps) if "publish_staging.py" in run_commands(step)), None)
+    qa_publish_checkout = next((i for i, step in enumerate(publishing_steps)
+                                if str(step.get("uses", "")).startswith("actions/checkout@")), None)
+    check("W16 and the publish refuses a version not above the newest release again, before it uploads",
+          len(qa_again) == 1 and qa_upload_at is not None and qa_again[0] < qa_upload_at
+          and env_of(publishing_steps[qa_again[0]], "VERSION") == "${{ needs.check.outputs.version }}",
+          f"at={qa_again} upload={qa_upload_at}")
+    check("W16 and its copy runs the check job's script unchanged",
+          len(qa_again) == 1 and qa_above is not None
+          and publishing_steps[qa_again[0]].get("run") == qa_above.get("run"), f"{len(qa_again)}")
+    check("W16 and the publish fetches the tags it compares against, before it compares",
+          len(qa_again) == 1 and qa_publish_checkout is not None and qa_publish_checkout < qa_again[0]
+          and (publishing_steps[qa_publish_checkout].get("with") or {}).get("fetch-depth") == 0,
+          f"checkout={qa_publish_checkout} at={qa_again}")
 
     # A missing environment is created on first use with no reviewer, and the role trusts its subject, so
     # the check refuses unless the environment exists and requires one. Read off the API rather than

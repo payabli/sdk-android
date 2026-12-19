@@ -68,9 +68,11 @@ jobs:
             exit 1
           fi
 
+      # All of history, so the version check below can see every tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.commit }}
+          fetch-depth: 0
 
       # The head of the branch, so the workflow that runs, the tree that is built and the uploader that
       # receives the role are one revision, and it is the one the reviewer is shown. A push landing after
@@ -81,6 +83,11 @@ jobs:
         run: |
           if [[ "$GITHUB_REF" != refs/heads/* ]]; then
             echo "::error::a snapshot is dispatched from a branch, not $GITHUB_REF."
+            exit 1
+          fi
+          # main declares the version last released, so a snapshot of it would sort below what shipped.
+          if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            echo "::error::a QA snapshot is built from a release or hotfix branch, not main: dispatch it from release/<next version>."
             exit 1
           fi
           if [ "$GITHUB_SHA" != "$COMMIT" ]; then
@@ -112,6 +119,25 @@ jobs:
             echo
             echo "> $(git log -1 --format=%s "$COMMIT")"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Maven and Gradle sort a snapshot below the version it names, so a version at or below the newest release
+      # would publish a snapshot that sorts below what shipped: a branch that has not set the version it is heading
+      # for. The version is a plain x.y.z, like the tags it is compared with, or the comparison means nothing.
+      - name: Check the version is above the newest release
+        env:
+          VERSION: ${{ steps.name.outputs.version }}
+        run: |
+          base=${VERSION%-QA.*}
+          release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "$base" =~ $release ]]; then
+            echo "::error::payabli.version is '$base', not a release version x.y.z."
+            exit 1
+          fi
+          newest=$(git for-each-ref --format='%(refname:strip=2)' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then
+            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."
+            exit 1
+          fi
 
   # The suites, on their own so a flaky one is re-run without rebuilding. A dispatch answers to no CI
   # run, so it runs the unit suites itself. It does not carry the instrumented suites, ktlint or lint.
@@ -239,10 +265,30 @@ jobs:
             exit 1
           fi
 
-      # For the uploader alone: this workflow's own commit, not the one being published.
+      # For the uploader, and the tags the step below reads: this workflow's own commit, not the one being
+      # published.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      # Again here, after the approval: a release cut while this one waited may have tagged a newer version
+      # since the check ran.
+      - name: Check again that the version is above the newest release
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          base=${VERSION%-QA.*}
+          release='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ ! "$base" =~ $release ]]; then
+            echo "::error::payabli.version is '$base', not a release version x.y.z."
+            exit 1
+          fi
+          newest=$(git for-each-ref --format='%(refname:strip=2)' refs/tags | sed -nE "/$release/p" | sort -V | tail -n 1)
+          if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$base" | sort -V | tail -n 1)" = "$newest" ]; then
+            echo "::error::the newest release is $newest, and $VERSION would sort below it in Maven. Set payabli.version on this branch above $newest."
+            exit 1
+          fi
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
