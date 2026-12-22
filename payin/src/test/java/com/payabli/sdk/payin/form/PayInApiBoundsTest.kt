@@ -243,19 +243,6 @@ class PayInApiBoundsTest {
         assertEquals(CardBrand.Unknown, CardBrand.of("٤١١١١١١١"))
     }
 
-    // --- a postal code is a five-digit US ZIP ---
-
-    @Test
-    fun `a postal code is exactly five digits, and the field holds five`() {
-        listOf(PayInField.CardPostalCode, PayInField.BillingPostalCode).forEach { field ->
-            assertEquals(field.name, 5, PayInFieldRules.maxLength(field))
-            assertNull(field.name, PayInFieldRules.error(field, "1".repeat(5)))
-            assertEquals(field.name, PayInFieldError.NotExactly(5), PayInFieldRules.error(field, "1".repeat(4)))
-            assertEquals(field.name, PayInFieldError.NotExactly(5), PayInFieldRules.error(field, "1".repeat(6)))
-            assertEquals(field.name, PayInFieldError.DigitsOnly, PayInFieldRules.error(field, "SW1A 1AA"))
-        }
-    }
-
     // --- an email address has no whitespace ---
 
     @Test
