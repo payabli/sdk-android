@@ -123,7 +123,6 @@ package com.payabli.sdk.payin.form {
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.form.PayInMethodType getStartingMethod();
     method public java.util.List<com.payabli.sdk.payin.form.PayInField> inputFieldsFor(com.payabli.sdk.payin.form.PayInMethodType method);
     method public boolean isRequired(com.payabli.sdk.payin.form.PayInField field);
-    method public boolean masks(com.payabli.sdk.payin.form.PayInField field);
     method public java.util.List<com.payabli.sdk.payin.form.PayInFormSection> sectionsFor(com.payabli.sdk.payin.form.PayInMethodType method);
     method public boolean showsFloatingLabelFor(com.payabli.sdk.payin.form.PayInField field);
     method public boolean showsLabelFor(com.payabli.sdk.payin.form.PayInField field);
@@ -298,17 +297,14 @@ package com.payabli.sdk.payin.form {
 
   @androidx.compose.runtime.Immutable public final class PayInFormatting {
     ctor public PayInFormatting();
-    ctor public PayInFormatting(optional boolean groupsCardNumber, optional String expirySeparator, optional boolean masksAccountNumber);
+    ctor public PayInFormatting(optional boolean groupsCardNumber, optional String expirySeparator);
     method public boolean component1();
     method public String component2();
-    method public boolean component3();
-    method public com.payabli.sdk.payin.form.PayInFormatting copy(optional boolean groupsCardNumber, optional String expirySeparator, optional boolean masksAccountNumber);
+    method public com.payabli.sdk.payin.form.PayInFormatting copy(optional boolean groupsCardNumber, optional String expirySeparator);
     method @InaccessibleFromKotlin public String getExpirySeparator();
     method @InaccessibleFromKotlin public boolean getGroupsCardNumber();
-    method @InaccessibleFromKotlin public boolean getMasksAccountNumber();
     property public String expirySeparator;
     property public boolean groupsCardNumber;
-    property public boolean masksAccountNumber;
   }
 
   public enum PayInLabelLayout {

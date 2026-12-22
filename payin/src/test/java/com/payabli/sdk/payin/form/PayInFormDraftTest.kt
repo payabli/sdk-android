@@ -84,12 +84,12 @@ class PayInFormDraftTest {
 
     @Test
     fun aDisplaySettingChangeKeepsWhatWasTypedAndTheChosenMethod() {
-        // Masking is a display setting, which says nothing about what the payer has done.
+        // The expiry separator is a display setting, which says nothing about what the payer has done.
         draft.seed(configuration, method)
         draft.switchTo(PayInMethodType.BankAccount, configuration, method)
         draft.enter(PayInField.AccountNumber, "000123456789")
 
-        draft.seed(configuration.copy(formatting = PayInFormatting(masksAccountNumber = false)), method)
+        draft.seed(configuration.copy(formatting = PayInFormatting(expirySeparator = "-")), method)
 
         assertEquals(PayInMethodType.BankAccount, method.current)
         assertEquals("000123456789", draft.typed[PayInField.AccountNumber])

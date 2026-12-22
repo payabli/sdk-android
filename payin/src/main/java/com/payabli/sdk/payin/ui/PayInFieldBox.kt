@@ -101,9 +101,7 @@ private fun TypedField(
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // Masked, not merely secret. With masksAccountNumber off the account number is always in clear
-    // text, and a reveal control over it toggles nothing.
-    val isMasked = context.configuration.masks(field)
+    val isMasked = field.input == PayInFieldInput.Secret
 
     // Keyed on the field. A configuration that puts a different secret field in this slot would
     // otherwise inherit the reveal state and show what the payer types next in clear text.
@@ -375,7 +373,7 @@ private fun PayInField.transformation(
 ): VisualTransformation =
     when {
         this == PayInField.CardNumber && configuration.formatting.groupsCardNumber -> CardNumberSpacing
-        !revealed && configuration.masks(this) -> PasswordVisualTransformation()
+        !revealed && input == PayInFieldInput.Secret -> PasswordVisualTransformation()
         else -> VisualTransformation.None
     }
 

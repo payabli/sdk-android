@@ -83,7 +83,6 @@ object FormCustomization {
                 PayInFormatting(
                     groupsCardNumber = settings.groupCardNumber,
                     expirySeparator = if (settings.dashExpirySeparator) "-" else "/",
-                    masksAccountNumber = settings.maskAccountNumber,
                 ),
         )
     }

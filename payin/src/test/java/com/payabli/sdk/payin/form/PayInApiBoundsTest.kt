@@ -2,7 +2,6 @@ package com.payabli.sdk.payin.form
 
 import com.payabli.sdk.payin.model.ExpiryValue
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -267,20 +266,6 @@ class PayInApiBoundsTest {
             assertEquals(it, PayInFieldError.EmailNotValid, PayInFieldRules.error(PayInField.BillingEmail, it))
         }
         assertNull(PayInFieldRules.error(PayInField.BillingEmail, "test.cardholder@example.com"))
-    }
-
-    // --- masking is one rule, and a host can read it ---
-
-    @Test
-    fun `masking follows the configuration, and a security code is always masked`() {
-        val masked = PayInFormConfiguration()
-        assertTrue(masked.masks(PayInField.CardSecurityCode))
-        assertTrue(masked.masks(PayInField.AccountNumber))
-        assertFalse(masked.masks(PayInField.CardNumber))
-
-        val open = PayInFormConfiguration(formatting = PayInFormatting(masksAccountNumber = false))
-        assertTrue("a security code is not the account number's setting", open.masks(PayInField.CardSecurityCode))
-        assertFalse(open.masks(PayInField.AccountNumber))
     }
 
     // --- copy() has to follow the copies, as equals does ---
