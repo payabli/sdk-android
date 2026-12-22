@@ -81,6 +81,10 @@ PayabliPayInForm(
 )
 ```
 
+The form's postal code boxes take a five-digit US ZIP on a number keyboard. Each keeps digits 0 to 9 only, five at
+most, so a pasted ZIP+4 keeps its first five digits, and the form can't be submitted until each is exactly five
+digits. A billing ZIP the payer types replaces the `billingZip` in your `PayInCustomerData`.
+
 ### Call the API from your own UI
 
 Pass the card number and security code as `String`s. The request copies them into buffers that can't be read
@@ -93,7 +97,8 @@ year that isn't four digits, a year after 2099, or an expiry before the current 
 
 Pass the postal code as a five-digit US ZIP. Before anything is sent, the call refuses a value that isn't exactly five
 digits, 0 to 9, once leading and trailing whitespace is trimmed, with `PayInException.InvalidInput` at
-`paymentMethod.cardzip`. A ZIP+4 is refused, not cut to five digits.
+`paymentMethod.cardzip`. A ZIP+4 is refused, not cut to five digits. The `billingZip` in `PayInCustomerData` is sent
+as you pass it, without this check.
 
 ```kotlin
 import com.payabli.sdk.payin.model.PayInCardData

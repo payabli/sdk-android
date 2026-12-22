@@ -80,7 +80,8 @@ public class PayInCardData private constructor(
      * @param securityCode the security code, copied and not kept as a `String`.
      * @param holderName the cardholder's name.
      * @param postalCode the billing postal code: five digits, 0 to 9, once leading and trailing whitespace is
-     *   trimmed. Anything else is refused before sending.
+     *   trimmed. Anything else, a ZIP+4 included, is refused before sending with [PayInException.InvalidInput] at
+     *   `paymentMethod.cardzip`.
      */
     public constructor(
         cardNumber: String,
