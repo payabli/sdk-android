@@ -13,6 +13,7 @@ internal object PayInFieldRules {
 
     private const val CARD_NUMBER_MIN = 12
     private const val CARD_NUMBER_MAX = 19
+
     /** A US ZIP, and the only postal code length accepted: a ZIP+4 is refused. */
     internal const val POSTAL_CODE_LENGTH: Int = 5
 
