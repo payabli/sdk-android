@@ -34,6 +34,7 @@ import com.payabli.sdk.payin.form.PayInFieldError
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInFormDraft
 import com.payabli.sdk.payin.form.PayInFormSection
+import com.payabli.sdk.payin.form.PayInFormValues
 import com.payabli.sdk.payin.form.PayInLabelLayout
 import com.payabli.sdk.payin.form.PayInMethodType
 import com.payabli.sdk.payin.form.TEST_EXPIRY
@@ -64,6 +65,8 @@ class PayInPostalCodeFieldInstrumentedTest {
     private val sentOutcomes = mutableSetOf<PayInSubmissionState>()
 
     private var submits = 0
+
+    private var submitted: PayInFormValues? = null
 
     private var contentSet = false
 
@@ -142,7 +145,7 @@ class PayInPostalCodeFieldInstrumentedTest {
             box(label).performTextInput("2203")
             rule.waitForIdle()
 
-            box(label).assert(marked()).assertIsEnabled()
+            box(label).assert(markedWith(exactlyFive())).assertIsEnabled()
             rule.onNodeWithText(exactlyFive()).assertExists()
             submitButton().assertIsNotEnabled()
             submitButton().performClick()
@@ -167,7 +170,10 @@ class PayInPostalCodeFieldInstrumentedTest {
             rule.onNodeWithText(exactlyFive()).assertDoesNotExist()
             submitButton().assertIsEnabled().performClick()
             rule.waitForIdle()
-            rule.runOnIdle { assertEquals(string(label), 1, submits) }
+            rule.runOnIdle {
+                assertEquals(string(label), 1, submits)
+                assertEquals(string(label), "22039", submitted?.get(field))
+            }
         }
     }
 
@@ -206,6 +212,7 @@ class PayInPostalCodeFieldInstrumentedTest {
             draft.clear()
             submission = PayInSubmissionState.Idle
             submits = 0
+            submitted = null
         }
         val configuration =
             PayInFormConfiguration(
@@ -231,8 +238,9 @@ class PayInPostalCodeFieldInstrumentedTest {
                             configuration = configuration,
                             reports = PayInFormReports.None,
                             submitText = PayInSubmitText.Capture,
-                            onSubmit = {
+                            onSubmit = { values ->
                                 submits++
+                                submitted = values
                                 true
                             },
                         )
@@ -265,6 +273,15 @@ class PayInPostalCodeFieldInstrumentedTest {
         rule.activity.resources.getQuantityString(R.plurals.payabli_payin_error_not_exactly, 5, 5)
 
     private fun marked(): SemanticsMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.Error)
+
+    /**
+     * Whether the box carries [message] as its own error, which is what a screen reader reads on it.
+     *
+     * @param message the error message the box must carry.
+     * @return a matcher on the box's error semantics.
+     */
+    private fun markedWith(message: String): SemanticsMatcher =
+        SemanticsMatcher.expectValue(SemanticsProperties.Error, message)
 
     private fun notMarked(): SemanticsMatcher = SemanticsMatcher.keyNotDefined(SemanticsProperties.Error)
 
