@@ -432,7 +432,7 @@ private fun InputRows(
                     row.forEach { field ->
                         // Keyed, so what a box remembers belongs to the field rather than to the
                         // slot. A configuration that puts a different field here would otherwise
-                        // hand it an open menu, an opened picker, or a revealed secret.
+                        // hand it an open menu or an opened picker.
                         key(field) {
                             PayInFieldBox(
                                 field = field,

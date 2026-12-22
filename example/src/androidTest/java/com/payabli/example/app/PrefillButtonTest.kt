@@ -21,7 +21,6 @@ import com.payabli.example.app.demo.ui.nav.TopLevelDestination
 import com.payabli.example.app.demo.ui.theme.PayabliDemoTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -99,9 +98,7 @@ class PrefillButtonTest {
         assertFilledWith("First name", identity.firstName)
         assertFilledWith("Last name", identity.lastName)
         assertFilledWith("Billing email", identity.billingEmail)
-        // Obscured as it is typed, so what it holds is not readable off the screen and only that it holds
-        // something can be asserted.
-        assertFilled("CVV")
+        assertFilledWith("CVV", "999")
     }
 
     @Test
@@ -119,7 +116,7 @@ class PrefillButtonTest {
         assertFilledWith("First name", identity.firstName)
         assertFilledWith("Last name", identity.lastName)
         assertFilledWith("Billing email", identity.billingEmail)
-        assertFilled("Account number")
+        assertFilledWith("Account number", "1234567890")
     }
 
     @Test
@@ -207,7 +204,7 @@ class PrefillButtonTest {
         awaitExists("ACH Information")
     }
 
-    /** What a box holds, read off the field rather than off the screen, so an obscured one still answers. */
+    /** What a box holds, read off the field rather than off the screen. */
     private fun typedInto(label: String): String {
         val node = compose.onNode(hasSetTextAction() and hasText(label)).fetchSemanticsNode()
         // Two properties, because which one carries a text field's value has changed across Compose versions
@@ -216,8 +213,6 @@ class PrefillButtonTest {
             ?: node.config.getOrNull(SemanticsProperties.EditableText)?.text
             ?: error("$label carries neither InputText nor EditableText, so nothing here reads its value")
     }
-
-    private fun assertFilled(label: String) = assertTrue("the prefill left $label empty", typedInto(label).isNotBlank())
 
     private fun assertFilledWith(
         label: String,

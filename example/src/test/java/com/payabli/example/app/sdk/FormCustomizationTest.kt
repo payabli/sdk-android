@@ -33,7 +33,7 @@ class FormCustomizationTest {
         // The SDK refuses a configuration it cannot submit, at construction. A switch that produced one would
         // crash the screen the moment it was flipped.
         var built = 0
-        for (bits in 0 until (1 shl 9)) {
+        for (bits in 0 until (1 shl 8)) {
             fun bit(i: Int) = bits and (1 shl i) != 0
             for (methods in FormMethods.entries) {
                 for (start in FormStart.entries) {
@@ -50,7 +50,6 @@ class FormCustomizationTest {
                                 requireCustomerNumber = bit(5),
                                 groupCardNumber = bit(6),
                                 dashExpirySeparator = bit(7),
-                                maskAccountNumber = bit(8),
                             )
                         configure(settings, operation)
                         FormCustomization.labels(settings, operation)
@@ -59,7 +58,7 @@ class FormCustomizationTest {
                 }
             }
         }
-        assertEquals(512 * 3 * 2 * FormOperation.entries.size, built)
+        assertEquals(256 * 3 * 2 * FormOperation.entries.size, built)
     }
 
     @Test
