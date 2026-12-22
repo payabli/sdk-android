@@ -527,7 +527,6 @@ class PayInSubmissionTest {
             assertNull("a request was handed over for a refused amount", transport.request)
         }
 
-    /** A postal code that is not five digits is refused before the hand-off, on the form and on every headless call. */
     @Test
     fun `a short postal code is refused at the postal code field and never sent`() =
         runTest(timeout = timeout) {
