@@ -4,8 +4,8 @@ import com.payabli.sdk.payin.model.ExpiryValue
 import com.payabli.sdk.payin.model.SensitiveDigits
 
 /**
- * What each field accepts, and what is wrong with it when it does not: pure functions over strings, with no
- * Android, Compose, state or logging. Where the checks before sending test a rule defined here, they read it here.
+ * What each field accepts, and what is wrong with it when it does not: pure functions, with no Android, Compose,
+ * state or logging.
  */
 internal object PayInFieldRules {
     /** Digits only, no separators. Callers strip formatting before asking. */

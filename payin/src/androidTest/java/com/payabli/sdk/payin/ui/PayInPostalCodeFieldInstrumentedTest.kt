@@ -49,10 +49,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/**
- * Both postal code boxes on screen: the keyboard each asks for, what each keeps, and each state it can rest in.
- * While one is under test the other holds a valid code.
- */
+/** Both postal code boxes on screen: the keyboard each asks for, what each keeps, and each state it can rest in. */
 @RunWith(AndroidJUnit4::class)
 class PayInPostalCodeFieldInstrumentedTest {
     @get:Rule
