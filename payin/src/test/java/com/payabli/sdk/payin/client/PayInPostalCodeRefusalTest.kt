@@ -41,7 +41,12 @@ class PayInPostalCodeRefusalTest {
             options = PayInTransactionOptions(PayInPaymentDetails(totalAmount = BigDecimal("10.00"))),
         )
 
-    /** Each call that sends a card, against [transport]. */
+    /**
+     * Each call that sends a card, by name.
+     *
+     * @param transport the transport every call sends through.
+     * @return each call, taking the card it sends.
+     */
     private fun calls(transport: FakePayInTransport): Map<String, suspend (PayInCardData) -> Unit> =
         mapOf(
             "capture" to { card -> MoneyInClient(transport, RecordingSdkLogger()).capture("e", request(card)) },

@@ -205,6 +205,8 @@ class PayInPostalCodeFieldInstrumentedTest {
      * The whole card, both postal codes included, with [blank] left empty and every other box filled.
      *
      * Each call starts over, with a fresh draft and submission, so a test can run once per field.
+     *
+     * @param blank the field left empty, or null to fill every box.
      */
     @OptIn(ExperimentalComposeUiApi::class)
     private fun showForm(blank: PayInField? = null) {
@@ -285,7 +287,12 @@ class PayInPostalCodeFieldInstrumentedTest {
 
     private fun notMarked(): SemanticsMatcher = SemanticsMatcher.keyNotDefined(SemanticsProperties.Error)
 
-    /** What the box draws, after any visual transformation; `hasText` would also read the raw input. */
+    /**
+     * What the box draws, after any visual transformation; `hasText` would also read the raw input.
+     *
+     * @param text the text the box must draw.
+     * @return a matcher on the box's editable text.
+     */
     private fun hasEditableText(text: String): SemanticsMatcher =
         SemanticsMatcher("EditableText = $text") { it.config.getOrNull(SemanticsProperties.EditableText)?.text == text }
 
