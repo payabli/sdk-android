@@ -45,7 +45,7 @@ public enum class PayInField(
     CardNumber(PayInFieldInput.Number),
     CardExpiration(PayInFieldInput.MonthYear, isNarrow = true),
     CardSecurityCode(PayInFieldInput.Secret, isNarrow = true),
-    CardPostalCode(PayInFieldInput.Text),
+    CardPostalCode(PayInFieldInput.Number),
 
     AccountHolder(PayInFieldInput.Text),
     RoutingNumber(PayInFieldInput.Number),
@@ -57,7 +57,7 @@ public enum class PayInField(
     LastName(PayInFieldInput.Text, isNarrow = true),
     CustomerNumber(PayInFieldInput.Text),
     BillingEmail(PayInFieldInput.Email),
-    BillingPostalCode(PayInFieldInput.Text),
+    BillingPostalCode(PayInFieldInput.Number),
 
     Amount(PayInFieldInput.Number),
     ServiceFee(PayInFieldInput.Number),

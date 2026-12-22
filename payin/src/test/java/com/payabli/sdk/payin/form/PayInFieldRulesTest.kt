@@ -15,14 +15,14 @@ class PayInFieldRulesTest {
     fun `digit fields drop everything that is not a digit`() {
         assertEquals("4111", PayInFieldRules.filter(PayInField.CardNumber, "4a1-1 1"))
         assertEquals("123", PayInFieldRules.filter(PayInField.CardSecurityCode, "1x2y3"))
-        assertEquals("94-107", PayInFieldRules.filter(PayInField.CardPostalCode, "94-107"))
+        assertEquals("94107", PayInFieldRules.filter(PayInField.CardPostalCode, "94-107"))
     }
 
     @Test
     fun `a pasted value is truncated to the field's limit`() {
         // A keyboard type is a hint: a paste, an autofill entry and a hardware keyboard all ignore
         // it, so the filter runs on the value.
-        assertEquals("941071234", PayInFieldRules.filter(PayInField.CardPostalCode, "941071234"))
+        assertEquals("94107", PayInFieldRules.filter(PayInField.CardPostalCode, "941071234"))
         assertEquals("1234", PayInFieldRules.filter(PayInField.CardSecurityCode, "123456"))
         assertEquals("021000021", PayInFieldRules.filter(PayInField.RoutingNumber, "0210000219999"))
     }
@@ -59,18 +59,93 @@ class PayInFieldRulesTest {
 
     // --- postal code ---
 
+    private val postalFields = listOf(PayInField.CardPostalCode, PayInField.BillingPostalCode)
+
     @Test
-    fun `a postal code is length-limited and nothing more`() {
-        // Requiring five digits rejects ZIP+4 and every Canadian and British code, all of which the
-        // API accepts. A client rule that refuses a value the server would take is worse than none.
-        listOf("94107", "94107-1234", "K1A 0B1", "SW1A 1AA", "1010").forEach {
-            assertNull("$it was refused", PayInFieldRules.error(PayInField.CardPostalCode, it))
+    fun `a postal code of five ASCII digits is accepted`() {
+        postalFields.forEach { field ->
+            listOf("22039", "00501", "94107").forEach {
+                assertNull("${field.name} refused $it", PayInFieldRules.error(field, it.toCharArray()))
+            }
         }
     }
 
     @Test
-    fun `a postal code is capped at the length the API takes`() {
-        assertEquals(12, PayInFieldRules.filter(PayInField.CardPostalCode, "1".repeat(20)).length)
+    fun `a postal code of the wrong length is not exactly five digits`() {
+        postalFields.forEach { field ->
+            listOf("9410", "941071", "941071234", "1".repeat(10_000)).forEach {
+                assertEquals(
+                    "${field.name} ${it.take(12)}",
+                    PayInFieldError.NotExactly(5),
+                    PayInFieldRules.error(field, it.toCharArray()),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `a postal code holding anything but ASCII digits is digits only`() {
+        val refused =
+            listOf(
+                "9410a",
+                "94107-1234",
+                "94 107",
+                "+2203",
+                "-2203",
+                "\uFF12\uFF12\uFF10\uFF13\uFF19",
+                "\u0662\u0662\u0660\u0663\u0669",
+                "\uD835\uDFD0\uD835\uDFD0\uD835\uDFCE\uD835\uDFD1\uD835\uDFD7",
+                "K1A 0B1",
+                "SW1A 1AA",
+                "22039\n1234",
+                "2203\u0000",
+                " 94107",
+            )
+        postalFields.forEach { field ->
+            refused.forEach {
+                assertEquals(
+                    "${field.name} ${it.length}",
+                    PayInFieldError.DigitsOnly,
+                    PayInFieldRules.error(field, it.toCharArray()),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `the text and buffer overloads answer a postal code alike`() {
+        val values =
+            listOf("22039", "9410", "941071", "9410a", "94107-1234", " 94107", "\uFF12\uFF12\uFF10\uFF13\uFF19")
+        postalFields.forEach { field ->
+            values.forEach {
+                assertEquals(
+                    "${field.name} $it",
+                    PayInFieldRules.error(field, it.toCharArray()),
+                    PayInFieldRules.error(field, it),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `the postal code box keeps ASCII digits only, five at most`() {
+        postalFields.forEach { field ->
+            assertEquals(5, PayInFieldRules.maxLength(field))
+            assertTrue(PayInFieldRules.isDigitsOnly(field))
+            assertEquals("94107", PayInFieldRules.filter(field, "94-107"))
+            assertEquals("94107", PayInFieldRules.filter(field, "941071234"))
+            assertEquals("94107", PayInFieldRules.filter(field, "94107-1234"))
+            assertEquals("22039", PayInFieldRules.filter(field, "22039\n"))
+            assertEquals("941", PayInFieldRules.filter(field, "9a4b1"))
+            assertEquals("", PayInFieldRules.filter(field, "\uFF12\uFF12\uFF10\uFF13\uFF19"))
+        }
+    }
+
+    @Test
+    fun `the postal code fields ask for a number keyboard`() {
+        postalFields.forEach { field ->
+            assertEquals(field.name, PayInFieldInput.Number, field.input)
+        }
     }
 
     // --- security code ---

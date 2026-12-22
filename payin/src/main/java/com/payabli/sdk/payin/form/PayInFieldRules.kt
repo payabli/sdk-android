@@ -4,23 +4,19 @@ import com.payabli.sdk.payin.model.ExpiryValue
 import com.payabli.sdk.payin.model.SensitiveDigits
 
 /**
- * What each field accepts, and what is wrong with it when it does not.
- *
- * Pure functions over strings: no Android, no Compose, no state, no logging. The caller holds the
- * text.
- *
- * Every check here mirrors one the API makes, so none of them refuses a value that would otherwise have been
- * accepted.
+ * What each field accepts, and what is wrong with it when it does not: pure functions, with no Android, Compose,
+ * state or logging.
  */
 internal object PayInFieldRules {
     /** Digits only, no separators. Callers strip formatting before asking. */
     private val DIGITS = Regex("^[0-9]*$")
 
-    // A postal code is length-limited and nothing more, so ZIP+4, Canadian and British codes all pass.
-
     private const val CARD_NUMBER_MIN = 12
     private const val CARD_NUMBER_MAX = 19
-    private const val POSTAL_CODE_MAX = 12
+
+    /** A US ZIP, and the only postal code length accepted: a ZIP+4 is refused. */
+    internal const val POSTAL_CODE_LENGTH: Int = 5
+
     private const val ROUTING_NUMBER_LENGTH = 9
     private val SECURITY_CODE_RANGE = 3..4
     private val ACCOUNT_NUMBER_RANGE = 4..17
@@ -104,7 +100,7 @@ internal object PayInFieldRules {
         when (field) {
             PayInField.CardNumber -> CARD_NUMBER_MAX
             PayInField.CardSecurityCode -> SECURITY_CODE_RANGE.last
-            PayInField.CardPostalCode, PayInField.BillingPostalCode -> POSTAL_CODE_MAX
+            PayInField.CardPostalCode, PayInField.BillingPostalCode -> POSTAL_CODE_LENGTH
             PayInField.RoutingNumber -> ROUTING_NUMBER_LENGTH
             PayInField.AccountNumber -> ACCOUNT_NUMBER_RANGE.last
             else -> null
@@ -120,6 +116,8 @@ internal object PayInFieldRules {
         when (field) {
             PayInField.CardNumber,
             PayInField.CardSecurityCode,
+            PayInField.CardPostalCode,
+            PayInField.BillingPostalCode,
             PayInField.RoutingNumber,
             PayInField.AccountNumber,
             -> true
@@ -199,8 +197,7 @@ internal object PayInFieldRules {
         if (value.isEmpty() || value.all { it.isWhitespace() }) return null
         return when (field) {
             PayInField.CardNumber -> cardNumberError(value)
-            PayInField.CardPostalCode, PayInField.BillingPostalCode ->
-                if (value.size > POSTAL_CODE_MAX) PayInFieldError.TooManyCharacters(POSTAL_CODE_MAX) else null
+            PayInField.CardPostalCode, PayInField.BillingPostalCode -> exactLengthError(value, POSTAL_CODE_LENGTH)
 
             PayInField.CardSecurityCode -> rangeError(value, SECURITY_CODE_RANGE)
             PayInField.RoutingNumber -> routingNumberError(value)

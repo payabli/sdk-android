@@ -98,6 +98,13 @@ class PayInEnteredDetailsTest {
     }
 
     @Test
+    fun `a billing ZIP typed in the form replaces the configured one`() {
+        val configured = PayInCustomerData(billingZip = "90001-1234")
+
+        assertEquals("22039", configured.toBody(PayInEnteredDetails(billingZip = "22039"))?.billingZip)
+    }
+
+    @Test
     fun `an optional box cleared by the payer leaves the configured value standing`() {
         // The customer number and the method description are the only two fields that can be collected and
         // left empty. The form refuses to submit the other four.
