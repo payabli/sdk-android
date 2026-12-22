@@ -163,7 +163,7 @@ internal object PayInValidation {
         PayInFieldRules
             .error(PayInField.CardPostalCode, data.postalCode.trim().toCharArray())
             ?.let {
-                val length = PayInFieldRules.maxLength(PayInField.CardPostalCode)
+                val length = PayInFieldRules.POSTAL_CODE_LENGTH
                 throw PayInException.InvalidInput(FIELD_CARD_ZIP, "The postal code is not $length digits")
             }
     }
