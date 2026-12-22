@@ -98,7 +98,7 @@ year that isn't four digits, a year after 2099, or an expiry before the current 
 Pass the postal code as a five-digit US ZIP. Before anything is sent, the call refuses a value that isn't exactly five
 digits, 0 to 9, once leading and trailing whitespace is trimmed, with `PayInException.InvalidInput` at
 `paymentMethod.cardzip`. A ZIP+4 is refused, not cut to five digits. The `billingZip` in `PayInCustomerData` is sent
-as you pass it, without this check.
+trimmed, without this check.
 
 ```kotlin
 import com.payabli.sdk.payin.model.PayInCardData
