@@ -5,7 +5,7 @@ import com.payabli.sdk.payin.model.SensitiveDigits
 
 /**
  * What each field accepts, and what is wrong with it when it does not: pure functions over strings, with no
- * Android, Compose, state or logging. The form and the checks before sending both read each rule from here.
+ * Android, Compose, state or logging. Where the checks before sending test a rule defined here, they read it here.
  */
 internal object PayInFieldRules {
     /** Digits only, no separators. Callers strip formatting before asking. */
