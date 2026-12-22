@@ -20,8 +20,8 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Every call that sends a card refuses a postal code that is not five digits, before the transport sees a
- * request, and sends an accepted one as the five digits it checked. The trim before the check removes control
- * characters such as U+001F as well as spaces.
+ * request, and sends an accepted one as the five digits it checked. The trim before the check removes U+001F
+ * as well as spaces, and leaves U+0085, which is refused.
  */
 class PayInPostalCodeRefusalTest {
     private val timeout = 10.seconds
