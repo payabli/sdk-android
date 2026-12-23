@@ -103,7 +103,7 @@ class PayInFormMethodChangeInstrumentedTest {
         tap(PayInMethodType.BankAccount)
         told.clear()
 
-        rule.runOnIdle { configuration.value = both.copy(formatting = PayInFormatting(masksAccountNumber = false)) }
+        rule.runOnIdle { configuration.value = both.copy(formatting = PayInFormatting(expirySeparator = "-")) }
         rule.waitForIdle()
 
         assertToldNothing("a restyle told the host the method changed")

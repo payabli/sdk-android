@@ -97,13 +97,11 @@ public class PayInFormSection(
  *
  * @property groupsCardNumber card numbers display in fours. The value behind the field stays digits.
  * @property expirySeparator what sits between month and year in the expiry field.
- * @property masksAccountNumber a bank account number is obscured as it is typed, with a reveal control.
  */
 @Immutable
 public data class PayInFormatting(
     public val groupsCardNumber: Boolean = true,
     public val expirySeparator: String = "/",
-    public val masksAccountNumber: Boolean = true,
 ) {
     init {
         require(expirySeparator.isNotEmpty()) { "an expiry separator of nothing runs the month into the year" }
@@ -272,19 +270,6 @@ public class PayInFormConfiguration(
      */
     public fun showsFloatingLabelFor(field: PayInField): Boolean =
         labelLayout == PayInLabelLayout.Placeholder && field !in hiddenFieldLabels
-
-    /**
-     * True when this field is obscured as it is typed.
-     *
-     * A secret field is, except an account number under [PayInFormatting.masksAccountNumber] off.
-     * Public because a host that describes its own form has no other way to know.
-     *
-     * @param field the field asked about.
-     * @return true when the field is obscured as it is typed; false otherwise.
-     */
-    public fun masks(field: PayInField): Boolean =
-        field.input == PayInFieldInput.Secret &&
-            (field != PayInField.AccountNumber || formatting.masksAccountNumber)
 
     /**
      * As a `data class` would, over the copies rather than over what was handed in.

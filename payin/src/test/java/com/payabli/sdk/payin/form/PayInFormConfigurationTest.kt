@@ -353,10 +353,9 @@ class PayInFormConfigurationTest {
     }
 
     @Test
-    fun `formatting defaults to grouping the card number and masking the account`() {
+    fun `formatting defaults to grouping the card number and a slash in the expiry`() {
         val formatting = PayInFormatting()
         assertTrue(formatting.groupsCardNumber)
-        assertTrue(formatting.masksAccountNumber)
         assertEquals("/", formatting.expirySeparator)
     }
 

@@ -44,7 +44,7 @@ internal object PayInFormSummary {
         configuration.methodsOffered
             .flatMap { configuration.inputFieldsFor(it) }
             .distinct()
-            .filter { it.input == PayInFieldInput.Secret && configuration.masks(it) }
+            .filter { it.input == PayInFieldInput.Secret }
             .joinToString(", ") { it.fieldName }
             .ifEmpty { "none" }
 

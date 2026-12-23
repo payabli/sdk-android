@@ -196,13 +196,11 @@ class FormCustomizationTest {
     }
 
     @Test
-    fun `formatting follows its three switches`() {
+    fun `formatting follows its switches`() {
         val formatting =
-            configure(FormSettings(groupCardNumber = false, dashExpirySeparator = true, maskAccountNumber = false))
-                .formatting
+            configure(FormSettings(groupCardNumber = false, dashExpirySeparator = true)).formatting
         assertFalse(formatting.groupsCardNumber)
         assertEquals("-", formatting.expirySeparator)
-        assertFalse(formatting.masksAccountNumber)
     }
 
     @Test
