@@ -25,15 +25,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import com.payabli.sdk.payin.R
 import com.payabli.sdk.payin.form.CardBrand
@@ -101,17 +102,12 @@ private fun TypedField(
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isMasked = field.input == PayInFieldInput.Secret
-
-    // Keyed on the field. A configuration that puts a different secret field in this slot would
-    // otherwise inherit the reveal state and show what the payer types next in clear text.
-    var revealed by remember(field) { mutableStateOf(false) }
     val badgePlacement = context.configuration.cardBrandIconPlacement
 
     OutlinedTextField(
         value = value,
         onValueChange = { onValueChange(PayInFieldRules.filter(field, it)) },
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.notSavedAsPassword(field).fillMaxWidth(),
         enabled = context.enabled,
         isError = invalid,
         singleLine = true,
@@ -119,27 +115,11 @@ private fun TypedField(
         colors = context.fieldColors(),
         label = context.floatingLabel(field, label),
         placeholder = PayInStrings.placeholder(field, context.labels)?.let { { Text(it) } },
-        visualTransformation = field.transformation(context.configuration, revealed),
+        visualTransformation = field.transformation(context.configuration),
         keyboardOptions = field.keyboardOptions(),
         // The scheme the digits name, once they name one, in the slot the configuration names.
         leadingIcon = brandBadge(field, value, context).takeIf { badgePlacement == Leading },
-        trailingIcon =
-            if (!isMasked) {
-                brandBadge(field, value, context).takeIf { badgePlacement == Trailing }
-            } else {
-                {
-                    IconButton(onClick = { revealed = !revealed }, enabled = context.enabled) {
-                        Icon(
-                            imageVector = if (revealed) RevealOffIcon else RevealIcon,
-                            contentDescription =
-                                stringResource(
-                                    if (revealed) R.string.payabli_payin_hide else R.string.payabli_payin_reveal,
-                                    label,
-                                ),
-                        )
-                    }
-                }
-            },
+        trailingIcon = brandBadge(field, value, context).takeIf { badgePlacement == Trailing },
     )
 }
 
@@ -339,6 +319,15 @@ private fun Modifier.fieldName(
 ): Modifier = if (context.configuration.showsFloatingLabelFor(field)) this else semantics { contentDescription = label }
 
 /**
+ * Keeps a password manager from offering to save a secret field.
+ *
+ * @param field the field the control draws.
+ * @return the modifier, carrying [NotFillable] on a secret field.
+ */
+private fun Modifier.notSavedAsPassword(field: PayInField): Modifier =
+    if (field.input == PayInFieldInput.Secret) semantics { contentType = NotFillable } else this
+
+/**
  * Carries the message a sighted payer reads under the field into the control's own semantics.
  *
  * @param message the field's error message, or null when the field is clean.
@@ -360,22 +349,25 @@ private fun PayInField.keyboardOptions(): KeyboardOptions =
             when (input) {
                 PayInFieldInput.Number -> KeyboardType.Number
                 // NumberPassword, so the IME does not learn or suggest a security code or an
-                // account number. PasswordVisualTransformation only masks the drawing.
+                // account number.
                 PayInFieldInput.Secret -> KeyboardType.NumberPassword
                 PayInFieldInput.Email -> KeyboardType.Email
                 else -> KeyboardType.Text
             },
     )
 
-private fun PayInField.transformation(
-    configuration: PayInFormConfiguration,
-    revealed: Boolean,
-): VisualTransformation =
-    when {
-        this == PayInField.CardNumber && configuration.formatting.groupsCardNumber -> CardNumberSpacing
-        !revealed && input == PayInFieldInput.Secret -> PasswordVisualTransformation()
-        else -> VisualTransformation.None
+private fun PayInField.transformation(configuration: PayInFormConfiguration): VisualTransformation =
+    if (this == PayInField.CardNumber && configuration.formatting.groupsCardNumber) {
+        CardNumberSpacing
+    } else {
+        VisualTransformation.None
     }
+
+/**
+ * A content type that names no data an autofill service fills or saves. It replaces the password type
+ * Compose gives a field on a number-password keyboard.
+ */
+internal val NotFillable = ContentType("notApplicable")
 
 @Composable
 @ReadOnlyComposable
@@ -384,6 +376,4 @@ private fun expiryHint(configuration: PayInFormConfiguration): String =
 
 /** The box a scheme's mark is drawn into. Card-shaped, which is the shape each mark's tile is drawn to. */
 
-private val RevealIcon: ImageVector get() = PayInIcons.Reveal
-private val RevealOffIcon: ImageVector get() = PayInIcons.RevealOff
 private val ExpiryIcon: ImageVector get() = PayInIcons.Expiry

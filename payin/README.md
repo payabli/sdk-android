@@ -81,6 +81,9 @@ PayabliPayInForm(
 )
 ```
 
+Give the form on each screen its own `PayabliPayIn`. A form pushed over another form of the same instance is a
+second form, with or without a transition: it throws in a debuggable app and draws nothing in any other.
+
 ### Call the API from your own UI
 
 Pass the card number and security code as `String`s. The request copies them into buffers that can't be read
@@ -301,10 +304,10 @@ to every form in a tree.
 
 - Each field is named for a screen reader when its visible label is hidden or drawn above it.
 - A field's error is reported on the control itself.
-- The reveal and hide control, the expiry picker and the card-brand mark carry labels.
-- The security code is masked, and so is the account number while `masksAccountNumber` is on, which is the
-  default.
-- Secret fields open a number-password keyboard.
+- A filled field is read with its name and its value.
+- The expiry picker and the card-brand mark carry labels.
+- Every field shows what the payer types. The security code and the account number open a number-password
+  keyboard, which is told not to learn them.
 - The summary rows are read as one item.
 - Expiry picker rows are at least 48dp, with radio roles.
 

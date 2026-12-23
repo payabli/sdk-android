@@ -93,10 +93,6 @@
     <!-- The service refused this field. Its own wording may echo what the payer typed, so it is not shown. -->
     <string name="payabli_payin_error_not_accepted">That was not accepted</string>
 
-    <!-- The reveal button on a secret field, read by a screen reader. %1$s is the field's label. -->
-    <string name="payabli_payin_reveal">Show %1$s</string>
-    <string name="payabli_payin_hide">Hide %1$s</string>
-
     <!-- The form's message when a payment or an authorization fails, one per kind of failure. -->
     <string name="payabli_payin_failure_payment_declined">The payment was declined. Try another payment method.</string>
     <string name="payabli_payin_failure_payment_retry_later">The payment couldn\'t be completed. Please try again.</string>
