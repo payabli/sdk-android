@@ -14,13 +14,13 @@ import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public object PayabliAnswerCodes {
     /**
-     * The payer refusal [response] names, whatever its status.
+     * The payer refusal [response] names, whatever its status: a decline, or a fraud block.
      *
      * @param response the answered request.
      * @return the code, or null when the body names no payer refusal.
      */
     public fun payerRefusalCode(response: PayabliResponse): String? =
-        codeOf(response)?.takeIf { it in PAYER_REFUSAL_CODES }
+        codeOf(response)?.takeIf { it.startsWith(DECLINE_PREFIX) || it in FRAUD_BLOCK_CODES }
 
     /**
      * Whether a 401 refuses the payer, which a token refresh cannot fix and a replay would send again.
@@ -60,4 +60,6 @@ private val OPEN_OUTCOME_CODES: Map<String, PayabliErrorType> =
         "E9999" to PayabliErrorType.SERVER_ERROR,
     )
 
-private val PAYER_REFUSAL_CODES: Set<String> = setOf("E9005", "E9051")
+private const val DECLINE_PREFIX = "D"
+
+private val FRAUD_BLOCK_CODES: Set<String> = setOf("E9005", "E9051")

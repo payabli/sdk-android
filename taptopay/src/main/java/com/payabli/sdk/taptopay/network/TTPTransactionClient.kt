@@ -212,17 +212,12 @@ internal class TTPTransactionClient(
     }
 
     /**
-     * Reads an opening response, in the order the classification depends on.
+     * Reads an opening response: the status, then the envelope, because an error code behind a 2xx otherwise reads
+     * as an approval, then the payload. The payload is checked here so no success is logged for an empty one.
      *
-     * 1. The status first, because a transport failure means what follows is not this service speaking.
-     * 2. Then the envelope, because a refusal arrives as a `D`-prefixed code behind a 2xx and skipping this
-     *    is how a decline reads as an approval. A success is a 201 as often as a 200, so neither is
-     *    asserted.
-     * 3. Only then the payload, and an approval carrying none is a failure like any other.
-     *
-     * **That last check belongs here rather than above.** The success record is written in this function, so
-     * a caller rejecting an empty payload afterwards would throw with a call-succeeded record already in the
-     * log and no failure beside it, and an incident would read as a success the caller never received.
+     * @param route the route template a log may carry.
+     * @param response the answered request.
+     * @return the opened transaction.
      */
     private fun read(
         route: String,
@@ -254,13 +249,7 @@ internal class TTPTransactionClient(
                 LogField.safe("statusCode", response.statusCode),
                 LogField.safe("errorCode", envelope.code),
             ) { "the service did not approve the transaction" }
-            // Only a `D` is the payment being refused. Anything else is the service reporting a problem, and
-            // a caller acts on the two differently.
-            throw if (envelope.isDeclined) {
-                TTPTransactionException.Refused(envelope.code, envelope.reason, response.statusCode)
-            } else {
-                TTPTransactionException.ServiceRejected(envelope.code, envelope.reason, response.statusCode)
-            }
+            throw TTPTransactionException.ServiceRejected(envelope.code, envelope.reason, response.statusCode)
         }
         // Blank counts as absent. The field is required, so kotlinx accepts `""` and the identifier is the
         // one part of an approval this has to get right: a blank one reaches the reader, takes a card, and

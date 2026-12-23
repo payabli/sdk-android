@@ -41,9 +41,9 @@ class PayabliAnswerCodesTest {
     }
 
     @Test
-    fun `E9005 and E9051 refuse the payer at any status, and are declared only at 401`() {
-        listOf("E9005", "E9051").forEach { code ->
-            listOf(400, 401, 402).forEach { status ->
+    fun `a D code, E9005 and E9051 refuse the payer at any status, and are declared only at 401`() {
+        listOf("D0101", "D1004", "E9005", "E9051").forEach { code ->
+            listOf(200, 400, 401, 402, 409, 422, 500).forEach { status ->
                 assertEquals(
                     "$code at $status",
                     code,
@@ -63,6 +63,8 @@ class PayabliAnswerCodesTest {
             "not json",
             "[]",
             """{"code":"E9001"}""",
+            """{"code":"d0329"}""",
+            """{"code":"A0000"}""",
             """{"code":9005}""",
             """{"responseCode":9005}""",
             """{"code":null}""",

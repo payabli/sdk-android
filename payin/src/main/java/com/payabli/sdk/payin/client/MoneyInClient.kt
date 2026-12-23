@@ -126,6 +126,7 @@ internal class MoneyInClient(
                 bodySerializer = AuthorizedCaptureBody.serializer(),
                 route = PayInRoutes.CAPTURE_AUTHORIZED,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
+                isCallerRefusal = PayabliAnswerCodes::isPayerRefusal,
                 isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
             )
         return read(PayInRoutes.CAPTURE_AUTHORIZED, transport.execute(payabliRequest))
@@ -154,6 +155,7 @@ internal class MoneyInClient(
                 path = PayInRoutes.void(transId.trim()),
                 route = PayInRoutes.VOID,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
+                isCallerRefusal = PayabliAnswerCodes::isPayerRefusal,
                 isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
             )
         return read(PayInRoutes.VOID, transport.execute(payabliRequest))
@@ -276,8 +278,8 @@ internal class MoneyInClient(
     }
 
     /**
-     * Reads the outcome: a code that leaves it open, or a refusal of the payer, whatever the status; then a 402, a
-     * decline whatever its code; then the status; then the envelope, because a decline behind a 2xx otherwise reads as
+     * Reads the outcome: a refusal of the payer, then a code that leaves it open, whatever the status; then a 402, a
+     * decline whatever its code; then the status; then the envelope, because an error behind a 2xx otherwise reads as
      * an approval; then the payload. A success is a 201 as often as a 200.
      *
      * @param route the route template a log may carry.
@@ -290,15 +292,6 @@ internal class MoneyInClient(
     ): PayInResult {
         val text = response.bodyAsText()
         val said = AnswerFields.of(text)
-        PayabliAnswerCodes.openOutcomeType(response)?.let { type ->
-            logger.warn(
-                LogField.safe("event", "payin_transaction_not_approved"),
-                LogField.safe("route", route),
-                LogField.safe("statusCode", response.statusCode),
-                LogField.safe("errorCode", said.code),
-            ) { "the service left the transaction's outcome open" }
-            throw PayInException.ServiceError(said.failure(response.statusCode), type)
-        }
         if (PayabliAnswerCodes.payerRefusalCode(response) != null) {
             logger.warn(
                 LogField.safe("event", "payin_transaction_not_approved"),
@@ -307,6 +300,15 @@ internal class MoneyInClient(
                 LogField.safe("errorCode", said.code),
             ) { "the service refused the payer" }
             throw PayInException.Refused(said.failure(response.statusCode))
+        }
+        PayabliAnswerCodes.openOutcomeType(response)?.let { type ->
+            logger.warn(
+                LogField.safe("event", "payin_transaction_not_approved"),
+                LogField.safe("route", route),
+                LogField.safe("statusCode", response.statusCode),
+                LogField.safe("errorCode", said.code),
+            ) { "the service left the transaction's outcome open" }
+            throw PayInException.ServiceError(said.failure(response.statusCode), type)
         }
         if (response.statusCode == HttpURLConnection.HTTP_PAYMENT_REQUIRED) {
             logger.warn(
@@ -369,13 +371,7 @@ internal class MoneyInClient(
                 LogField.safe("route", route),
                 LogField.safe("errorCode", envelope.code),
             ) { "the service did not approve the transaction" }
-            // Only a `D` is a decline. An `E`, or a family this SDK does not know, is the service reporting a
-            // problem rather than the payment being refused, and a caller acts on the two differently.
-            throw if (envelope.isDeclined) {
-                PayInException.Refused(failure)
-            } else {
-                PayInException.ServiceError(failure)
-            }
+            throw PayInException.ServiceError(failure)
         }
         logger.debug(
             LogField.safe("event", "payin_call_succeeded"),

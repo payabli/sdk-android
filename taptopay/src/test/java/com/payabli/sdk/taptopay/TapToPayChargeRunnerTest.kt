@@ -1289,12 +1289,14 @@ class TapToPayChargeRunnerTest {
             assertEquals(TapToPayCapture.UNKNOWN, failure?.capture)
         }
 
-    /** A first charge's time, a declared retry's time half the bound later, how the retry failed, and the cards read. */
+    /** A first charge and its declared retry half the bound later: how the retry failed, and what both left behind. */
     private class AnsweredResend(
         val failure: TapToPayException?,
         val firstSentAt: Long,
         val resentAt: Long,
         val cardsRead: Int,
+        val firstKey: String?,
+        val keys: ChargeKeyStore,
     )
 
     /**
@@ -1338,7 +1340,14 @@ class TapToPayChargeRunnerTest {
                 runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
             }.exceptionOrNull()
         val cardsRead = fixture.enrollment.trace.count { it == READ }
-        return AnsweredResend(failure as? TapToPayException, firstSentAt, resentAt, cardsRead)
+        return AnsweredResend(
+            failure as? TapToPayException,
+            firstSentAt,
+            resentAt,
+            cardsRead,
+            fixture.keySent(),
+            fixture.keys,
+        )
     }
 
     @Test
@@ -1414,6 +1423,24 @@ class TapToPayChargeRunnerTest {
 
             assertEquals(PayabliErrorType.PAYMENT_NOT_OPENED, resend.failure?.type)
             assertEquals("the answered resend kept its clock", listOf(resend.resentAt), ChargeKeyStore.heldSince())
+        }
+
+    @Test
+    fun `a resend answered with a D code asks for no card and keeps the key, the capture unknown`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            listOf(400, 401, 402, 409, 422, 500).forEach { status ->
+                ChargeKeyStore.forgetHeld()
+                val resend = resendAnswered("""{"code":"D0101","reason":"Declined"}""", status = status)
+
+                assertEquals("$status", PayabliErrorType.PAYMENT_NOT_OPENED, resend.failure?.type)
+                assertEquals("$status", TapToPayCapture.UNKNOWN, resend.failure?.capture)
+                assertEquals("$status", status, resend.failure?.httpStatus)
+                assertEquals("$status", "D0101", resend.failure?.rawCode)
+                assertEquals("$status: only the first charge read a card", 1, resend.cardsRead)
+                assertEquals("$status: the key's clock", listOf(resend.resentAt), ChargeKeyStore.heldSince())
+                val next = resend.keys.reserve(ENTRY, PayabliEnvironment.SANDBOX, PayabliAttempt.Retry)
+                assertEquals("$status: the next retry's key", resend.firstKey, next.key)
+            }
         }
 
     @Test
@@ -4730,8 +4757,8 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `a refusal of the payer at the opening is the payment not opened, asks for no card, and releases the key`() =
         runTest(timeout = TEST_TIMEOUT) {
-            listOf("E9005", "E9051").forEach { code ->
-                listOf(400, 401).forEach { status ->
+            listOf("D0101", "E9005", "E9051").forEach { code ->
+                listOf(400, 401, 402, 409, 422, 500).forEach { status ->
                     var openings = 0
                     val fixture =
                         SessionFixture(

@@ -610,6 +610,22 @@ class MoneyInClientTest {
         }
 
     @Test
+    fun `a D code is a decline on every route at every status, naming the transaction`() =
+        runTest(timeout = timeout) {
+            val body = """{"code":"D0101","reason":"Declined","data":{"paymentTransId":"101-dcl"}}"""
+            listOf(200, 400, 401, 402, 409, 422, 500).forEach { status ->
+                routes.forEach { (name, call) ->
+                    val failure = failureOf(body, status, call) as? PayInException.Refused
+
+                    assertEquals("$name $status", PayabliErrorType.PAYMENT_DECLINED, failure?.type)
+                    assertEquals("$name $status", status, failure?.httpStatus)
+                    assertEquals("$name $status", "D0101", failure?.rawCode)
+                    assertEquals("$name $status", "101-dcl", failure?.failure?.paymentTransId)
+                }
+            }
+        }
+
+    @Test
     fun `a 402 is a decline on every route, a D code or not, naming the transaction`() =
         runTest(timeout = timeout) {
             val answers =
@@ -647,17 +663,14 @@ class MoneyInClientTest {
         }
 
     @Test
-    fun `a payment and an authorization declare a 401 payer refusal as their caller's refusal, and no other 401`() =
+    fun `every money route declares a 401 payer refusal as its caller's refusal, and no other 401`() =
         runTest(timeout = timeout) {
-            listOf<Pair<String, suspend MoneyInClient.() -> Unit>>(
-                "capture" to { capture("e", cardRequest()) },
-                "authorize" to { authorize("e", cardRequest()) },
-            ).forEach { (name, call) ->
+            routes.forEach { (name, call) ->
                 val transport = FakePayInTransport.answering(approved)
                 MoneyInClient(transport, RecordingSdkLogger()).call()
                 val isCallerRefusal = transport.request!!.isCallerRefusal
 
-                listOf("E9005", "E9051").forEach { code ->
+                listOf("D0101", "E9005", "E9051").forEach { code ->
                     assertTrue("$name $code", isCallerRefusal(response(401, """{"code":"$code"}""")))
                     assertFalse("$name $code on 400", isCallerRefusal(response(400, """{"code":"$code"}""")))
                 }

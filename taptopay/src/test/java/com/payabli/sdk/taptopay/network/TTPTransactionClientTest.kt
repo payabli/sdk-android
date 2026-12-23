@@ -117,8 +117,8 @@ class TTPTransactionClientTest {
     @Test
     fun `a refusal of the payer at the opening is the payment being refused, whatever the status`() =
         runTest(timeout = timeout) {
-            listOf("E9005", "E9051").forEach { code ->
-                listOf(400, 401, 403).forEach { status ->
+            listOf("D0101", "E9005", "E9051").forEach { code ->
+                listOf(200, 400, 401, 402, 403, 404, 409, 422, 500).forEach { status ->
                     val (_, client) = client(answer("""{"code":"$code","reason":"Blocked"}""", status))
 
                     val failure = runCatching { client.open() }.exceptionOrNull() as? TTPTransactionException.Refused
@@ -136,7 +136,7 @@ class TTPTransactionClientTest {
             client.open()
             val isCallerRefusal = transport.requests.single().isCallerRefusal
 
-            listOf("E9005", "E9051").forEach { code ->
+            listOf("D0101", "E9005", "E9051").forEach { code ->
                 assertTrue(code, isCallerRefusal(answer("""{"code":"$code"}""", 401)))
                 assertFalse("$code on 400", isCallerRefusal(answer("""{"code":"$code"}""", 400)))
             }

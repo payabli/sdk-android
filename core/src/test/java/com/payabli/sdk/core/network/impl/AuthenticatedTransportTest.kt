@@ -14,6 +14,7 @@ import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.network.AuthRecoveryPolicy
 import com.payabli.sdk.core.network.HttpMethod
+import com.payabli.sdk.core.network.PayabliAnswerCodes
 import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliSendMark
@@ -62,6 +63,7 @@ private const val WIDENED = 419
 /** Distinctive so a log assertion can tell a resolved path apart from the route template. */
 private const val ID_SENTINEL = "PAY-9f3c1d-SENTINEL"
 private const val ROUTE = "/api/pay/{id}"
+private const val DECLINED_BODY = """{"code":"D0101","reason":"Declined"}"""
 private const val OPEN_BODY = """{"code":"OPEN"}"""
 private const val BODY_SENTINEL = """{"amount":"1.00","pan":"SENTINEL-NEVER-LOG"}"""
 
@@ -821,6 +823,25 @@ class AuthenticatedTransportTest {
                 }
 
                 assertFalse(mark.mayHaveLeft)
+            }
+        }
+
+    @Test
+    fun `a 401 carrying a D code is sent once and refreshes nothing`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to DECLINED_BODY, OK to "{}")
+                val refreshes = AtomicInteger()
+                val auth = authWithCountingRefresh(refreshes)
+                val request =
+                    callerRefusalRequest(HttpMethod.POST, isCallerRefusal = PayabliAnswerCodes::isPayerRefusal)
+
+                val answer = stack(server, auth).execute(request)
+
+                assertEquals(DECLINED_BODY, answer.bodyAsText())
+                assertEquals("no replay", 1, server.recorded.size)
+                assertEquals("no refresh", 0, refreshes.get())
+                assertNull("the session is untouched", auth.terminalFailure)
             }
         }
 
