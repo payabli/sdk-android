@@ -457,6 +457,13 @@ Act on `type`. Log `httpStatus` and `rawCode`, and quote them when you contact s
 - The checklists for what you use: [card-not-present](payin/README.md#go-live) and
   [Tap to Pay](taptopay/README.md#go-live).
 
+The SDK uses the platform trust store and offers no pinning. Your app may pin its own servers. Do not
+include Payabli's hosts in `NSPinnedDomains` or a `pin-set`. Payabli rotates its certificates without
+notice to apps, and a pin on them stops payments.
+
+If the device trusts a certificate authority that an attacker controls, such as a rogue enterprise root,
+the attacker could read or alter SDK traffic, including card and bank data.
+
 ## Reference
 
 ### Guides
