@@ -52,10 +52,13 @@ These are settled decisions. A finding that amounts to reversing one is not a fi
   `:telemetry`. A change to a public declaration regenerates it in the same pull request, and CI fails when
   the two differ.
 - **The payment form takes its colours, type and shapes from the host's `MaterialTheme`.** A literal colour,
-  text style or shape under `payin/.../ui` is a defect; the absence of one is not. The theme has no spacing
-  role, so the default gaps are in `PayInFormSpacing`.
-- **A test that needs hardware is excluded, not skipped.** It carries `@ManualDeviceTest`, which the automated
-  runs exclude with `notAnnotation`, so a skip in an automated run still means something.
+  text style or shape that the form is drawn with is a defect; the absence of one is not. The fill of an icon
+  path in `PayInIcons` is not one, because the tint replaces it. The theme has no spacing role, so the default
+  gaps are in `PayInFormSpacing`.
+- **A test that a run can't answer is excluded, not skipped**, so a skip in an automated run still means
+  something. `@ManualDeviceTest` marks a test that needs hardware, a throttled link or live credentials, and
+  each one states its reason. CI excludes the annotation with `notAnnotation`. The `:payin` and `:taptopay`
+  build files also exclude their live tests by class name, with `notClass`.
 - **Card numbers, security codes and account numbers are held in `SensitiveDigits`**, a buffer the SDK
   overwrites after use, because a `String` can't be overwritten. A new long-lived `String` copy of one is a
   defect. The app's own `String` is outside the SDK's control.
