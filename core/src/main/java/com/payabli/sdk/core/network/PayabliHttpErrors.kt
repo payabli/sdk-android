@@ -68,29 +68,9 @@ private typealias FieldFailures =
     >
 
 /**
- * Maps an HTTP status to a typed [PayabliException].
- *
- * Contract-zone rather than `internal` because endpoint clients in `:payin` and `:taptopay` call it, and
- * `internal` is module-scoped.
- *
- * ### This mapper reads the status line only
- *
- * A 2xx returns null unconditionally, which is **not** the same as success:
- *
- * - the legacy device routes report a refusal inside a 200, as `isSuccess: false`, which
- *   [PayabliEnvelope.declineOutcome] surfaces and this mapper cannot see;
- * - a v2 envelope can arrive on a 2xx with a `D`-prefixed code, which [PayabliV2Envelope.isDeclined]
- *   surfaces.
- *
- * Both are the endpoint client's job. The usual sequence is:
- *
- * ```kotlin
- * val response = transport.execute(request)
- * PayabliHttpErrors.from(response)?.let { throw it }
- * PayabliEnvelope.declineOutcome(response.body)?.let { /* legacy in-body failure */ }
- * ```
- *
- * ### Mapping
+ * Maps an HTTP status to a typed [PayabliException]. The status alone decides the type; the body only fills its fields.
+ * A 2xx returns null, which is not success: the endpoint client still reads a refusal in the body, through
+ * [PayabliEnvelope.declineOutcome] or [PaymentAnswerCode].
  *
  * | Status | Result |
  * |---|---|
@@ -100,16 +80,9 @@ private typealias FieldFailures =
  * | 402 | [PayabliDeclineException] |
  * | 403 | [PayabliGenericException], [PayabliErrorType.PERMISSION_DENIED] |
  * | 409 | [PayabliGenericException], [PayabliErrorType.CONFLICT] |
- * | 410 | [PayabliGenericException], [PayabliErrorType.SESSION_BURNED] |
+ * | 410 | [PayabliGenericException], [PayabliErrorType.SESSION_BURNED]; specified, never observed |
  * | >= 500 | [PayabliServerException] |
  * | any other non-2xx | [PayabliGenericException], [PayabliErrorType.UNKNOWN] |
- *
- * **The status alone fixes the classification; the body only decides how many fields get filled.** A
- * malformed body costs fields, never the code, so a caller's `when (code)` branch cannot flip because a
- * proxy returned HTML.
- *
- * 410 is mapped to the specification. No endpoint has been observed producing one, so treat that row as
- * specified rather than confirmed.
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public object PayabliHttpErrors {

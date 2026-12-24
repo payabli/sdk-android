@@ -9,11 +9,6 @@ import kotlinx.serialization.InternalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-// File-private rather than in a companion: the serialization plugin generates the companion that
-// holds serializer(), so declaring a private one here would make serializer() inaccessible.
-private const val APPROVED_PREFIX = "A"
-private const val DECLINED_PREFIX = "D"
-
 /**
  * The v2 response envelope used by the MoneyIn APIs.
  *
@@ -39,11 +34,9 @@ public class PayabliV2Envelope<T>(
     @SerialName("data")
     public val payload: T? = null,
 ) {
-    /** Approved family. */
-    public val isApproved: Boolean get() = code.startsWith(APPROVED_PREFIX)
+    public val isApproved: Boolean get() = PaymentAnswerCode.isApproval(code)
 
-    /** Declined family. */
-    public val isDeclined: Boolean get() = code.startsWith(DECLINED_PREFIX)
+    public val isDeclined: Boolean get() = PaymentAnswerCode.isDecline(code)
 
     /**
      * Never includes [payload] or [reason]: both may echo request data.

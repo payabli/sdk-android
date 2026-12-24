@@ -624,6 +624,8 @@ package com.payabli.sdk.core.network {
   }
 
   public static final class PaymentAnswerCode.Companion {
+    method public boolean isApproval(String code);
+    method public boolean isDecline(String code);
     method public boolean isOpenOutcomeAnswered401(com.payabli.sdk.core.network.PayabliResponse response);
     method public boolean isPayerRefusalAnswered401(com.payabli.sdk.core.network.PayabliResponse response);
     method public com.payabli.sdk.core.network.PaymentAnswerCode? of(com.payabli.sdk.core.network.PayabliResponse response);

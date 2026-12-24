@@ -32,8 +32,8 @@ import java.net.HttpURLConnection
 
 /**
  * The MoneyIn calls: capture, authorize, capture an authorization, and void. Stateless and never wrapped in `Retry`;
- * the flow reserves an idempotency key per attempt, and the transport replays a request refused with an exact 401.
- * A refused input can arrive as a 401, which the transport treats as a rejected credential before this class sees it.
+ * the flow reserves an idempotency key per attempt. The transport refreshes and replays on a 401, a refused input
+ * included, unless its code refuses the payer or leaves the outcome open.
  */
 internal class MoneyInClient(
     private val transport: PayabliTransport,

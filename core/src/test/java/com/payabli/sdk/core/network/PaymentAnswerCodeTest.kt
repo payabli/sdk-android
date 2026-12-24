@@ -63,6 +63,13 @@ class PaymentAnswerCodeTest {
         }
 
     @Test
+    fun `only an A code is an approval and only a D code is a decline`() =
+        listOf("A0000", "D0101", "E9005", "E9051", "E9060", "a0001", "d0329", " A0000", "").forEach { code ->
+            assertEquals("'$code'", code == "A0000", PaymentAnswerCode.isApproval(code))
+            assertEquals("'$code'", code == "D0101", PaymentAnswerCode.isDecline(code))
+        }
+
+    @Test
     fun `each transport check answers only for a 401 carrying its own kind of code`() =
         forEachRowAndStatus { row, response, label ->
             val unauthorized = response.statusCode == 401

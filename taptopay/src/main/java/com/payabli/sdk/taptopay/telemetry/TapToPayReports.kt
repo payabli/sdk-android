@@ -246,8 +246,8 @@ internal object TapToPayReports {
     /**
      * A decline from either shape the service answers one in.
      *
-     * The transaction client reads a payer-refusal code at any status, and an HTTP 402 carrying none is turned
-     * into [PayabliDeclineException] by the shared error table.
+     * The transaction client reads a payer-refusal code at any status, and an HTTP 402 whose code decides
+     * nothing is turned into [PayabliDeclineException] by the shared error table.
      */
     private fun Throwable.isDecline(): Boolean =
         this is TTPTransactionException.Refused || this is PayabliDeclineException
@@ -275,7 +275,7 @@ internal object TapToPayReports {
                 when (it) {
                     is CardReaderFailure -> it.code
                     is TTPTransactionException -> it.code
-                    // A 402 whose code is no payer refusal. Fixed vocabulary, like the two above.
+                    // A 402 whose code decides nothing. Fixed vocabulary, like the two above.
                     is PayabliDeclineException -> it.rawCode
                     else -> null
                 }

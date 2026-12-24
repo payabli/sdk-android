@@ -40,7 +40,7 @@ public sealed class PaymentAnswerCode(
             val code =
                 PayabliJson.decodeOrNull(PayabliHttpErrors.ServiceCode.serializer(), response.bodyAsText())?.rawCode
                     ?: return null
-            if (code.startsWith("D")) return PayerRefused(code)
+            if (isDecline(code)) return PayerRefused(code)
             return when (code) {
                 "E9005", "E9051" -> PayerRefused(code)
                 "E9060" -> OutcomeOpen(code, PayabliErrorType.UNKNOWN)
@@ -48,6 +48,22 @@ public sealed class PaymentAnswerCode(
                 else -> null
             }
         }
+
+        /**
+         * Whether a code is one of the approvals, which all start with `A`.
+         *
+         * @param code the code exactly as the service wrote it.
+         * @return true for an approval; false otherwise.
+         */
+        public fun isApproval(code: String): Boolean = code.startsWith("A")
+
+        /**
+         * Whether a code is one of the declines, which all start with `D`.
+         *
+         * @param code the code exactly as the service wrote it.
+         * @return true for a decline; false otherwise.
+         */
+        public fun isDecline(code: String): Boolean = code.startsWith("D")
 
         /**
          * Whether a 401 refuses the payer. A token refresh cannot fix it, and a replay would send the payment again.

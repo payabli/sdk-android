@@ -1428,7 +1428,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `a resend answered with a D code asks for no card and keeps the key, the capture unknown`() =
         runTest(timeout = TEST_TIMEOUT) {
-            listOf(400, 401, 402, 409, 422, 500).forEach { status ->
+            listOf(400, 401, 402, 404, 409, 422, 500).forEach { status ->
                 ChargeKeyStore.forgetHeld()
                 val resend = resendAnswered("""{"code":"D0101","reason":"Declined"}""", status = status)
 
@@ -4759,7 +4759,7 @@ class TapToPayChargeRunnerTest {
     fun `a refusal of the payer at the opening is the payment not opened, asks for no card, and releases the key`() =
         runTest(timeout = TEST_TIMEOUT) {
             listOf("D0101", "E9005", "E9051").forEach { code ->
-                listOf(400, 401, 402, 409, 422, 500).forEach { status ->
+                listOf(400, 401, 402, 404, 409, 422, 500).forEach { status ->
                     var openings = 0
                     val fixture =
                         SessionFixture(
