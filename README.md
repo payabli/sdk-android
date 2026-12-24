@@ -356,6 +356,9 @@ PayabliPayInForm(
 )
 ```
 
+If your fee depends on the payer's postal code, the form also takes an optional `onPostalCodeChanged`; see
+[Reprice on the postal code](payin/README.md#reprice-on-the-postal-code).
+
 The [card-not-present guide](payin/README.md) covers the direct API, storing and charging a saved method,
 authorizing and capturing, voiding, and the form's configuration and styling.
 

@@ -301,6 +301,9 @@ Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScroll
 }
 ```
 
+If your fee depends on the payer's postal code, also pass `onPostalCodeChanged`; see
+[Reprice on the postal code](../payin/README.md#reprice-on-the-postal-code).
+
 `finish` completes the outcome once and closes the Activity. When the customer closes it before the SDK reports,
 complete `unknown` if the outcome isn't complete yet: a submission may already be in flight, so your app checks the
 payment before charging again.
