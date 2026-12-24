@@ -185,6 +185,31 @@ class TelemetryUploaderTest {
                 }
         }
 
+    /** An event of one payment carries the digest grouping its sends, beside the device facts, not in properties. */
+    @Test
+    fun aPaymentsEventCarriesItsRetryKeyDigest() =
+        runTest {
+            val transport = FakeTransport()
+            val grouped = context.forPayment(DIGEST)
+
+            TelemetryUploader(transport, context, logger).send(listOf(anEvent(grouped)))
+
+            val body = transport.bodyAsText()
+            assertTrue(body, body.endsWith(""""modelName":"Pixel 7a","retryKeyHash":"$DIGEST"}]}"""))
+        }
+
+    /** An event of no payment has no digest, and the field is left out rather than sent as null. */
+    @Test
+    fun anEventOfNoPaymentLeavesTheRetryKeyDigestOut() =
+        runTest {
+            val transport = FakeTransport()
+
+            TelemetryUploader(transport, context, logger).send(listOf(anEvent()))
+
+            val body = transport.bodyAsText()
+            assertFalse(body, body.contains("retryKeyHash"))
+        }
+
     /**
      * The fixed fields are fixed, and a caller cannot reach them.
      *
@@ -346,6 +371,8 @@ class TelemetryUploaderTest {
         val REPORTABLE = Regex("^[a-z][a-z0-9]*$")
 
         const val DEVICE = "9f2c4b7e1a05d38c6e4b90f7c2a1d5e3"
+
+        const val DIGEST = "q1w2e3r4t5y6u7i8o9p0aZ"
 
         fun aDevice() =
             TelemetryDeviceContext(

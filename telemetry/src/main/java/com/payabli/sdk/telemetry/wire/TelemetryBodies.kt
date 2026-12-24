@@ -42,6 +42,8 @@ internal class TelemetryEventBody(
     val osVersion: String? = null,
     val modelName: String? = null,
     val packageName: String? = null,
+    /** A digest of the held idempotency key that groups one payment's sends; omitted on any other event. */
+    val retryKeyHash: String? = null,
 ) {
     companion object {
         /** The only shape this client sends. */
