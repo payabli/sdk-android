@@ -19,8 +19,7 @@ import kotlinx.serialization.Serializable
  * Distinct from [PayabliEnvelope], which wraps the legacy device routes and reports business
  * failures as HTTP 200. Do not conflate them.
  *
- * The SDK ignores any envelope-level `token` field: every authenticated request reuses the access
- * token the session already holds.
+ * The answer's `token` field is not read.
  *
  * @property code the only field the server always sends. A body without it is a decode failure.
  */
