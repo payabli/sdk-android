@@ -96,9 +96,11 @@ onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a Stri
 
 - It gives you the postal code the method on screen asks for: the card's for a card, the billing one for a bank
   account. Card and bank account numbers stay in the form.
-- It's called when that postal code is valid and differs from the last one you got, not on every keystroke.
-- `null` means the last postal code you got no longer stands: the payer switched to a method that has none yet, your
-  configuration removed the field, or the form emptied itself. After a success, `null` arrives before `onCompleted`.
+- It's called when that postal code is valid and differs from the last one you got, not on every keystroke. A form
+  that opens over a postal code already typed gives it once.
+- `null` means the last postal code you got no longer stands: the payer or your configuration changed the method to one
+  that has none yet, your configuration removed the field, or the form emptied itself. After a success, `null` arrives
+  before `onCompleted`. The payer editing or erasing the postal code doesn't send `null`.
 - When the method and the postal code change together, `onMethodChanged` is called first.
 - The postal code is the payer's personal data. Don't log it.
 

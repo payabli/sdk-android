@@ -44,10 +44,13 @@ import kotlinx.coroutines.flow.first
  * passed to no callback. This version accepts the callback and never calls it.
  *
  * The code is the one the method on screen asks for: the card's postal code for a card, the billing postal code for a
- * bank account. It is given once it passes the form's own check and differs from the last one given. Null says the
- * code last given no longer stands: the method on screen asks for none or has no valid one yet, or the form emptied
- * it, which on a success is before [onCompleted]. The payer erasing the code gives nothing, the form leaving the
- * screen gives nothing, and the form opens silently. **It is the payer's personal data: don't log it.**
+ * bank account. It is given once it passes the form's own check and differs from the last one given. A form opening
+ * over a code already typed gives it once, and a form opening empty gives nothing.
+ *
+ * Null says the code last given no longer stands: the method on screen changed to one with no valid code, the
+ * configuration removed the field, or the form emptied itself, which on a success is before [onCompleted]. The payer
+ * editing or erasing the code doesn't give null, and neither does the form leaving the screen. **It is the payer's
+ * personal data: don't log it.**
  *
  * **It looks like the app it is in.** With no [style] it takes its colors, type and shapes from the host's
  * `MaterialTheme`, so light, dark and dynamic color arrive with nothing passed. Use
