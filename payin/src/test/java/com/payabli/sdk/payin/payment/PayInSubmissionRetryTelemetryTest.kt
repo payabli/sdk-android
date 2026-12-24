@@ -4,7 +4,10 @@ import com.payabli.sdk.core.config.PayabliEnvironment
 import com.payabli.sdk.core.model.PayabliAttempt
 import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliGenericException
+import com.payabli.sdk.core.network.PayabliRequest
+import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliTransport
+import com.payabli.sdk.core.network.PayabliV2Envelope
 import com.payabli.sdk.core.telemetry.SessionScopedRecorder
 import com.payabli.sdk.core.telemetry.TelemetryDeviceContext
 import com.payabli.sdk.core.telemetry.TelemetryEvents
@@ -28,6 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.KSerializer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -135,6 +139,20 @@ class PayInSubmissionRetryTelemetryTest {
             assertEquals(listOf("1", "1", "1"), recorded.map { it.attempt })
             assertEquals(3, recorded.mapNotNull { it.paymentCorrelator }.toSet().size)
             assertEquals(minted.takeLast(3).map(::paymentCorrelatorOf), recorded.map { it.paymentCorrelator })
+        }
+
+    /** A resend that fails before it leaves the device still took the key, so it counts, as the next one does. */
+    @Test
+    fun `a resend that never left the device is counted and the next resend follows it`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            submissionOver(dropped()).capture(TEST_ENTRY_POINT, cardRequest("order-1"))
+            submissionOver(neverLeaves())
+                .capture(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+            submissionOver(dropped()).capture(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+
+            assertEquals(listOf("1", "2", "3"), recorded.map { it.attempt })
+            assertEquals(1, minted.size)
+            recorded.forEach { assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator) }
         }
 
     @Test
@@ -435,6 +453,17 @@ class PayInSubmissionRetryTelemetryTest {
             assertNull(it.event, it.paymentCorrelator)
         }
     }
+
+    /** Fails before the request is handed over, so the send is known not to have left. */
+    private fun neverLeaves(): PayabliTransport =
+        object : PayabliTransport {
+            override suspend fun execute(request: PayabliRequest): PayabliResponse = throw networkDrop()
+
+            override suspend fun <T> execute(
+                request: PayabliRequest,
+                payloadSerializer: KSerializer<T>,
+            ): PayabliV2Envelope<T> = throw networkDrop()
+        }
 
     private fun dropped(): FakePayInTransport = FakePayInTransport.failingWith(networkDrop())
 

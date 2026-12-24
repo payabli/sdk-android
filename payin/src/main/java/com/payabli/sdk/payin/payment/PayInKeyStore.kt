@@ -147,9 +147,11 @@ internal class PayInKeyStore(
     ): String = "${environment.name}/$entry"
 
     /**
-     * A key [reserve] chose, whether it was already recorded, the payment it was first sent for, and which send of
-     * the key this is: 1 for a key just minted, held or not, and one more for each resend of a held key. Not a
-     * `data class`, and the key's getter is `@get:JvmSynthetic`, so neither a `toString` nor Java reaches the key.
+     * A key [reserve] chose, whether it was already recorded, the payment it was first sent for, and which
+     * reservation of the key this is. A minted key is 1, whether or not it was recorded: a key past the capacity is
+     * not recorded, so each of its sends is 1. A recorded key counts every reservation of it, a send that failed
+     * before it left the device included. Not a `data class`, and the key's getter is `@get:JvmSynthetic`, so
+     * neither a `toString` nor Java reaches the key.
      */
     internal class Reserved(
         @get:JvmSynthetic val key: String,
@@ -226,7 +228,7 @@ internal class HeldKey(
     /** Whether the service may know this key, which keeps it held when no send of it is under way. */
     var carried: Boolean = false
 
-    /** How many sends of this key have been reserved, the first included. */
+    /** How many times this key has been reserved, the first included, whether or not each send left the device. */
     var attempts: Int = 1
 
     fun matches(

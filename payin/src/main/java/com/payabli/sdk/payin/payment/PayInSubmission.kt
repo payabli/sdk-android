@@ -767,7 +767,7 @@ internal class PayInSubmission(
         var reused: Boolean = false
             private set
 
-        /** Which send of [key] this is, from 1, or 0 until a key is reserved. */
+        /** Which reservation of [key] this is, as [PayInKeyStore.Reserved.attempt] counts it, or 0 until a key is reserved. */
         var attempt: Int = 0
             private set
 
