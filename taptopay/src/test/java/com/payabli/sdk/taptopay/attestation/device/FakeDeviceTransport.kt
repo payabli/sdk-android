@@ -29,11 +29,8 @@ internal class FakeDeviceTransport(
     val requestBody: String get() = request.body?.toString(Charsets.UTF_8).orEmpty()
 
     /**
-     * Suspends once before answering, which a real transport always does.
-     *
-     * Without it this double completes eagerly, and a suspend call that never suspends never observes
-     * cancellation. That hid a charge whose closing call ran in a cancellable context: the guarantee could
-     * not be shown to fail here, so the test asserting it passed either way.
+     * Suspends once before answering, so a cancelled caller is seen to cancel here as it is over a real transport.
+     * Takes the hand-off back on a 401 the request does not read as an open outcome.
      */
     override suspend fun execute(request: PayabliRequest): PayabliResponse {
         unsent(request)?.let { throw it }
@@ -44,7 +41,11 @@ internal class FakeDeviceTransport(
         }
         requests += request
         yield()
-        return respond(request)
+        val response = respond(request)
+        if (response.statusCode == 401 && !request.isOpenOutcome(response)) {
+            currentCoroutineContext()[PayabliSendMark]?.lower()
+        }
+        return response
     }
 
     /**

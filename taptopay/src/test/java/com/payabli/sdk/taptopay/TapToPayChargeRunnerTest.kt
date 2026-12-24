@@ -1437,7 +1437,8 @@ class TapToPayChargeRunnerTest {
                 assertEquals("$status", status, resend.failure?.httpStatus)
                 assertEquals("$status", "D0101", resend.failure?.rawCode)
                 assertEquals("$status: only the first charge read a card", 1, resend.cardsRead)
-                assertEquals("$status: the key's clock", listOf(resend.resentAt), ChargeKeyStore.heldSince())
+                val clock = if (status == 401) resend.firstSentAt else resend.resentAt
+                assertEquals("$status: the key's clock", listOf(clock), ChargeKeyStore.heldSince())
                 val next = resend.keys.reserve(ENTRY, PayabliEnvironment.SANDBOX, PayabliAttempt.Retry)
                 assertEquals("$status: the next retry's key", resend.firstKey, next.key)
             }
