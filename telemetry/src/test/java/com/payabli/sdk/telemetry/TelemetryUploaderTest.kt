@@ -192,7 +192,8 @@ class TelemetryUploaderTest {
             val transport = FakeTransport()
             val grouped = context.forPayment(CORRELATOR)
 
-            TelemetryUploader(transport, context, logger).send(listOf(anEvent(grouped)))
+            TelemetryUploader(transport, context, logger)
+                .send(listOf(anEvent(grouped, TelemetryEvents.PAYIN_CAPTURE_COMPLETED)))
 
             val body = transport.bodyAsText()
             assertTrue(body, body.endsWith(""""modelName":"Pixel 7a","paymentCorrelator":"$CORRELATOR"}]}"""))
@@ -208,6 +209,24 @@ class TelemetryUploaderTest {
 
             val body = transport.bodyAsText()
             assertFalse(body, body.contains("paymentCorrelator"))
+        }
+
+    /**
+     * A queued event of no payment whose session carries a correlator still leaves it out: the body applies the
+     * catalog's gate itself, whichever path built the event.
+     */
+    @Test
+    fun aCorrelatorOnAnEventOfNoPaymentIsLeftOutOfTheBody() =
+        runTest {
+            val transport = FakeTransport()
+            val grouped = context.forPayment(CORRELATOR)
+
+            TelemetryUploader(transport, context, logger)
+                .send(listOf(anEvent(grouped), anEvent(grouped, TelemetryEvents.TELEMETRY_OVERFLOW)))
+
+            val body = transport.bodyAsText()
+            assertFalse(body, body.contains("paymentCorrelator"))
+            assertFalse(body, body.contains(CORRELATOR))
         }
 
     /**
@@ -384,13 +403,15 @@ class TelemetryUploaderTest {
             )
     }
 
-    private fun anEvent(session: TelemetrySessionContext = context) =
-        QueuedTelemetryEvent(
-            name = TelemetryEvents.SDK_INITIALIZED,
-            properties = mapOf(TelemetryProperty.STATE.key to "ready"),
-            occurredAtMillis = 1_755_000_000_000,
-            session = session,
-        )
+    private fun anEvent(
+        session: TelemetrySessionContext = context,
+        name: String = TelemetryEvents.SDK_INITIALIZED,
+    ) = QueuedTelemetryEvent(
+        name = name,
+        properties = mapOf(TelemetryProperty.STATE.key to "ready"),
+        occurredAtMillis = 1_755_000_000_000,
+        session = session,
+    )
 
     private fun answered(statusCode: Int): PayabliResponse =
         PayabliResponse(statusCode = statusCode, headers = emptyMap(), body = ByteArray(0))

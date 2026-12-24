@@ -257,6 +257,37 @@ class TelemetryClientTest {
             }
         }
 
+    /** The overflow event is built from the client's own context, and a correlator on it never reaches the wire. */
+    @Test
+    fun theOverflowEventCarriesNoCorrelatorFromTheClientsContext() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+            val grouped = context.forPayment(CORRELATOR)
+            val client =
+                TelemetryClient(
+                    context = grouped,
+                    queue = TelemetryQueue(capacity = 2),
+                    uploader = TelemetryUploader(transport, grouped, logger),
+                    scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+                    flushInterval = FLUSH_INTERVAL,
+                    batchSize = 1_000,
+                    maxEventsPerRequest = 1_000,
+                    logger = logger,
+                    now = { FIXED_NOW },
+                )
+            try {
+                repeat(5) { record(client) }
+
+                client.flush()
+
+                val body = transport.bodyAsText()
+                assertEquals("the count did not arrive: $body", listOf("3"), overflowCounts(body))
+                assertFalse(body, body.contains("paymentCorrelator"))
+            } finally {
+                client.stop()
+            }
+        }
+
     /** And a batch that lost nothing says nothing, rather than sending a zero on every request. */
     @Test
     fun noEvictionsSendNoOverflowEvent() =
