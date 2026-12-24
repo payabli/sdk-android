@@ -1289,11 +1289,12 @@ class TapToPayChargeRunnerTest {
             assertEquals(TapToPayCapture.UNKNOWN, failure?.capture)
         }
 
-    /** A first charge's time, a declared retry's time half the bound later, and how the retry failed. */
+    /** A first charge's time, a declared retry's time half the bound later, how the retry failed, and the cards read. */
     private class AnsweredResend(
         val failure: TapToPayException?,
         val firstSentAt: Long,
         val resentAt: Long,
+        val cardsRead: Int,
     )
 
     /**
@@ -1336,7 +1337,8 @@ class TapToPayChargeRunnerTest {
             runCatching {
                 runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
             }.exceptionOrNull()
-        return AnsweredResend(failure as? TapToPayException, firstSentAt, resentAt)
+        val cardsRead = fixture.enrollment.trace.count { it == READ }
+        return AnsweredResend(failure as? TapToPayException, firstSentAt, resentAt, cardsRead)
     }
 
     @Test
@@ -1376,6 +1378,24 @@ class TapToPayChargeRunnerTest {
             assertEquals(PayabliErrorType.CONFLICT, resend.failure?.type)
             assertEquals(TapToPayCapture.UNKNOWN, resend.failure?.capture)
             assertEquals("the answered resend kept its clock", listOf(resend.resentAt), ChargeKeyStore.heldSince())
+        }
+
+    @Test
+    fun `a resend answered 409 with a code that leaves the outcome open asks for no card and restarts the clock`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                ChargeKeyStore.forgetHeld()
+                val body = """{"code":"$code","reason":"Processor","data":{"paymentTransId":"101-open"}}"""
+                val resend = resendAnswered(body, status = 409)
+
+                assertEquals(code, type, resend.failure?.type)
+                assertEquals(code, TapToPayCapture.UNKNOWN, resend.failure?.capture)
+                assertEquals(code, 409, resend.failure?.httpStatus)
+                assertEquals(code, code, resend.failure?.rawCode)
+                assertEquals(code, "101-open", resend.failure?.paymentTransId)
+                assertEquals("$code: only the first charge read a card", 1, resend.cardsRead)
+                assertEquals("$code: the key's clock", listOf(resend.resentAt), ChargeKeyStore.heldSince())
+            }
         }
 
     @Test

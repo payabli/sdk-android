@@ -1738,6 +1738,47 @@ class PayInSubmissionTest {
             }
         }
 
+    /** A code that leaves the outcome open is read before the 409, so it never lands as the key's refusal. */
+    @Test
+    fun `a resent key answered 409 with an open-outcome code stays open and restarts its clock, on every route`() =
+        runTest(timeout = timeout) {
+            val openOutcomes =
+                mapOf("E9060" to PayabliErrorType.UNKNOWN, "E9999" to PayabliErrorType.SERVER_ERROR)
+            val authorize: suspend (PayInSubmission) -> PayInSubmissionState? = { submission ->
+                submission.authorize(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+            }
+            for ((code, type) in openOutcomes) {
+                for ((route, send) in resendingRoutes + ("authorize" to authorize)) {
+                    PayInKeyStore.forgetHeld()
+                    val body = """{"code":"$code","reason":"Processor","data":{"paymentTransId":"101-open"}}"""
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(409, body),
+                            ),
+                        )
+                    val submission = submissionOver(transport)
+                    val case = "$route, $code"
+
+                    send(submission)
+                    val first = sentKey(transport)
+                    clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds / 2)
+                    val cause = unsettled(send(submission))
+                    assertEquals("$case: the answered send was not a resend", first, sentKey(transport))
+                    // The first send's window closes here, so only a restarted clock still holds the key.
+                    clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds / 2)
+                    send(submission)
+
+                    assertEquals(case, type, cause.type)
+                    assertEquals(case, 409, cause.httpStatus)
+                    assertEquals(case, code, cause.rawCode)
+                    assertEquals(case, "101-open", cause.paymentTransId)
+                    assertEquals("$case: the key was let go", first, sentKey(transport))
+                }
+            }
+        }
+
     /** A key this SDK has not resent names no earlier request, so a 422 on it lands as its status. */
     @Test
     fun `a 422 on a new key lands as the status it is, not as a refused retry`() =
