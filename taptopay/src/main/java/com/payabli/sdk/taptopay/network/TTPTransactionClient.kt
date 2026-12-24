@@ -11,13 +11,13 @@ import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.model.PayabliValidationException
 import com.payabli.sdk.core.network.HttpMethod
-import com.payabli.sdk.core.network.PayabliAnswerCodes
 import com.payabli.sdk.core.network.PayabliHttpErrors
 import com.payabli.sdk.core.network.PayabliJson
 import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliTransport
 import com.payabli.sdk.core.network.PayabliV2Envelope
+import com.payabli.sdk.core.network.PaymentAnswerCode
 import com.payabli.sdk.core.network.Retry
 import com.payabli.sdk.core.network.RetryPolicy
 import com.payabli.sdk.taptopay.model.TapToPayCustomerData
@@ -108,29 +108,45 @@ internal class TTPTransactionClient(
                 bodySerializer = InitiateBody.serializer(),
                 route = TTPRoutes.INITIATE,
                 headers = mapOf(PayabliRequest.IDEMPOTENCY_KEY_HEADER to idempotencyKey),
-                isCallerRefusal = PayabliAnswerCodes::isPayerRefusal,
-                isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
+                isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                isOpenOutcome = PaymentAnswerCode.Companion::isOpenOutcomeAnswered401,
             )
         val response = transport.execute(request)
-        PayabliAnswerCodes.payerRefusalCode(response)?.let { code ->
-            logger.warn(
-                LogField.safe("event", "ttp_transaction_not_approved"),
-                LogField.safe("route", TTPRoutes.INITIATE),
-                LogField.safe("statusCode", response.statusCode),
-                LogField.safe("errorCode", code),
-            ) { "the service refused the payer" }
-            throw TTPTransactionException.Refused(code, stringField(response, "reason"), response.statusCode)
+        return when (val decided = PaymentAnswerCode.of(response)) {
+            is PaymentAnswerCode.PayerRefused -> {
+                logger.warn(
+                    LogField.safe("event", "ttp_transaction_not_approved"),
+                    LogField.safe("route", TTPRoutes.INITIATE),
+                    LogField.safe("statusCode", response.statusCode),
+                    LogField.safe("errorCode", decided.code),
+                ) { "the service refused the payer" }
+                throw TTPTransactionException.Refused(
+                    decided.code,
+                    stringField(response, "reason"),
+                    response.statusCode,
+                )
+            }
+
+            is PaymentAnswerCode.OutcomeOpen -> {
+                logger.warn(
+                    LogField.safe("event", "ttp_transaction_not_approved"),
+                    LogField.safe("route", TTPRoutes.INITIATE),
+                    LogField.safe("statusCode", response.statusCode),
+                    LogField.safe("errorCode", decided.code),
+                ) { "the service left the payment's outcome open" }
+                throw TTPTransactionException.OpenOutcome(
+                    code = decided.code,
+                    reason = stringField(response, "reason"),
+                    httpStatus = response.statusCode,
+                    type = decided.type,
+                    paymentTransId = namedTransId(response),
+                )
+            }
+
+            null -> {
+                read(TTPRoutes.INITIATE, response).paymentTransId
+            }
         }
-        openOutcomeOf(response)?.let { failure ->
-            logger.warn(
-                LogField.safe("event", "ttp_transaction_not_approved"),
-                LogField.safe("route", TTPRoutes.INITIATE),
-                LogField.safe("statusCode", response.statusCode),
-                LogField.safe("errorCode", failure.code),
-            ) { "the service left the payment's outcome open" }
-            throw failure
-        }
-        return read(TTPRoutes.INITIATE, response).paymentTransId
     }
 
     /**
@@ -440,25 +456,6 @@ internal class CustomerDataRefusal(
                 .map { key -> FIELD_FOR_KEY[key.lowercase(Locale.ROOT)] ?: key }
         }
     }
-}
-
-/**
- * The open outcome [response] is, whatever its status.
- *
- * @param response the opening's answer.
- * @return the failure, naming the transaction where the body names one, or null when [response] is not an open
- *   outcome.
- */
-private fun openOutcomeOf(response: PayabliResponse): TTPTransactionException.OpenOutcome? {
-    val type = PayabliAnswerCodes.openOutcomeType(response) ?: return null
-    val code = stringField(response, "code") ?: return null
-    return TTPTransactionException.OpenOutcome(
-        code = code,
-        reason = stringField(response, "reason"),
-        httpStatus = response.statusCode,
-        type = type,
-        paymentTransId = namedTransId(response),
-    )
 }
 
 /**

@@ -10,13 +10,13 @@ import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.network.HttpMethod
-import com.payabli.sdk.core.network.PayabliAnswerCodes
 import com.payabli.sdk.core.network.PayabliHttpErrors
 import com.payabli.sdk.core.network.PayabliJson
 import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliTransport
 import com.payabli.sdk.core.network.PayabliV2Envelope
+import com.payabli.sdk.core.network.PaymentAnswerCode
 import com.payabli.sdk.payin.model.PayInAuthorizedRequest
 import com.payabli.sdk.payin.model.PayInException
 import com.payabli.sdk.payin.model.PayInFailure
@@ -126,8 +126,8 @@ internal class MoneyInClient(
                 bodySerializer = AuthorizedCaptureBody.serializer(),
                 route = PayInRoutes.CAPTURE_AUTHORIZED,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
-                isCallerRefusal = PayabliAnswerCodes::isPayerRefusal,
-                isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
+                isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                isOpenOutcome = PaymentAnswerCode.Companion::isOpenOutcomeAnswered401,
             )
         return read(PayInRoutes.CAPTURE_AUTHORIZED, transport.execute(payabliRequest))
     }
@@ -155,8 +155,8 @@ internal class MoneyInClient(
                 path = PayInRoutes.void(transId.trim()),
                 route = PayInRoutes.VOID,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
-                isCallerRefusal = PayabliAnswerCodes::isPayerRefusal,
-                isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
+                isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                isOpenOutcome = PaymentAnswerCode.Companion::isOpenOutcomeAnswered401,
             )
         return read(PayInRoutes.VOID, transport.execute(payabliRequest))
     }
@@ -267,8 +267,8 @@ internal class MoneyInClient(
                         query = request.options.query(allowsAchValidation),
                         headers = request.options.headers(idempotencyKey),
                         body = body,
-                        isCallerRefusal = PayabliAnswerCodes::isPayerRefusal,
-                        isOpenOutcome = PayabliAnswerCodes::isOpenOutcome,
+                        isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                        isOpenOutcome = PaymentAnswerCode.Companion::isOpenOutcomeAnswered401,
                     ),
                 )
             } finally {
@@ -278,9 +278,7 @@ internal class MoneyInClient(
     }
 
     /**
-     * Reads the outcome: a refusal of the payer, then a code that leaves it open, whatever the status; then a 402, a
-     * decline whatever its code; then the status; then the envelope, because an error behind a 2xx otherwise reads as
-     * an approval; then the payload. A success is a 201 as often as a 200.
+     * Reads a money route's answer: by its code, then by its status, then by its body.
      *
      * @param route the route template a log may carry.
      * @param response the answered request.
@@ -292,24 +290,49 @@ internal class MoneyInClient(
     ): PayInResult {
         val text = response.bodyAsText()
         val said = AnswerFields.of(text)
-        if (PayabliAnswerCodes.payerRefusalCode(response) != null) {
-            logger.warn(
-                LogField.safe("event", "payin_transaction_not_approved"),
-                LogField.safe("route", route),
-                LogField.safe("statusCode", response.statusCode),
-                LogField.safe("errorCode", said.code),
-            ) { "the service refused the payer" }
-            throw PayInException.Refused(said.failure(response.statusCode))
+        return when (val decided = PaymentAnswerCode.of(response)) {
+            is PaymentAnswerCode.PayerRefused -> {
+                logger.warn(
+                    LogField.safe("event", "payin_transaction_not_approved"),
+                    LogField.safe("route", route),
+                    LogField.safe("statusCode", response.statusCode),
+                    LogField.safe("errorCode", decided.code),
+                ) { "the service refused the payer" }
+                throw PayInException.Refused(said.failure(response.statusCode, decided.code))
+            }
+
+            is PaymentAnswerCode.OutcomeOpen -> {
+                logger.warn(
+                    LogField.safe("event", "payin_transaction_not_approved"),
+                    LogField.safe("route", route),
+                    LogField.safe("statusCode", response.statusCode),
+                    LogField.safe("errorCode", decided.code),
+                ) { "the service left the transaction's outcome open" }
+                throw PayInException.ServiceError(said.failure(response.statusCode, decided.code), decided.type)
+            }
+
+            null -> {
+                readByStatus(route, response, text, said)
+            }
         }
-        PayabliAnswerCodes.openOutcomeType(response)?.let { type ->
-            logger.warn(
-                LogField.safe("event", "payin_transaction_not_approved"),
-                LogField.safe("route", route),
-                LogField.safe("statusCode", response.statusCode),
-                LogField.safe("errorCode", said.code),
-            ) { "the service left the transaction's outcome open" }
-            throw PayInException.ServiceError(said.failure(response.statusCode), type)
-        }
+    }
+
+    /**
+     * Reads an answer no code decided: a 402 as a decline, then any other failed status, then the envelope, since a
+     * 2xx can carry an error, then the payload. A success is a 201 as often as a 200.
+     *
+     * @param route the route template a log may carry.
+     * @param response an answer that names no [PaymentAnswerCode].
+     * @param text the response body.
+     * @param said the response body's fields.
+     * @return the outcome the service reported.
+     */
+    private fun readByStatus(
+        route: String,
+        response: PayabliResponse,
+        text: String,
+        said: AnswerFields,
+    ): PayInResult {
         if (response.statusCode == HttpURLConnection.HTTP_PAYMENT_REQUIRED) {
             logger.warn(
                 LogField.safe("event", "payin_transaction_not_approved"),

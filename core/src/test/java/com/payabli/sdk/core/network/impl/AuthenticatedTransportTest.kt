@@ -14,12 +14,12 @@ import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.network.AuthRecoveryPolicy
 import com.payabli.sdk.core.network.HttpMethod
-import com.payabli.sdk.core.network.PayabliAnswerCodes
 import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliSendMark
 import com.payabli.sdk.core.network.PayabliTransport
 import com.payabli.sdk.core.network.PayabliV2Envelope
+import com.payabli.sdk.core.network.PaymentAnswerCode
 import com.payabli.sdk.core.network.Retry
 import com.payabli.sdk.core.network.RetryPolicy
 import com.payabli.sdk.testutils.logging.RecordingSdkLogger
@@ -834,7 +834,10 @@ class AuthenticatedTransportTest {
                 val refreshes = AtomicInteger()
                 val auth = authWithCountingRefresh(refreshes)
                 val request =
-                    callerRefusalRequest(HttpMethod.POST, isCallerRefusal = PayabliAnswerCodes::isPayerRefusal)
+                    callerRefusalRequest(
+                        HttpMethod.POST,
+                        isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                    )
 
                 val answer = stack(server, auth).execute(request)
 
