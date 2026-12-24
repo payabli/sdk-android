@@ -304,7 +304,16 @@ internal class PayInSubmission(
         val startedAt = elapsedRealtimeNanos()
         return try {
             val transaction = withContext(dispatcher) { moneyIn.readTransaction(transId) }
-            report(event, TelemetryProperties.Outcome.APPROVED, null, null, startedAt, entryPoint, fromForm = false)
+            report(
+                event,
+                TelemetryProperties.Outcome.APPROVED,
+                null,
+                null,
+                startedAt,
+                entryPoint,
+                fromForm = false,
+                retry = null,
+            )
             Result.success(transaction)
         } catch (cancellation: CancellationException) {
             report(
@@ -315,6 +324,7 @@ internal class PayInSubmission(
                 startedAt,
                 entryPoint,
                 fromForm = false,
+                retry = null,
             )
             throw cancellation
         } catch (failure: Exception) {
@@ -354,6 +364,7 @@ internal class PayInSubmission(
             startedAt,
             entryPoint,
             fromForm = false,
+            retry = null,
         )
         return Result.failure(cause)
     }
@@ -413,7 +424,7 @@ internal class PayInSubmission(
             logger.debug(LogField.safe("event", "payin_submission_already_in_flight")) {
                 "a submission is already in flight, so this one was refused"
             }
-            report(event, TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null, null, entryPoint, publishes)
+            report(event, TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null, null, entryPoint, publishes, null)
             return null
         }
         // An outcome nothing has read yet stays until `reset`, so a taken payment keeps its record. A caller that
@@ -424,7 +435,7 @@ internal class PayInSubmission(
             logger.debug(LogField.safe("event", "payin_submission_outcome_unacknowledged")) {
                 "an outcome has not been acknowledged, so this submission was refused"
             }
-            report(event, TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null, null, entryPoint, publishes)
+            report(event, TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null, null, entryPoint, publishes, null)
             return null
         }
         onReserved(true)
@@ -468,7 +479,16 @@ internal class PayInSubmission(
                     sentOutcome = finished.takeIf { sendMark.mayHaveLeft }
                     sink.value = finished
                 }
-                report(event, outcomeOf(finished), codeOf(finished), failingType, startedAt, entryPoint, publishes)
+                report(
+                    event,
+                    outcomeOf(finished),
+                    codeOf(finished),
+                    failingType,
+                    startedAt,
+                    entryPoint,
+                    publishes,
+                    retry,
+                )
             } else {
                 // An error that is not an exception ends the send too, or its reference stays refused for the life of
                 // the process.
@@ -603,6 +623,7 @@ internal class PayInSubmission(
      * @param startedAt when the submission began, or null when it never started.
      * @param entryPoint the integration point the request was sent to, or null for the session's.
      * @param fromForm whether a form started the submission.
+     * @param retry the key the submission sent under, or null when it reserved none.
      */
     private fun report(
         event: String,
@@ -612,18 +633,22 @@ internal class PayInSubmission(
         startedAt: Long?,
         entryPoint: String?,
         fromForm: Boolean,
+        retry: RetryKey?,
     ) {
         // The entry point the request was sent to, which a capability can be pointed at independently of the
         // one the session was configured with. Reporting the session's would file it under another merchant.
         val attributed = if (entryPoint == null) session else session?.forEntryPoint(entryPoint)
+        // Only a capture, an authorization or a void that reserved a key counts its sends of that key.
+        val keyed = retry?.takeIf { it.key != null && event in KEYED_EVENTS }
+        val attempt = keyed?.attempt
 
         if (attributed != null) {
             TelemetryRecorders.recordFor(
-                attributed,
+                attributed.forPayment(keyed?.key?.let(::retryKeyHashOf)),
                 event,
-            ) { measurements(outcome, code, failureType, startedAt, fromForm) }
+            ) { measurements(outcome, code, failureType, startedAt, fromForm, attempt) }
         } else {
-            TelemetryRecorders.record(event) { measurements(outcome, code, failureType, startedAt, fromForm) }
+            TelemetryRecorders.record(event) { measurements(outcome, code, failureType, startedAt, fromForm, attempt) }
         }
     }
 
@@ -633,9 +658,11 @@ internal class PayInSubmission(
         failureType: String?,
         startedAt: Long?,
         fromForm: Boolean,
+        attempt: Int?,
     ): Map<String, String> =
         buildMap {
             put(TelemetryProperty.OUTCOME.key, outcome)
+            attempt?.let { put(TelemetryProperty.ATTEMPT.key, it.toString()) }
             put(
                 TelemetryProperty.ORIGIN.key,
                 if (fromForm) TelemetryProperties.Origin.FORM else TelemetryProperties.Origin.DIRECT,
@@ -717,6 +744,10 @@ internal class PayInSubmission(
         var reused: Boolean = false
             private set
 
+        /** Which send of [key] this is, from 1, or 0 until a key is reserved. */
+        var attempt: Int = 0
+            private set
+
         /** Whether this attempt's request may have reached the service, read once the attempt has ended. */
         var mayHaveLeft: Boolean = true
 
@@ -744,6 +775,7 @@ internal class PayInSubmission(
             sentAt = now
             this.description = description
             if (payment == null) {
+                attempt = 1
                 return newIdempotencyKey().also { key = it }
             }
             val reserved =
@@ -759,6 +791,7 @@ internal class PayInSubmission(
                     newIdempotencyKey,
                 )
             reused = reserved.reused
+            attempt = reserved.attempt
             // Carried with the key, so the payment it was minted for outlives a sweep of its record.
             this.description = reserved.description
             key = reserved.key
@@ -794,6 +827,14 @@ internal class PayInSubmission(
          * @return the reason, naming that status.
          */
         fun retryRefusedReason(httpStatus: Int?): String = "Retry refused ($httpStatus)"
+
+        /** The completion events of the operations that send under an idempotency key. */
+        private val KEYED_EVENTS =
+            setOf(
+                TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED,
+                TelemetryEvents.PAYIN_VOID_COMPLETED,
+            )
 
         const val FIELD_PAYMENT_REFERENCE = "paymentReference"
         const val REASON_BLANK_REFERENCE = "The paymentReference cannot be blank."
