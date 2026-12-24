@@ -455,14 +455,14 @@ class PayInSubmissionRetryTelemetryTest {
             assertEquals(0, computed)
         }
 
-    /** The value has to pass the far side's checks on a reported field, or the whole event is dropped. */
+    /** 22 base64url characters, never the key, and no run of 13 digits even with separators between them. */
     @Test
     fun `the correlator is 22 base64url characters and never the key`() {
         listOf("a-minted-key", "0123456789012345678901234567890123456789", "ключ", "").forEach { key ->
             val hash = paymentCorrelatorOf(key)
 
             assertTrue(hash, Regex("^[A-Za-z0-9_-]{22}$").matches(hash))
-            assertFalse(hash, Regex("[0-9]{13}").containsMatchIn(hash))
+            assertFalse(hash, hasThirteenDigitRun(hash))
             assertNotEquals(key, hash)
             assertFalse(hash, key.isNotEmpty() && hash.contains(key))
         }
@@ -479,6 +479,25 @@ class PayInSubmissionRetryTelemetryTest {
         // Standard base64 writes this digest `47DEQpj8HBSa+/TImW+5JA==`.
         assertEquals("47DEQpj8HBSa-_TImW-5JA", paymentCorrelatorOf(""))
     }
+
+    @Test
+    fun `a digit run is found across the separators that join digit groups`() {
+        listOf(
+            "4111111111111",
+            "4111-1111-1111-1",
+            "4111 1111 1111 1",
+            "4111.1111.1111.1",
+            "+4111+1111+11111",
+            "ab41111-11111.111cd",
+        ).forEach { assertTrue(it, hasThirteenDigitRun(it)) }
+        listOf("411111111111", "4111-1111-111_1", "4111a1111b11111", "41111111111_11").forEach {
+            assertFalse(it, hasThirteenDigitRun(it))
+        }
+    }
+
+    /** Whether [value] holds 13 digits in a row once `-`, space, `.` and `+` between digits are removed. */
+    private fun hasThirteenDigitRun(value: String): Boolean =
+        Regex("[0-9]{13}").containsMatchIn(value.replace(Regex("(?<=[0-9])[-. +]+(?=[0-9])"), ""))
 
     private fun assertCarriesNeither(events: List<Recorded>) {
         events.forEach {
