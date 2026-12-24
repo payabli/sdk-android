@@ -4778,9 +4778,12 @@ class TapToPayChargeRunnerTest {
                         runCatching {
                             runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
                         }.exceptionOrNull() as? TapToPayException
-                    runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                    runCatching {
+                        runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
+                    }
 
                     assertEquals("$code $status", PayabliErrorType.PAYMENT_NOT_OPENED, failure?.type)
+                    assertEquals("$code $status", TapToPayCapture.NOT_CHARGED, failure?.capture)
                     assertEquals("$code $status", status, failure?.httpStatus)
                     assertEquals("$code $status", code, failure?.rawCode)
                     assertEquals(

@@ -228,11 +228,11 @@ internal class TTPTransactionClient(
     }
 
     /**
-     * Reads an opening response: the status, then the envelope, because an error code behind a 2xx otherwise reads
-     * as an approval, then the payload. The payload is checked here so no success is logged for an empty one.
+     * Reads an opening no code decided: the status, then the envelope, because an error code behind a 2xx otherwise
+     * reads as an approval, then the payload. The payload is checked here so no success is logged for an empty one.
      *
      * @param route the route template a log may carry.
-     * @param response the answered request.
+     * @param response an answer that names no [PaymentAnswerCode].
      * @return the opened transaction.
      */
     private fun read(

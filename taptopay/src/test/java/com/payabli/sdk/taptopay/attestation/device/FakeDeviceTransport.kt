@@ -10,8 +10,8 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.KSerializer
 
 /**
- * A scripted [PayabliTransport] with no decoration chain and no auth, so a test exercises only a client's own
- * request assembly and response handling.
+ * A scripted [PayabliTransport] that stamps no credential and recovers no 401, so a test exercises only a client's
+ * own request assembly and response handling. It moves the send mark as the authenticated transport does.
  */
 internal class FakeDeviceTransport(
     /** A failure raised before the request is handed over, as one that never left the device is. */

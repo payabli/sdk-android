@@ -275,7 +275,7 @@ internal object TapToPayReports {
                 when (it) {
                     is CardReaderFailure -> it.code
                     is TTPTransactionException -> it.code
-                    // A 402 whose code decides nothing. Fixed vocabulary, like the two above.
+                    // A 402 read by its status. Fixed vocabulary, like the two above.
                     is PayabliDeclineException -> it.rawCode
                     else -> null
                 }

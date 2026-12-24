@@ -81,6 +81,7 @@ private typealias FieldFailures =
  * | 403 | [PayabliGenericException], [PayabliErrorType.PERMISSION_DENIED] |
  * | 409 | [PayabliGenericException], [PayabliErrorType.CONFLICT] |
  * | 410 | [PayabliGenericException], [PayabliErrorType.SESSION_BURNED]; specified, never observed |
+ * | 429 | [PayabliRateLimitException] |
  * | >= 500 | [PayabliServerException] |
  * | any other non-2xx | [PayabliGenericException], [PayabliErrorType.UNKNOWN] |
  */
