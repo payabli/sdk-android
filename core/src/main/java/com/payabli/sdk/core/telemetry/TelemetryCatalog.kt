@@ -49,8 +49,8 @@ public object TelemetryCatalog {
     private val PAYIN = FAILED + TelemetryProperty.ORIGIN.key + TelemetryProperty.FAILURE_TYPE.key
 
     /**
-     * A money-path completion sent under a held idempotency key, which counts its sends of one payment. The store
-     * and the read carry no attempt: no key is held there, so nothing counts one.
+     * A money-path completion sent under a held idempotency key, which counts the reservations of that key for one
+     * payment. The store and the read carry no attempt: no key is held there, so nothing counts one.
      */
     private val PAYIN_KEYED = PAYIN + TelemetryProperty.ATTEMPT.key
 
@@ -173,6 +173,7 @@ public object TelemetryCatalog {
      */
     private val WAITS: Set<String> = setOf(TelemetryEvents.AUTH_TOKEN_FAILED)
 
+    /** The money-path completions that may carry a payment correlator. */
     private val CORRELATED: Set<String> =
         setOf(
             TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
