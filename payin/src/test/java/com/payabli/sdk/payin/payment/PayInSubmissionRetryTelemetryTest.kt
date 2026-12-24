@@ -76,6 +76,14 @@ class PayInSubmissionRetryTelemetryTest {
                 ) {
                     recorded += Recorded(event, properties, session)
                 }
+
+                override fun recordForPayment(
+                    event: String,
+                    properties: Map<String, String>,
+                    paymentCorrelator: String?,
+                ) {
+                    recorded += Recorded(event, properties, null, paymentCorrelator)
+                }
             },
         )
     }
@@ -338,6 +346,22 @@ class PayInSubmissionRetryTelemetryTest {
             sent.forEach { assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator) }
         }
 
+    /** A submission built with no session reports both, under whichever session the recorder serves. */
+    @Test
+    fun `a submission with no session still reports the attempt and the correlator`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val submission = submissionOver(dropped(), session = null)
+
+            submission.capture(TEST_ENTRY_POINT, cardRequest("order-1"))
+            submission.capture(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+
+            assertEquals(listOf("1", "2"), recorded.map { it.attempt })
+            recorded.forEach {
+                assertNull(it.session)
+                assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator)
+            }
+        }
+
     /** The value has to pass the far side's checks on a reported field, or the whole event is dropped. */
     @Test
     fun `the correlator is 22 base64url characters and never the key`() {
@@ -374,7 +398,10 @@ class PayInSubmissionRetryTelemetryTest {
 
     private fun networkDrop() = PayabliGenericException(PayabliErrorType.NETWORK_ERROR, "dropped")
 
-    private fun TestScope.submissionOver(transport: PayabliTransport): PayInSubmission {
+    private fun TestScope.submissionOver(
+        transport: PayabliTransport,
+        session: TelemetrySessionContext? = SESSION,
+    ): PayInSubmission {
         val logger = RecordingSdkLogger()
         return PayInSubmission(
             moneyIn = MoneyInClient(transport, logger),
@@ -384,7 +411,7 @@ class PayInSubmissionRetryTelemetryTest {
             newIdempotencyKey = { "key-${mintedCount.incrementAndGet()}".also { minted += it } },
             elapsedRealtimeNanos = { ticks.addAndGet(1_000_000) },
             logger = logger,
-            session = SESSION,
+            session = session,
         )
     }
 
@@ -392,9 +419,10 @@ class PayInSubmissionRetryTelemetryTest {
         val event: String,
         val properties: Map<String, String>,
         val session: TelemetrySessionContext?,
+        private val ownSessionCorrelator: String? = null,
     ) {
         val attempt: String? get() = properties[TelemetryProperty.ATTEMPT.key]
-        val paymentCorrelator: String? get() = session?.paymentCorrelator
+        val paymentCorrelator: String? get() = session?.paymentCorrelator ?: ownSessionCorrelator
     }
 
     private companion object {

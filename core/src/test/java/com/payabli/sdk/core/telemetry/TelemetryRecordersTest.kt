@@ -55,6 +55,94 @@ class TelemetryRecordersTest {
         assertEquals(listOf(TelemetryEvents.PAYIN_CAPTURE_COMPLETED), seen)
     }
 
+    /** With nothing installed, neither the correlator nor the properties of a payment's event are built. */
+    @Test
+    fun aPaymentRecordWithNothingInstalledBuildsNothing() {
+        var built = 0
+
+        listOf(aSession(), null).forEach { session ->
+            TelemetryRecorders.recordForPayment(
+                session,
+                TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                { CORRELATOR.also { built++ } },
+            ) {
+                built++
+                emptyMap()
+            }
+        }
+
+        assertEquals("a value was built for an event nobody receives", 0, built)
+    }
+
+    /** Under a session, the correlator travels with the session the event belongs to. */
+    @Test
+    fun aPaymentRecordForASessionCarriesItsCorrelator() {
+        val seen = mutableListOf<TelemetrySessionContext>()
+        TelemetryRecorders.install(
+            object : TelemetryRecorder, SessionScopedRecorder {
+                override fun record(
+                    event: String,
+                    properties: Map<String, String>,
+                ) = Unit
+
+                override fun record(
+                    event: String,
+                    properties: Map<String, String>,
+                    session: TelemetrySessionContext,
+                ) {
+                    seen += session
+                }
+            },
+        )
+        val session = aSession()
+
+        TelemetryRecorders.recordForPayment(session, TelemetryEvents.PAYIN_CAPTURE_COMPLETED, { CORRELATOR })
+
+        assertEquals(CORRELATOR, seen.single().paymentCorrelator)
+        assertEquals(session.sessionId, seen.single().sessionId)
+    }
+
+    /** With no session, the correlator reaches the recorder, which files the event under its own session. */
+    @Test
+    fun aPaymentRecordWithNoSessionCarriesItsCorrelator() {
+        val seen = mutableListOf<String?>()
+        TelemetryRecorders.install(
+            object : TelemetryRecorder {
+                override fun record(
+                    event: String,
+                    properties: Map<String, String>,
+                ) = throw AssertionError("the correlator was dropped")
+
+                override fun recordForPayment(
+                    event: String,
+                    properties: Map<String, String>,
+                    paymentCorrelator: String?,
+                ) {
+                    seen += paymentCorrelator
+                }
+            },
+        )
+
+        TelemetryRecorders.recordForPayment(null, TelemetryEvents.PAYIN_CAPTURE_COMPLETED, { CORRELATOR })
+
+        assertEquals(listOf<String?>(CORRELATOR), seen)
+    }
+
+    /** A recorder that keeps no correlator still receives the event and its properties, by either route. */
+    @Test
+    fun aRecorderKeepingNoCorrelatorStillReceivesThePaymentsEvent() {
+        val seen = mutableListOf<Pair<String, Map<String, String>>>()
+        TelemetryRecorders.install { event, properties -> seen += event to properties }
+
+        listOf(aSession(), null).forEach { session ->
+            TelemetryRecorders.recordForPayment(session, TelemetryEvents.PAYIN_CAPTURE_COMPLETED, { CORRELATOR }) {
+                mapOf("outcome" to "approved")
+            }
+        }
+
+        assertEquals(List(2) { TelemetryEvents.PAYIN_CAPTURE_COMPLETED to mapOf("outcome" to "approved") }, seen)
+    }
+
     private fun aSession() =
         TelemetrySessionContext(
             entryPoint = "an-entry-point",
@@ -165,5 +253,9 @@ class TelemetryRecordersTest {
 
         assertTrue(first.isEmpty())
         assertEquals(listOf(TelemetryEvents.SDK_INITIALIZED), second)
+    }
+
+    private companion object {
+        const val CORRELATOR = "q1w2e3r4t5y6u7i8o9p0aZ"
     }
 }

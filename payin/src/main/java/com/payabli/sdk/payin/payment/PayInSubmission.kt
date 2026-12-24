@@ -640,17 +640,14 @@ internal class PayInSubmission(
         val attributed = if (entryPoint == null) session else session?.forEntryPoint(entryPoint)
         // Only a submission that reserved a key reports its attempt and correlator; the catalog keeps each on the
         // events that may carry it.
-        val keyed = retry?.takeIf { it.key != null }
-        val attempt = keyed?.attempt
+        val key = retry?.key
+        val attempt = retry?.attempt?.takeIf { key != null }
 
-        if (attributed != null) {
-            TelemetryRecorders.recordFor(
-                attributed.forPayment(keyed?.key?.let(::paymentCorrelatorOf)),
-                event,
-            ) { measurements(outcome, code, failureType, startedAt, fromForm, attempt) }
-        } else {
-            TelemetryRecorders.record(event) { measurements(outcome, code, failureType, startedAt, fromForm, attempt) }
-        }
+        TelemetryRecorders.recordForPayment(
+            attributed,
+            event,
+            { key?.let(::paymentCorrelatorOf) },
+        ) { measurements(outcome, code, failureType, startedAt, fromForm, attempt) }
     }
 
     private fun measurements(

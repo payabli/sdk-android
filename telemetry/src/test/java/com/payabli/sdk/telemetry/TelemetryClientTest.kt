@@ -367,6 +367,32 @@ class TelemetryClientTest {
             }
         }
 
+    /** With no session named, the correlator is sent under this client's own, and gated the same way. */
+    @Test
+    fun aCorrelatorRecordedUnderTheOwnSessionIsGated() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+
+            withClient(transport, batchSize = 1) { client ->
+                client.recordForPayment(
+                    TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                    mapOf(TelemetryProperty.OUTCOME.key to TelemetryProperties.Outcome.APPROVED),
+                    CORRELATOR,
+                )
+                client.recordForPayment(
+                    TelemetryEvents.AUTH_TOKEN_ACQUIRED,
+                    mapOf(TelemetryProperty.DURATION_MS.key to "12"),
+                    CORRELATOR,
+                )
+
+                val bodies = transport.bodiesAsText()
+                assertEquals(2, bodies.size)
+                assertTrue(bodies[0], bodies[0].contains(""""paymentCorrelator":"$CORRELATOR""""))
+                assertTrue(bodies[0], bodies[0].contains(""""sessionId":"${context.sessionId}""""))
+                assertFalse(bodies[1], bodies[1].contains(CORRELATOR))
+            }
+        }
+
     /** A value of any other shape, such as a raw key, is dropped before the event is queued. */
     @Test
     fun aCorrelatorNotInTheShapeOfOneIsNotSent() =

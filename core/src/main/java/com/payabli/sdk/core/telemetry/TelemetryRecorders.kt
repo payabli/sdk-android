@@ -111,6 +111,40 @@ public object TelemetryRecorders {
     }
 
     /**
+     * Records [event] as belonging to one payment, carrying [paymentCorrelator] where the recorder keeps one: as
+     * belonging to [session] when there is one, otherwise to the installed recorder's own session.
+     *
+     * [paymentCorrelator] and [properties] are built only if a recorder is installed. A recorder that is not
+     * [SessionScopedRecorder] still receives the event and its properties for a [session]; only the session and
+     * the correlator are dropped.
+     *
+     * @param session the session the event belongs to, or null for the installed recorder's own.
+     * @param event the catalog name of the event.
+     * @param paymentCorrelator the correlator of the payment the event belongs to, or null for none.
+     * @param properties the declared properties, built only if a recorder is installed.
+     */
+    public inline fun recordForPayment(
+        session: TelemetrySessionContext?,
+        event: String,
+        paymentCorrelator: () -> String?,
+        properties: () -> Map<String, String> = { emptyMap() },
+    ) {
+        val recorder = current() ?: return
+        try {
+            when {
+                session == null -> recorder.recordForPayment(event, properties(), paymentCorrelator())
+                recorder is SessionScopedRecorder ->
+                    recorder.record(event, properties(), session.forPayment(paymentCorrelator()))
+                else -> recorder.record(event, properties())
+            }
+        } catch (failure: Exception) {
+            refused(failure)
+        } catch (failure: LinkageError) {
+            refused(failure)
+        }
+    }
+
+    /**
      * The installed recorder, read once per [record].
      *
      * Reachable because [record] is inlined into other modules. Nothing else should call it: a caller that

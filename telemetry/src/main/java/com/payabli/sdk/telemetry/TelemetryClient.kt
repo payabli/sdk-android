@@ -95,6 +95,14 @@ internal class TelemetryClient(
         enqueue(event, properties, context)
     }
 
+    override fun recordForPayment(
+        event: String,
+        properties: Map<String, String>,
+        paymentCorrelator: String?,
+    ) {
+        enqueue(event, properties, context.forPayment(paymentCorrelator))
+    }
+
     private fun enqueue(
         event: String,
         properties: Map<String, String>,

@@ -33,6 +33,21 @@ public fun interface TelemetryRecorder {
         event: String,
         properties: Map<String, String>,
     )
+
+    /**
+     * Records [event] as belonging to the payment [paymentCorrelator] names, under this recorder's own session.
+     * Returns without blocking; throws nothing. A recorder that keeps no correlator records the event and its
+     * properties alone.
+     *
+     * @param event the catalog name of the event.
+     * @param properties the declared properties, scrubbed by the implementation before anything is retained.
+     * @param paymentCorrelator the correlator of the payment the event belongs to, or null for none.
+     */
+    public fun recordForPayment(
+        event: String,
+        properties: Map<String, String>,
+        paymentCorrelator: String?,
+    ): Unit = record(event, properties)
 }
 
 /**
