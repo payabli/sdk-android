@@ -4,6 +4,7 @@ import com.payabli.sdk.core.config.PayabliEnvironment
 import com.payabli.sdk.core.model.PayabliAttempt
 import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliGenericException
+import com.payabli.sdk.core.network.IDEMPOTENCY_KEY_MAX_AGE
 import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliTransport
@@ -153,6 +154,38 @@ class PayInSubmissionRetryTelemetryTest {
             assertEquals(listOf("1", "2", "3"), recorded.map { it.attempt })
             assertEquals(1, minted.size)
             recorded.forEach { assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator) }
+        }
+
+    /** A first send that never left is not held, so a retry of it starts again at 1 under a new key. */
+    @Test
+    fun `a key forgotten after a send that never left starts again at one with a new correlator`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            submissionOver(neverLeaves()).capture(TEST_ENTRY_POINT, cardRequest("order-1"))
+            submissionOver(dropped()).capture(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+
+            assertEquals(listOf("1", "1"), recorded.map { it.attempt })
+            assertEquals(2, minted.size)
+            assertEquals(minted.map(::paymentCorrelatorOf), recorded.map { it.paymentCorrelator })
+            assertNotEquals(recorded[0].paymentCorrelator, recorded[1].paymentCorrelator)
+        }
+
+    /** A held key that aged out is swept, so a retry after it starts again at 1 under a new key. */
+    @Test
+    fun `a swept key starts again at one with a new correlator`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val submission = submissionOver(dropped())
+            submission.capture(TEST_ENTRY_POINT, cardRequest("order-1"))
+            submission.capture(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+
+            ticks.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds)
+            submission.capture(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+
+            assertEquals(listOf("1", "2", "1"), recorded.map { it.attempt })
+            assertEquals(2, minted.size)
+            assertEquals(
+                listOf(minted[0], minted[0], minted[1]).map(::paymentCorrelatorOf),
+                recorded.map { it.paymentCorrelator },
+            )
         }
 
     @Test
