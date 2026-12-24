@@ -87,7 +87,7 @@ class PayInSubmissionRetryTelemetryTest {
     }
 
     @Test
-    fun `each resend of a held key counts one more attempt under one grouping value`() =
+    fun `each resend of a held key counts one more attempt under one correlator`() =
         runTest(timeout = TEST_TIMEOUT) {
             val submission = submissionOver(dropped())
 
@@ -97,7 +97,7 @@ class PayInSubmissionRetryTelemetryTest {
 
             assertEquals(listOf("1", "2", "3"), recorded.map { it.attempt })
             assertEquals(1, minted.size)
-            recorded.forEach { assertEquals(retryKeyHashOf(minted.single()), it.retryKeyHash) }
+            recorded.forEach { assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator) }
         }
 
     @Test
@@ -109,12 +109,12 @@ class PayInSubmissionRetryTelemetryTest {
             submission.capture(TEST_ENTRY_POINT, cardRequest("order-2"))
 
             assertEquals(listOf("1", "1"), recorded.map { it.attempt })
-            assertNotEquals(recorded[0].retryKeyHash, recorded[1].retryKeyHash)
-            assertEquals(minted.map(::retryKeyHashOf), recorded.map { it.retryKeyHash })
+            assertNotEquals(recorded[0].paymentCorrelator, recorded[1].paymentCorrelator)
+            assertEquals(minted.map(::paymentCorrelatorOf), recorded.map { it.paymentCorrelator })
         }
 
     @Test
-    fun `past the held-key capacity every send is a first attempt with its own grouping value`() =
+    fun `past the held-key capacity every send is a first attempt with its own correlator`() =
         runTest(timeout = TEST_TIMEOUT) {
             val submission = submissionOver(dropped())
             repeat(PayInKeyStore.HELD_KEYS_MAX) { submission.capture(TEST_ENTRY_POINT, cardRequest("held-$it")) }
@@ -125,8 +125,8 @@ class PayInSubmissionRetryTelemetryTest {
             submission.capture(TEST_ENTRY_POINT, cardRequest("order-x", attempt = PayabliAttempt.Retry))
 
             assertEquals(listOf("1", "1", "1"), recorded.map { it.attempt })
-            assertEquals(3, recorded.mapNotNull { it.retryKeyHash }.toSet().size)
-            assertEquals(minted.takeLast(3).map(::retryKeyHashOf), recorded.map { it.retryKeyHash })
+            assertEquals(3, recorded.mapNotNull { it.paymentCorrelator }.toSet().size)
+            assertEquals(minted.takeLast(3).map(::paymentCorrelatorOf), recorded.map { it.paymentCorrelator })
         }
 
     @Test
@@ -139,7 +139,7 @@ class PayInSubmissionRetryTelemetryTest {
 
             assertEquals(List(2) { TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED }, recorded.map { it.event })
             assertEquals(listOf("1", "2"), recorded.map { it.attempt })
-            recorded.forEach { assertEquals(retryKeyHashOf(minted.single()), it.retryKeyHash) }
+            recorded.forEach { assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator) }
         }
 
     @Test
@@ -152,7 +152,7 @@ class PayInSubmissionRetryTelemetryTest {
             submission.submit(TEST_ENTRY_POINT, captureOf("order-1", PayabliAttempt.Retry), cardForm())
 
             assertEquals(listOf("1", "2"), recorded.map { it.attempt })
-            recorded.forEach { assertEquals(retryKeyHashOf(minted.single()), it.retryKeyHash) }
+            recorded.forEach { assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator) }
         }
 
     @Test
@@ -176,13 +176,13 @@ class PayInSubmissionRetryTelemetryTest {
             )
             assertEquals(listOf("1", "2", "1", "2"), recorded.map { it.attempt })
             assertEquals(
-                listOf(minted[0], minted[0], minted[1], minted[1]).map(::retryKeyHashOf),
-                recorded.map { it.retryKeyHash },
+                listOf(minted[0], minted[0], minted[1], minted[1]).map(::paymentCorrelatorOf),
+                recorded.map { it.paymentCorrelator },
             )
         }
 
     @Test
-    fun `a store and a read carry no attempt and no grouping value`() =
+    fun `a store and a read carry no attempt and no correlator`() =
         runTest(timeout = TEST_TIMEOUT) {
             submissionOver(
                 FakePayInTransport.answering(STORED_METHOD),
@@ -205,7 +205,7 @@ class PayInSubmissionRetryTelemetryTest {
         }
 
     @Test
-    fun `a payment refused before a key is reserved carries no attempt and no grouping value`() =
+    fun `a payment refused before a key is reserved carries no attempt and no correlator`() =
         runTest(timeout = TEST_TIMEOUT) {
             val submission = submissionOver(dropped())
             submission.capture(TEST_ENTRY_POINT, cardRequest("order-1"))
@@ -242,7 +242,7 @@ class PayInSubmissionRetryTelemetryTest {
         }
 
     @Test
-    fun `a payment refused while another is in flight carries no attempt and no grouping value`() =
+    fun `a payment refused while another is in flight carries no attempt and no correlator`() =
         runTest(timeout = TEST_TIMEOUT) {
             val gated = GatedPayInTransport.answering(APPROVED_TRANSACTION)
             val submission = submissionOver(gated)
@@ -260,7 +260,7 @@ class PayInSubmissionRetryTelemetryTest {
         }
 
     @Test
-    fun `a form refused with its outcome unacknowledged carries no attempt and no grouping value`() =
+    fun `a form refused with its outcome unacknowledged carries no attempt and no correlator`() =
         runTest(timeout = TEST_TIMEOUT) {
             val submission = submissionOver(FakePayInTransport.answering(APPROVED_TRANSACTION))
             submission.submit(TEST_ENTRY_POINT, captureOf("order-1"), cardForm())
@@ -304,7 +304,7 @@ class PayInSubmissionRetryTelemetryTest {
                 recorded[1].properties[TelemetryProperty.OUTCOME.key],
             )
             assertEquals(1, minted.size)
-            recorded.forEach { assertEquals(retryKeyHashOf(minted.single()), it.retryKeyHash) }
+            recorded.forEach { assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator) }
         }
 
     /** Two submissions alive at once share one count, and one cannot resend while the other's send is open. */
@@ -335,35 +335,38 @@ class PayInSubmissionRetryTelemetryTest {
             assertCarriesNeither(listOf(refused))
             val sent = recorded - refused
             assertEquals(listOf("1", "2", "3"), sent.map { it.attempt })
-            sent.forEach { assertEquals(retryKeyHashOf(minted.single()), it.retryKeyHash) }
+            sent.forEach { assertEquals(paymentCorrelatorOf(minted.single()), it.paymentCorrelator) }
         }
 
     /** The value has to pass the far side's checks on a reported field, or the whole event is dropped. */
     @Test
-    fun `the grouping value is a short base64url digest and never the key`() {
+    fun `the correlator is 22 base64url characters and never the key`() {
         listOf("a-minted-key", "0123456789012345678901234567890123456789", "ключ", "").forEach { key ->
-            val hash = retryKeyHashOf(key)
+            val hash = paymentCorrelatorOf(key)
 
             assertTrue(hash, Regex("^[A-Za-z0-9_-]{22}$").matches(hash))
             assertFalse(hash, Regex("[0-9]{13}").containsMatchIn(hash))
             assertNotEquals(key, hash)
             assertFalse(hash, key.isNotEmpty() && hash.contains(key))
         }
-        assertEquals(retryKeyHashOf("a-minted-key"), retryKeyHashOf("a-minted-key"))
-        assertNotEquals(retryKeyHashOf("a-minted-key"), retryKeyHashOf("a-minted-kez"))
+        assertEquals(paymentCorrelatorOf("a-minted-key"), paymentCorrelatorOf("a-minted-key"))
+        assertNotEquals(paymentCorrelatorOf("a-minted-key"), paymentCorrelatorOf("a-minted-kez"))
     }
 
     /** A known vector, so the digest, the bytes kept and the alphabet are each pinned. */
     @Test
-    fun `the grouping value is the first sixteen bytes of the key's SHA-256`() {
+    fun `the correlator is the first sixteen bytes of the key's SHA-256`() {
         // SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
-        assertEquals("ungWv48Bz-pBQUDeXa4iIw", retryKeyHashOf("abc"))
+        assertEquals("ungWv48Bz-pBQUDeXa4iIw", paymentCorrelatorOf("abc"))
+        assertEquals("sD9wxoBu3KEEGFZArKUC6Q", paymentCorrelatorOf("3f2a1c4e-0b6d-4e8f-9a1b-2c3d4e5f6a7b"))
+        // Standard base64 writes this digest `47DEQpj8HBSa+/TImW+5JA==`.
+        assertEquals("47DEQpj8HBSa-_TImW-5JA", paymentCorrelatorOf(""))
     }
 
     private fun assertCarriesNeither(events: List<Recorded>) {
         events.forEach {
             assertNull(it.event, it.attempt)
-            assertNull(it.event, it.retryKeyHash)
+            assertNull(it.event, it.paymentCorrelator)
         }
     }
 
@@ -391,7 +394,7 @@ class PayInSubmissionRetryTelemetryTest {
         val session: TelemetrySessionContext?,
     ) {
         val attempt: String? get() = properties[TelemetryProperty.ATTEMPT.key]
-        val retryKeyHash: String? get() = session?.retryKeyHash
+        val paymentCorrelator: String? get() = session?.paymentCorrelator
     }
 
     private companion object {

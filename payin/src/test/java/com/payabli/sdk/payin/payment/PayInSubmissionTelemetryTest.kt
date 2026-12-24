@@ -407,7 +407,7 @@ class PayInSubmissionTelemetryTest {
             assertEquals(session.entryPoint, reported.entryPoint)
             assertEquals(session.environment, reported.environment)
             assertSame(session.device, reported.device)
-            assertEquals(retryKeyHashOf("a-minted-key"), reported.retryKeyHash)
+            assertEquals(paymentCorrelatorOf("a-minted-key"), reported.paymentCorrelator)
         }
 
     /**

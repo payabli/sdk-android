@@ -185,29 +185,29 @@ class TelemetryUploaderTest {
                 }
         }
 
-    /** An event of one payment carries the digest grouping its sends, beside the device facts, not in properties. */
+    /** An event of one payment carries its correlator beside the device facts, not in properties. */
     @Test
-    fun aPaymentsEventCarriesItsRetryKeyDigest() =
+    fun aPaymentsEventCarriesItsCorrelator() =
         runTest {
             val transport = FakeTransport()
-            val grouped = context.forPayment(DIGEST)
+            val grouped = context.forPayment(CORRELATOR)
 
             TelemetryUploader(transport, context, logger).send(listOf(anEvent(grouped)))
 
             val body = transport.bodyAsText()
-            assertTrue(body, body.endsWith(""""modelName":"Pixel 7a","retryKeyHash":"$DIGEST"}]}"""))
+            assertTrue(body, body.endsWith(""""modelName":"Pixel 7a","paymentCorrelator":"$CORRELATOR"}]}"""))
         }
 
-    /** An event of no payment has no digest, and the field is left out rather than sent as null. */
+    /** An event of no payment has no correlator, and the field is left out rather than sent as null. */
     @Test
-    fun anEventOfNoPaymentLeavesTheRetryKeyDigestOut() =
+    fun anEventOfNoPaymentLeavesTheCorrelatorOut() =
         runTest {
             val transport = FakeTransport()
 
             TelemetryUploader(transport, context, logger).send(listOf(anEvent()))
 
             val body = transport.bodyAsText()
-            assertFalse(body, body.contains("retryKeyHash"))
+            assertFalse(body, body.contains("paymentCorrelator"))
         }
 
     /**
@@ -372,7 +372,7 @@ class TelemetryUploaderTest {
 
         const val DEVICE = "9f2c4b7e1a05d38c6e4b90f7c2a1d5e3"
 
-        const val DIGEST = "q1w2e3r4t5y6u7i8o9p0aZ"
+        const val CORRELATOR = "q1w2e3r4t5y6u7i8o9p0aZ"
 
         fun aDevice() =
             TelemetryDeviceContext(

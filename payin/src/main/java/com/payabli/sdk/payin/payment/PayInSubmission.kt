@@ -644,7 +644,7 @@ internal class PayInSubmission(
 
         if (attributed != null) {
             TelemetryRecorders.recordFor(
-                attributed.forPayment(keyed?.key?.let(::retryKeyHashOf)),
+                attributed.forPayment(keyed?.key?.let(::paymentCorrelatorOf)),
                 event,
             ) { measurements(outcome, code, failureType, startedAt, fromForm, attempt) }
         } else {

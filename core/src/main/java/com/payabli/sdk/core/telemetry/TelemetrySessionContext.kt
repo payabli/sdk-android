@@ -18,8 +18,8 @@ import com.payabli.sdk.core.config.PayabliEnvironment
  * @property device what this is running on, for every event to carry: which device the run happened on,
  *   what kind of device it is, and which platform release — the difference between one handset retrying
  *   and a fleet failing once, and between a fault everywhere and a fault on one OS version.
- * @property retryKeyHash the digest that groups every send of one payment under one held idempotency key, or
- *   null for an event that belongs to no such payment. A digest, never the key.
+ * @property paymentCorrelator what every send of one payment shares, derived from its idempotency key and never the
+ *   key itself, or null for an event that belongs to no payment.
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public class TelemetrySessionContext private constructor(
@@ -27,7 +27,7 @@ public class TelemetrySessionContext private constructor(
     public val environment: PayabliEnvironment,
     public val sessionId: String,
     public val device: TelemetryDeviceContext,
-    public val retryKeyHash: String?,
+    public val paymentCorrelator: String?,
 ) {
     /**
      * A session's context, belonging to no payment.
@@ -67,30 +67,29 @@ public class TelemetrySessionContext private constructor(
         if (entryPoint.trim() == this.entryPoint) {
             this
         } else {
-            TelemetrySessionContext(entryPoint, environment, sessionId, device, retryKeyHash)
+            TelemetrySessionContext(entryPoint, environment, sessionId, device, paymentCorrelator)
         }
 
     /**
-     * This session, grouping its event under [retryKeyHash]. Everything else, the entry point included, is
-     * this context's.
+     * This session, for an event of the payment [paymentCorrelator] names. Everything else, the entry point
+     * included, is this context's.
      *
-     * @param retryKeyHash the digest of the held idempotency key the event's payment was sent under, or null
-     *   for none.
-     * @return this session carrying [retryKeyHash], or this same object when it already does.
+     * @param paymentCorrelator the correlator of the payment the event belongs to, or null for none.
+     * @return this session carrying [paymentCorrelator], or this same object when it already does.
      */
-    public fun forPayment(retryKeyHash: String?): TelemetrySessionContext =
-        if (retryKeyHash == this.retryKeyHash) {
+    public fun forPayment(paymentCorrelator: String?): TelemetrySessionContext =
+        if (paymentCorrelator == this.paymentCorrelator) {
             this
         } else {
-            TelemetrySessionContext(entryPoint, environment, sessionId, device, retryKeyHash)
+            TelemetrySessionContext(entryPoint, environment, sessionId, device, paymentCorrelator)
         }
 
     /**
      * Withholds the entry point, matching `PayabliConfig.toString`. It names a specific merchant, and this
-     * string reaches exception messages and crash reports. Withholds the retry key digest too: it is a value
+     * string reaches exception messages and crash reports. Withholds the payment correlator too: it is a value
      * per payment, which a crash report has no use for.
      *
-     * @return the environment and the device, withholding the entry point and the retry key digest.
+     * @return the environment and the device, withholding the entry point and the payment correlator.
      */
     override fun toString(): String = "TelemetrySessionContext(environment=$environment, device=$device)"
 }
