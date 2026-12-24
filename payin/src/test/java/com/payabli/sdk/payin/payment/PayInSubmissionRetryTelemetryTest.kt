@@ -362,6 +362,48 @@ class PayInSubmissionRetryTelemetryTest {
             }
         }
 
+    /** A correlator that cannot be computed costs the event its correlator, never the payment its outcome. */
+    @Test
+    fun `a correlator that fails to compute leaves the outcome published and the flight released`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            listOf<Throwable>(IllegalStateException("no digest"), NoClassDefFoundError("no digest")).forEach { thrown ->
+                recorded.clear()
+                val submission =
+                    submissionOver(
+                        FakePayInTransport.answering(APPROVED_TRANSACTION),
+                        correlatorOf = { throw thrown },
+                    )
+
+                val outcome = submission.submit(TEST_ENTRY_POINT, captureOf(), cardForm())
+                val published = submission.state.value
+                submission.reset()
+                val next = submission.capture(TEST_ENTRY_POINT, cardRequest())
+
+                assertTrue("$thrown", outcome is PayInSubmissionState.Succeeded.Payment)
+                assertEquals("$thrown", outcome, published)
+                assertTrue("$thrown: the flight was not released", next is PayInSubmissionState.Succeeded.Payment)
+                assertFalse("$thrown", submission.isSubmitting.value)
+                assertEquals("$thrown", listOf("1", "1"), recorded.map { it.attempt })
+                recorded.forEach { assertNull("$thrown", it.paymentCorrelator) }
+            }
+        }
+
+    /** With nothing to record the event, the correlator is never computed. */
+    @Test
+    fun `with no recorder installed the correlator is never computed`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            TelemetryRecorders.clear()
+            var computed = 0
+            val submission = submissionOver(dropped(), correlatorOf = { computed++.toString() })
+
+            submission.capture(TEST_ENTRY_POINT, cardRequest("order-1"))
+            submissionOver(dropped(), session = null, correlatorOf = { computed++.toString() })
+                .capture(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+
+            assertEquals(1, minted.size)
+            assertEquals(0, computed)
+        }
+
     /** The value has to pass the far side's checks on a reported field, or the whole event is dropped. */
     @Test
     fun `the correlator is 22 base64url characters and never the key`() {
@@ -401,6 +443,7 @@ class PayInSubmissionRetryTelemetryTest {
     private fun TestScope.submissionOver(
         transport: PayabliTransport,
         session: TelemetrySessionContext? = SESSION,
+        correlatorOf: (String) -> String = ::paymentCorrelatorOf,
     ): PayInSubmission {
         val logger = RecordingSdkLogger()
         return PayInSubmission(
@@ -412,6 +455,7 @@ class PayInSubmissionRetryTelemetryTest {
             elapsedRealtimeNanos = { ticks.addAndGet(1_000_000) },
             logger = logger,
             session = session,
+            correlatorOf = correlatorOf,
         )
     }
 

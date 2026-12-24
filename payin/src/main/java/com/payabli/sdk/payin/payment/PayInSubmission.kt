@@ -60,6 +60,7 @@ internal class PayInSubmission(
     private val logger: SdkLogger = LoggerRegistry.of(LogCategory.NETWORK),
     private val session: TelemetrySessionContext? = null,
     private val newPaymentReference: () -> String = ::mintedPaymentReference,
+    private val correlatorOf: (String) -> String = ::paymentCorrelatorOf,
 ) {
     /**
      * The single flight, held for the whole call.
@@ -646,8 +647,32 @@ internal class PayInSubmission(
         TelemetryRecorders.recordForPayment(
             attributed,
             event,
-            { key?.let(::paymentCorrelatorOf) },
+            { key?.let(::correlatorOrNull) },
         ) { measurements(outcome, code, failureType, startedAt, fromForm, attempt) }
+    }
+
+    /**
+     * The correlator of [key], or null when it cannot be computed: a report runs as the submission ends, so a
+     * failure here costs the event its correlator and never the payment its outcome.
+     *
+     * @param key the idempotency key the submission sent.
+     * @return the key's correlator, or null when computing it failed.
+     */
+    private fun correlatorOrNull(key: String): String? =
+        try {
+            correlatorOf(key)
+        } catch (failure: Exception) {
+            correlatorFailed(failure)
+        } catch (failure: LinkageError) {
+            correlatorFailed(failure)
+        }
+
+    private fun correlatorFailed(failure: Throwable): String? {
+        logger.debug(
+            LogField.safe("event", "payin_payment_correlator_failed"),
+            LogField.safe("errorKind", failure.javaClass.simpleName),
+        ) { "the payment correlator could not be computed; the event carries none" }
+        return null
     }
 
     private fun measurements(
