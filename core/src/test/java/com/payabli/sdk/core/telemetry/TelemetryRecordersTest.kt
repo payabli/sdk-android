@@ -195,6 +195,122 @@ class TelemetryRecordersTest {
             }
     }
 
+    /**
+     * A payment's event reaches the recorder by one of three routes, and a failure thrown on any of them, by the
+     * recorder or by the lambdas that build the correlator and the properties, stays out of the payment.
+     */
+    @Test
+    fun aFailureRecordingAPaymentsEventDoesNotReachTheCaller() {
+        listOf(java.io.IOException("the queue file is gone"), NoClassDefFoundError("a recorder class"))
+            .forEach { failure ->
+                val throwing = throwingRecorders(failure)
+                listOf(
+                    "no session" to null,
+                    "a session" to aSession(),
+                ).forEach { (route, session) ->
+                    throwing.forEach { (kind, recorder) ->
+                        TelemetryRecorders.install(recorder)
+                        assertNothingEscapes("$kind, $route, ${failure.javaClass.simpleName}") {
+                            TelemetryRecorders.recordForPayment(session, TelemetryEvents.PAYIN_CAPTURE_COMPLETED, {
+                                CORRELATOR
+                            })
+                        }
+                    }
+
+                    TelemetryRecorders.install(sessionScopedRecorder { _, _ -> })
+                    assertNothingEscapes("correlator, $route, ${failure.javaClass.simpleName}") {
+                        TelemetryRecorders.recordForPayment(
+                            session,
+                            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                            { throw failure },
+                        )
+                    }
+                    assertNothingEscapes("properties, $route, ${failure.javaClass.simpleName}") {
+                        TelemetryRecorders.recordForPayment(
+                            session,
+                            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                            { CORRELATOR },
+                        ) { throw failure }
+                    }
+                }
+            }
+    }
+
+    /** The plain lambda route, which a session-scoped recorder never takes, with the lambdas throwing. */
+    @Test
+    fun aFailureBuildingAPaymentsValuesForAPlainRecorderDoesNotReachTheCaller() {
+        listOf(java.io.IOException("the queue file is gone"), NoClassDefFoundError("a recorder class"))
+            .forEach { failure ->
+                TelemetryRecorders.install { _, _ -> }
+                listOf(aSession(), null).forEach { session ->
+                    assertNothingEscapes("correlator, ${failure.javaClass.simpleName}") {
+                        TelemetryRecorders.recordForPayment(
+                            session,
+                            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                            { throw failure },
+                        )
+                    }
+                    assertNothingEscapes("properties, ${failure.javaClass.simpleName}") {
+                        TelemetryRecorders.recordForPayment(
+                            session,
+                            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                            { CORRELATOR },
+                        ) { throw failure }
+                    }
+                }
+            }
+    }
+
+    private fun throwingRecorders(failure: Throwable): List<Pair<String, TelemetryRecorder>> =
+        listOf(
+            "plain recorder" to TelemetryRecorder { _, _ -> throw failure },
+            "session-scoped recorder" to sessionScopedRecorder { _, _ -> throw failure },
+            "correlating recorder" to
+                object : TelemetryRecorder {
+                    override fun record(
+                        event: String,
+                        properties: Map<String, String>,
+                    ): Unit = throw failure
+
+                    override fun recordForPayment(
+                        event: String,
+                        properties: Map<String, String>,
+                        paymentCorrelator: String?,
+                    ): Unit = throw failure
+                },
+        )
+
+    private fun sessionScopedRecorder(onSession: (String, TelemetrySessionContext) -> Unit): TelemetryRecorder =
+        object : TelemetryRecorder, SessionScopedRecorder {
+            override fun record(
+                event: String,
+                properties: Map<String, String>,
+            ) = onSession(event, aSession())
+
+            override fun recordForPayment(
+                event: String,
+                properties: Map<String, String>,
+                paymentCorrelator: String?,
+            ) = onSession(event, aSession().forPayment(paymentCorrelator))
+
+            override fun record(
+                event: String,
+                properties: Map<String, String>,
+                session: TelemetrySessionContext,
+            ) = onSession(event, session)
+        }
+
+    private fun assertNothingEscapes(
+        case: String,
+        block: () -> Unit,
+    ) {
+        try {
+            block()
+        } catch (escaped: Throwable) {
+            throw AssertionError("a failure reached the caller: $case", escaped)
+        }
+    }
+
     /** A capability built against an earlier core calls this signature from the `record` it inlined. */
     @Test
     fun theRuntimeFailureSignatureEarlierCapabilitiesInlinedStillResolves() {

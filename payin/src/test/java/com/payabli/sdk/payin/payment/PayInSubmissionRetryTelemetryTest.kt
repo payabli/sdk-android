@@ -439,6 +439,51 @@ class PayInSubmissionRetryTelemetryTest {
             }
         }
 
+    /** A recorder that throws on a capture's completion costs the event, never the payment its outcome. */
+    @Test
+    fun `a recorder that throws on completion leaves the outcome published and the flight released`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            listOf<Throwable>(IllegalStateException("queue closed"), NoClassDefFoundError("a recorder class"))
+                .forEach { thrown ->
+                    listOf(SESSION, null).forEach { session ->
+                        TelemetryRecorders.install(throwingOnEveryRoute(thrown))
+                        val submission =
+                            submissionOver(FakePayInTransport.answering(APPROVED_TRANSACTION), session = session)
+
+                        val outcome = submission.submit(TEST_ENTRY_POINT, captureOf(), cardForm())
+                        val published = submission.state.value
+                        submission.reset()
+                        val next = submission.capture(TEST_ENTRY_POINT, cardRequest())
+
+                        val case = "$thrown, session=${session != null}"
+                        assertTrue(case, outcome is PayInSubmissionState.Succeeded.Payment)
+                        assertEquals(case, outcome, published)
+                        assertTrue("$case: the flight was not released", next is PayInSubmissionState.Succeeded.Payment)
+                        assertFalse(case, submission.isSubmitting.value)
+                    }
+                }
+        }
+
+    private fun throwingOnEveryRoute(thrown: Throwable): TelemetryRecorder =
+        object : TelemetryRecorder, SessionScopedRecorder {
+            override fun record(
+                event: String,
+                properties: Map<String, String>,
+            ): Unit = throw thrown
+
+            override fun record(
+                event: String,
+                properties: Map<String, String>,
+                session: TelemetrySessionContext,
+            ): Unit = throw thrown
+
+            override fun recordForPayment(
+                event: String,
+                properties: Map<String, String>,
+                paymentCorrelator: String?,
+            ): Unit = throw thrown
+        }
+
     /** With nothing to record the event, the correlator is never computed. */
     @Test
     fun `with no recorder installed the correlator is never computed`() =
