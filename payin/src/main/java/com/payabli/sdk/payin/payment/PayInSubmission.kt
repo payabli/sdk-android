@@ -798,7 +798,6 @@ internal class PayInSubmission(
             sentAt = now
             this.description = description
             if (payment == null) {
-                attempt = 1
                 return newIdempotencyKey().also { key = it }
             }
             val reserved =
