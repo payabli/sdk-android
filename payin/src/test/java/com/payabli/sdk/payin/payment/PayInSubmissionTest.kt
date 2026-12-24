@@ -1779,6 +1779,41 @@ class PayInSubmissionTest {
             }
         }
 
+    /** A code that refuses the payer is read before the status, so it never lands as the key's refusal. */
+    @Test
+    fun `a resent key answered with a D code is a decline and lets the key go, on every route`() =
+        runTest(timeout = timeout) {
+            val authorize: suspend (PayInSubmission) -> PayInSubmissionState? = { submission ->
+                submission.authorize(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+            }
+            for (status in listOf(400, 401, 402, 409, 422, 500)) {
+                for ((route, send) in resendingRoutes + ("authorize" to authorize)) {
+                    PayInKeyStore.forgetHeld()
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(status, """{"code":"D0001","reason":"Declined"}"""),
+                            ),
+                        )
+                    // The authenticated transport takes the hand-off back on every 401, the declared ones too.
+                    val submission = submissionOver(LowersTheMarkOn401(transport))
+                    val case = "$route, $status"
+
+                    send(submission)
+                    val held = sentKey(transport)
+                    val cause = failed(send(submission)!!).cause
+                    assertEquals("$case: the retry carries the held key", held, sentKey(transport))
+                    send(submission)
+
+                    assertEquals(case, PayabliErrorType.PAYMENT_DECLINED, cause.type)
+                    assertEquals(case, status, cause.httpStatus)
+                    assertEquals(case, "D0001", cause.rawCode)
+                    assertNotEquals("$case: the key was kept", held, sentKey(transport))
+                }
+            }
+        }
+
     /** A key this SDK has not resent names no earlier request, so a 422 on it lands as its status. */
     @Test
     fun `a 422 on a new key lands as the status it is, not as a refused retry`() =

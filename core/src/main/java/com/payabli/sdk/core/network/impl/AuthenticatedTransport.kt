@@ -52,7 +52,6 @@ internal class AuthenticatedTransport(
         val first = withContext(stamped) { base.execute(request) }
         // Before the mark is lowered: the service acted on this request, so the send may have taken effect.
         if (request.isOpenOutcome(first)) return declineOpenOutcome(request, first)
-        // Any other 401 is refused before the service acts on a request, so that send ran nothing; a replay marks again.
         lowerOnUnauthorized(first)
         if (!recovery.isCredentialRejection(first)) return first
 
