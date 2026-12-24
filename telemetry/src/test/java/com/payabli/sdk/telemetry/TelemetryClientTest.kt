@@ -353,6 +353,64 @@ class TelemetryClientTest {
             }
         }
 
+    /** A capture's correlator in the shape of one reaches the wire. */
+    @Test
+    fun aCapturesCorrelatorIsSent() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+
+            withClient(transport, batchSize = 1) { client ->
+                recordCapture(client, context.forPayment(CORRELATOR))
+
+                val body = transport.bodyAsText()
+                assertTrue(body, body.contains(""""paymentCorrelator":"$CORRELATOR""""))
+            }
+        }
+
+    /** A value of any other shape, such as a raw key, is dropped before the event is queued. */
+    @Test
+    fun aCorrelatorNotInTheShapeOfOneIsNotSent() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+            val rawKey = "3f2a1c4e-0b6d-4e8f-9a1b-2c3d4e5f6a7b"
+
+            withClient(transport, batchSize = 1) { client ->
+                listOf(rawKey, "${CORRELATOR}A", CORRELATOR.dropLast(1), CORRELATOR.dropLast(1) + "=")
+                    .forEach { recordCapture(client, context.forPayment(it)) }
+
+                val bodies = transport.bodiesAsText()
+                assertEquals(4, bodies.size)
+                bodies.forEach { body ->
+                    assertFalse(body, body.contains("paymentCorrelator"))
+                    assertFalse(body, body.contains(rawKey))
+                }
+            }
+        }
+
+    /** A valid correlator on an event that may not carry one is dropped, whichever route recorded it. */
+    @Test
+    fun aCorrelatorOnAnEventOfNoPaymentIsNotSent() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+
+            withClient(transport, batchSize = 1) { client ->
+                client.record(
+                    TelemetryEvents.AUTH_TOKEN_ACQUIRED,
+                    mapOf(TelemetryProperty.DURATION_MS.key to "12"),
+                    context.forPayment(CORRELATOR),
+                )
+                client.record(
+                    TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED,
+                    mapOf(TelemetryProperty.OUTCOME.key to TelemetryProperties.Outcome.APPROVED),
+                    context.forPayment(CORRELATOR),
+                )
+
+                val bodies = transport.bodiesAsText()
+                assertEquals(2, bodies.size)
+                bodies.forEach { assertFalse(it, it.contains(CORRELATOR)) }
+            }
+        }
+
     /**
      * A record reaching a stopped client is dropped out loud.
      *
@@ -891,6 +949,17 @@ class TelemetryClientTest {
         now = { FIXED_NOW },
     )
 
+    private fun recordCapture(
+        client: TelemetryClient,
+        session: TelemetrySessionContext,
+    ) {
+        client.record(
+            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+            mapOf(TelemetryProperty.OUTCOME.key to TelemetryProperties.Outcome.APPROVED),
+            session,
+        )
+    }
+
     private fun record(client: TelemetryClient) {
         client.record(TelemetryEvents.SDK_INITIALIZED, mapOf(TelemetryProperty.STATE.key to "ready"))
     }
@@ -926,5 +995,6 @@ class TelemetryClientTest {
         val FLUSH_INTERVAL = 30.seconds
         const val DEVICE = "9f2c4b7e1a05d38c6e4b90f7c2a1d5e3"
         const val FIXED_NOW = 1_755_000_000_000
+        const val CORRELATOR = "q1w2e3r4t5y6u7i8o9p0aZ"
     }
 }

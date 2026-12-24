@@ -638,8 +638,9 @@ internal class PayInSubmission(
         // The entry point the request was sent to, which a capability can be pointed at independently of the
         // one the session was configured with. Reporting the session's would file it under another merchant.
         val attributed = if (entryPoint == null) session else session?.forEntryPoint(entryPoint)
-        // Only a capture, an authorization or a void that reserved a key counts its sends of that key.
-        val keyed = retry?.takeIf { it.key != null && event in KEYED_EVENTS }
+        // Only a submission that reserved a key reports its attempt and correlator; the catalog keeps each on the
+        // events that may carry it.
+        val keyed = retry?.takeIf { it.key != null }
         val attempt = keyed?.attempt
 
         if (attributed != null) {
@@ -827,14 +828,6 @@ internal class PayInSubmission(
          * @return the reason, naming that status.
          */
         fun retryRefusedReason(httpStatus: Int?): String = "Retry refused ($httpStatus)"
-
-        /** The completion events of the operations that send under an idempotency key. */
-        private val KEYED_EVENTS =
-            setOf(
-                TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
-                TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED,
-                TelemetryEvents.PAYIN_VOID_COMPLETED,
-            )
 
         const val FIELD_PAYMENT_REFERENCE = "paymentReference"
         const val REASON_BLANK_REFERENCE = "The paymentReference cannot be blank."

@@ -173,6 +173,17 @@ public object TelemetryCatalog {
      */
     private val WAITS: Set<String> = setOf(TelemetryEvents.AUTH_TOKEN_FAILED)
 
+    /** The events that may carry the correlator of the payment they belong to. */
+    private val CORRELATED: Set<String> =
+        setOf(
+            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+            TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED,
+            TelemetryEvents.PAYIN_VOID_COMPLETED,
+        )
+
+    /** Length of a payment correlator: 16 bytes in unpadded base64. */
+    private const val CORRELATOR_LENGTH = 22
+
     /** Every event this catalog will report. Test-facing; the gate is [scrub]. */
     internal val events: Set<String> get() = ALLOWED.keys
 
@@ -232,6 +243,28 @@ public object TelemetryCatalog {
             .take(MAX_PROPERTIES)
             .associate { it.key to it.value }
     }
+
+    /**
+     * The payment correlator [event] may carry.
+     *
+     * @param event the catalog name of the event.
+     * @param correlator the correlator recorded with it, or null for none.
+     * @return [correlator], or null when the event may not carry one or it is not 22 base64url characters.
+     */
+    public fun paymentCorrelator(
+        event: String,
+        correlator: String?,
+    ): String? = correlator?.takeIf { event in CORRELATED && isPaymentCorrelator(it) }
+
+    /**
+     * Whether [value] is 22 characters of the base64url alphabet, with no padding.
+     *
+     * @param value the value to check.
+     * @return true when [value] has a payment correlator's shape; false otherwise.
+     */
+    public fun isPaymentCorrelator(value: String): Boolean =
+        value.length == CORRELATOR_LENGTH &&
+            value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
 
     private fun isReportable(
         key: String,

@@ -756,6 +756,8 @@ package com.payabli.sdk.core.telemetry {
 
   @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public final class TelemetryCatalog {
     method public boolean forcesSend(String event, java.util.Map<java.lang.String,java.lang.String> properties);
+    method public boolean isPaymentCorrelator(String value);
+    method public String? paymentCorrelator(String event, String? correlator);
     method public java.util.Map<java.lang.String,java.lang.String>? scrub(String event, java.util.Map<java.lang.String,java.lang.String> properties);
     field public static final com.payabli.sdk.core.telemetry.TelemetryCatalog INSTANCE;
   }
