@@ -18,14 +18,32 @@ import com.payabli.sdk.core.config.PayabliEnvironment
  * @property device what this is running on, for every event to carry: which device the run happened on,
  *   what kind of device it is, and which platform release — the difference between one handset retrying
  *   and a fleet failing once, and between a fault everywhere and a fault on one OS version.
+ * @property retryKeyHash the digest that groups every send of one payment under one held idempotency key, or
+ *   null for an event that belongs to no such payment. A digest, never the key.
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
-public class TelemetrySessionContext(
+public class TelemetrySessionContext private constructor(
     entryPoint: String,
     public val environment: PayabliEnvironment,
     public val sessionId: String,
     public val device: TelemetryDeviceContext,
+    public val retryKeyHash: String?,
 ) {
+    /**
+     * A session's context, belonging to no payment.
+     *
+     * @param entryPoint the partner integration point every event is attributed to.
+     * @param environment the environment the session reports for.
+     * @param sessionId identifies this SDK lifetime.
+     * @param device what this is running on.
+     */
+    public constructor(
+        entryPoint: String,
+        environment: PayabliEnvironment,
+        sessionId: String,
+        device: TelemetryDeviceContext,
+    ) : this(entryPoint, environment, sessionId, device, null)
+
     /**
      * The partner integration point every event is attributed to.
      *
@@ -40,7 +58,7 @@ public class TelemetrySessionContext(
      *
      * A capability can be pointed at an entry point other than the one the session was configured with, and
      * the report has to name the one the request was sent to. Everything else is the session's: the run is
-     * the same run and the device is the same device.
+     * the same run, the device is the same device, and the payment is the same payment.
      *
      * @param entryPoint the integration point the report names, trimmed as the request writers send it.
      * @return this session attributed to [entryPoint], or this same object when it already matches.
@@ -49,14 +67,30 @@ public class TelemetrySessionContext(
         if (entryPoint.trim() == this.entryPoint) {
             this
         } else {
-            TelemetrySessionContext(entryPoint, environment, sessionId, device)
+            TelemetrySessionContext(entryPoint, environment, sessionId, device, retryKeyHash)
+        }
+
+    /**
+     * This session, grouping its event under [retryKeyHash]. Everything else, the entry point included, is
+     * this context's.
+     *
+     * @param retryKeyHash the digest of the held idempotency key the event's payment was sent under, or null
+     *   for none.
+     * @return this session carrying [retryKeyHash], or this same object when it already does.
+     */
+    public fun forPayment(retryKeyHash: String?): TelemetrySessionContext =
+        if (retryKeyHash == this.retryKeyHash) {
+            this
+        } else {
+            TelemetrySessionContext(entryPoint, environment, sessionId, device, retryKeyHash)
         }
 
     /**
      * Withholds the entry point, matching `PayabliConfig.toString`. It names a specific merchant, and this
-     * string reaches exception messages and crash reports.
+     * string reaches exception messages and crash reports. Withholds the retry key digest too: it is a value
+     * per payment, which a crash report has no use for.
      *
-     * @return the environment and the device, withholding the entry point.
+     * @return the environment and the device, withholding the entry point and the retry key digest.
      */
     override fun toString(): String = "TelemetrySessionContext(environment=$environment, device=$device)"
 }

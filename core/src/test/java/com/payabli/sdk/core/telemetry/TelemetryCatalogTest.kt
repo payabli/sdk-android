@@ -110,6 +110,25 @@ class TelemetryCatalogTest {
         }
     }
 
+    /** A send under a held idempotency key counts its attempt; the store and the read hold no key. */
+    @Test
+    fun onlyAPayInCompletionUnderAHeldKeyCarriesItsAttempt() {
+        val attempt = mapOf(TelemetryProperty.ATTEMPT.key to "2")
+        listOf(
+            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+            TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED,
+            TelemetryEvents.PAYIN_VOID_COMPLETED,
+        ).forEach { event ->
+            assertEquals(event, attempt, TelemetryCatalog.scrub(event, attempt))
+        }
+        listOf(
+            TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED,
+            TelemetryEvents.PAYIN_READ_COMPLETED,
+        ).forEach { event ->
+            assertEquals(event, emptyMap<String, String>(), TelemetryCatalog.scrub(event, attempt))
+        }
+    }
+
     /** The failure events an entry point reports through, per the record's system and card-present rows. */
     @Test
     fun everyEntryPointFailureEventCarriesItsFailureType() {

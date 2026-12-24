@@ -49,6 +49,12 @@ public object TelemetryCatalog {
     private val PAYIN = FAILED + TelemetryProperty.ORIGIN.key + TelemetryProperty.FAILURE_TYPE.key
 
     /**
+     * A money-path completion sent under a held idempotency key, which counts its sends of one payment. The store
+     * and the read carry no attempt: no key is held there, so nothing counts one.
+     */
+    private val PAYIN_KEYED = PAYIN + TelemetryProperty.ATTEMPT.key
+
+    /**
      * The device routes carry no attempt, and cannot.
      *
      * Nothing in the card-present client retries a route: a caller retries the whole enrolment, so the layer
@@ -113,10 +119,10 @@ public object TelemetryCatalog {
             // No attempt: nothing counts one.
             TelemetryEvents.TTP_ATTESTATION_QUOTA_EXHAUSTED to
                 setOf(TelemetryProperty.CODE.key, TelemetryProperty.REASON.key),
-            TelemetryEvents.PAYIN_CAPTURE_COMPLETED to PAYIN,
-            TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED to PAYIN,
+            TelemetryEvents.PAYIN_CAPTURE_COMPLETED to PAYIN_KEYED,
+            TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED to PAYIN_KEYED,
             TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED to PAYIN,
-            TelemetryEvents.PAYIN_VOID_COMPLETED to PAYIN,
+            TelemetryEvents.PAYIN_VOID_COMPLETED to PAYIN_KEYED,
             TelemetryEvents.PAYIN_READ_COMPLETED to PAYIN,
             TelemetryEvents.SDK_INITIALIZE_STARTED to setOf(TelemetryProperty.STATE.key),
             TelemetryEvents.SDK_INITIALIZE_FAILED to
