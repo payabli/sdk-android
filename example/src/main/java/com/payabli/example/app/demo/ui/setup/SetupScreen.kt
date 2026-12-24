@@ -30,18 +30,25 @@ import com.payabli.example.app.demo.ui.components.ReadinessCard
 import com.payabli.example.app.demo.ui.components.RecheckWhenFocused
 import com.payabli.example.app.demo.ui.components.SectionHeader
 import com.payabli.example.app.demo.ui.components.SwitchRow
+import com.payabli.example.app.demo.ui.nav.CARD_PRESENT_IN_BUILD
 import com.payabli.example.app.demo.ui.theme.Dimens
 import com.payabli.example.app.sdk.DemoEnvironment
 import com.payabli.example.app.sdk.PayInForms
 import kotlinx.coroutines.launch
 
 /**
- * Everything the SDK was configured with, read back.
+ * Everything the SDK was configured with, read back, and the sample's own switches.
  *
- * Read-only, with two switches that belong to the sample rather than to the SDK. A session captures its
- * configuration when it is created, so a control over any of that would appear to change something already
- * decided; each value says where it came from instead. The customer switch is read when a request is built, so
- * it can be flipped between payments, and the Simple Capture switch only shows or hides a tab.
+ * A value a session captured when it was created is shown as text; only a value read later gets a switch.
+ *
+ * @param state what the screen shows.
+ * @param onProbeToken asks the token route for a token.
+ * @param onProbeHealth asks the token server whether it is up.
+ * @param onRecheck reads the device again.
+ * @param onSuppliesDemoCustomerChange turns the customer number a capture sends on or off.
+ * @param onShowSimpleCaptureChange shows or hides the Simple Capture tab.
+ * @param onActivatesAutomaticallyChange turns the Tap to Pay screen's automatic activation on or off.
+ * @param modifier applied to the screen.
  */
 @Composable
 fun SetupScreen(
@@ -51,6 +58,7 @@ fun SetupScreen(
     onRecheck: () -> Unit,
     onSuppliesDemoCustomerChange: (Boolean) -> Unit,
     onShowSimpleCaptureChange: (Boolean) -> Unit,
+    onActivatesAutomaticallyChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     DemoScreen(title = "Configuration", modifier = modifier) {
@@ -127,6 +135,23 @@ fun SetupScreen(
                 problems = state.problems,
                 onRecheck = onRecheck,
             )
+
+            if (CARD_PRESENT_IN_BUILD) {
+                SwitchRow(
+                    label = "Activate automatically",
+                    checked = state.activatesAutomatically,
+                    note =
+                        if (state.activatesAutomatically) {
+                            "A device waiting for activation gets its code from the local token server and " +
+                                "activates with it, once per activation ID and with no retry. A QA shortcut: a " +
+                                "production app never fetches its own code."
+                        } else {
+                            "A device waiting for activation reports its activation ID to the local token server " +
+                                "and opens a sheet for the code, as a merchant would type it."
+                        },
+                    onCheckedChange = onActivatesAutomaticallyChange,
+                )
+            }
         }
 
         Section(
@@ -327,6 +352,7 @@ private fun SetupScreenPreview() {
             onRecheck = {},
             onSuppliesDemoCustomerChange = {},
             onShowSimpleCaptureChange = {},
+            onActivatesAutomaticallyChange = {},
         )
     }
 }

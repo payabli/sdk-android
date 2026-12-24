@@ -21,22 +21,31 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
+import com.payabli.sdk.core.model.PayabliException
+import com.payabli.sdk.payin.PayInFormSuccess
 import com.payabli.sdk.payin.R
+import com.payabli.sdk.payin.form.PayInFailureMessagePlacement
+import com.payabli.sdk.payin.form.PayInFailureNotice
 import com.payabli.sdk.payin.form.PayInField
 import com.payabli.sdk.payin.form.PayInFieldRules
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInFormDraft
 import com.payabli.sdk.payin.form.PayInFormLabels
+import com.payabli.sdk.payin.form.PayInFormMethod
 import com.payabli.sdk.payin.form.PayInFormSection
 import com.payabli.sdk.payin.form.PayInFormStyle
+import com.payabli.sdk.payin.form.PayInFormSubmitter
 import com.payabli.sdk.payin.form.PayInFormValues
 import com.payabli.sdk.payin.form.PayInMethodType
 import com.payabli.sdk.payin.form.PayInSectionStyle
 import com.payabli.sdk.payin.form.PayInSummaryRows
 import com.payabli.sdk.payin.model.ExpiryValue
+import com.payabli.sdk.payin.model.PayInException
 import com.payabli.sdk.payin.model.PayInPaymentDetails
 import com.payabli.sdk.payin.payment.PayInSubmissionState
 import com.payabli.sdk.payin.telemetry.PayInFormReports
@@ -48,6 +57,7 @@ import java.math.BigDecimal
  * where it is held decides what the payer keeps across a rotation.
  * @param submission the submission state this composition draws.
  * @param draft the payer's values; one draft draws one form.
+ * @param formMethod the method on screen and the one the host was last told, which are the form's.
  * @param sent whether the service may have acted on the request an outcome answers, which is when the instrument goes.
  * @param configuration the form's configuration.
  * @param reports where the form's telemetry goes.
@@ -60,6 +70,7 @@ import java.math.BigDecimal
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change.
+ * @param submitter this form, recorded on a submission it makes so that only it is handed the outcome while drawn.
  */
 @Composable
 internal fun PayInFormContent(
@@ -74,9 +85,11 @@ internal fun PayInFormContent(
     labels: PayInFormLabels = PayInFormLabels(),
     style: PayInFormStyle? = null,
     onSubmit: (PayInFormValues) -> Boolean = { false },
-    onCompleted: (PayInSubmissionState.Succeeded) -> Unit = {},
-    onFailed: (PayInSubmissionState.Failed) -> Unit = {},
+    onCompleted: (PayInFormSuccess) -> Unit = {},
+    onFailed: (PayabliException) -> Unit = {},
     onMethodChanged: (PayInMethodType) -> Unit = {},
+    formMethod: PayInFormMethod = remember { PayInFormMethod() },
+    submitter: PayInFormSubmitter? = null,
 ) {
     // The newest lambdas without re-registering anything. A host that writes them inline passes new objects
     // on every recomposition, and the effects below are keyed on the submission and the method rather than
@@ -95,18 +108,16 @@ internal fun PayInFormContent(
 
     // Before anything below reads the draft, and on every composition: a caller replacing the configuration
     // restyles the form and keeps what the payer typed wherever the new one still has a box for it.
-    draft.seed(configuration)
+    draft.seed(configuration, formMethod)
 
-    val method = draft.method
+    val method = formMethod.current
     val typed = draft.typed
 
-    // The draft holds what the host was last told, not this composition: the method can move while no
-    // form is composed, so the next showing has to read a move as a change rather than as an opening.
-    // Keyed on the draft as well, so a new draft initializes even where its opening method matches the
-    // one the old draft stood on.
-    LaunchedEffect(draft, method) {
-        val previous = draft.toldMethod
-        draft.toldMethod = method
+    // The form holds what the host was last told, not this composition: the method can move while no form is
+    // composed, so the next showing has to read a move as a change rather than as an opening.
+    LaunchedEffect(formMethod, method) {
+        val previous = formMethod.told
+        formMethod.told = method
         if (previous != null && previous != method) methodChanged(method)
     }
 
@@ -135,20 +146,32 @@ internal fun PayInFormContent(
     fun anyRejectedFieldStands(chosen: PayInMethodType): Boolean =
         draft.rejectedFields.keys.any { it in configuration.inputFieldsFor(chosen) }
 
+    val savesMethod = submitText == PayInSubmitText.StoreMethod
+
     // Keyed on the state itself, so a second rejection of the same field marks it again. `Succeeded` and
     // `Failed` are not data classes, so two identical consecutive rejections are two instances and the
     // StateFlow publishes both; `PayInSubmissionStateIdentityTest` pins that.
     LaunchedEffect(submission) {
         // Only an outcome this form sent: a shared flow would clear a payer's boxes mid-typing.
-        val outcome = submission.takeIf { draft.submissionPending } ?: return@LaunchedEffect
+        val outcome =
+            submission.takeIf { draft.submissionPending && draft.outcomeIsFor(submitter) } ?: return@LaunchedEffect
         val rejected = (outcome as? PayInSubmissionState.Failed)?.fieldErrors.orEmpty()
 
         reports.refusedFields(rejected)
         draft.rejectedFields = rejected
+        // A mark on screen replaces the message, except for an unknown outcome, which a mark can't express.
+        // The next Submitting, or a success, clears it. The Idle after a failure never reaches here, because
+        // submissionPending is already false, so the message stays until the payer submits again.
+        draft.failureNotice =
+            (outcome as? PayInSubmissionState.Failed)
+                ?.cause
+                ?.takeIf { it is PayInException.Unsettled || !anyRejectedFieldStands(formMethod.current) }
+                ?.let { PayInFailureNotice(PayInFailureMessage.categoryOf(it), draft.sentSavesMethod) }
         // On the composition's dispatcher; moving either call to the flow's coroutine needs withContext(Main).
         // Only once the service may have acted on it: a refusal before that, of any kind, leaves what the payer typed.
-        val clearInstrument = { if (wasSent(outcome)) draft.clearInstrument() }
-        draft.submissionPending = outcome.deliver(clearInstrument, completed, failed)
+        val clearAfter = { succeeded: Boolean -> if (wasSent(outcome)) draft.clearAfter(succeeded) }
+        draft.submissionPending = outcome.deliver(clearAfter, completed, failed)
+        if (!draft.submissionPending) draft.submitter = null
     }
 
     val context =
@@ -165,22 +188,35 @@ internal fun PayInFormContent(
 
     val complete = !anyRejectedFieldStands(method) && configuration.isComplete(typed, method, today)
 
+    val notice = draft.failureNotice?.categoryOn(savesMethod)?.takeIf { configuration.showsFailureMessage }
+    val noticeText = notice?.let { PayInFailureMessage.text(it, savesMethod = savesMethod, labels = labels) }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(context.style.spacing.content),
     ) {
         FormHeader(labels, context.style)
 
+        if (noticeText != null && configuration.failureMessagePlacement == PayInFailureMessagePlacement.Top) {
+            FailureNotice(noticeText, context.style)
+        }
+
         if (configuration.methodsOffered.size > 1) {
             MethodSelector(configuration.methodsOffered, method, isSubmitting) { chosen ->
-                draft.switchTo(chosen, configuration)
+                draft.switchTo(chosen, configuration, formMethod)
             }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(context.style.spacing.section)) {
-            placeAmounts(sections, amounts, configuration.showsBaseAmount).forEach { drawn ->
+            placeAmounts(sections, amounts).forEach { drawn ->
                 FormSection(drawn, typed, context, draft::enter)
             }
+        }
+
+        if (noticeText != null &&
+            configuration.failureMessagePlacement == PayInFailureMessagePlacement.AboveSubmitButton
+        ) {
+            FailureNotice(noticeText, context.style)
         }
 
         PayInSubmitButton(
@@ -193,15 +229,18 @@ internal fun PayInFormContent(
                 // Checked again here, and read from the draft: `enabled` reflects the last composition, not
                 // the state at the tap.
                 today = ExpiryValue.today()
-                val chosen = draft.method
+                val chosen = formMethod.current
                 val readyToSend =
                     !justSubmitted &&
                         !anyRejectedFieldStands(chosen) &&
                         configuration.isComplete(typed, chosen, today)
                 if (readyToSend) {
                     justSubmitted = true
+                    draft.sentSavesMethod = savesMethod
                     // Only once it was accepted. Refused, nothing was sent, so nothing is pending.
-                    draft.submissionPending = onSubmit(configuration.valuesFor(chosen, typed))
+                    val accepted = onSubmit(configuration.valuesFor(chosen, typed))
+                    if (accepted) draft.submitter = submitter
+                    draft.submissionPending = accepted
                 }
             },
         )
@@ -213,31 +252,42 @@ internal fun PayInFormContent(
  * wait for. Idle says the flow holds nothing of this form's, so the flag goes: a form keeping it
  * would take the next outcome on that flow as its own.
  *
- * @param clearInstrument clears the instrument's buffers where the service may have acted on the request.
+ * @param clearAfter empties the draft where the service may have acted on the request, given whether it succeeded.
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
  * @return true when a submission is still this form's to wait for; false otherwise.
  */
-private fun PayInSubmissionState.deliver(
-    clearInstrument: () -> Unit,
-    onCompleted: (PayInSubmissionState.Succeeded) -> Unit,
-    onFailed: (PayInSubmissionState.Failed) -> Unit,
+internal fun PayInSubmissionState.deliver(
+    clearAfter: (succeeded: Boolean) -> Unit,
+    onCompleted: (PayInFormSuccess) -> Unit,
+    onFailed: (PayabliException) -> Unit,
 ): Boolean =
     when (this) {
         is PayInSubmissionState.Succeeded -> {
-            clearInstrument()
-            onCompleted(this)
+            clearAfter(true)
+            onCompleted(asSuccess())
             false
         }
 
         is PayInSubmissionState.Failed -> {
-            clearInstrument()
-            onFailed(this)
+            clearAfter(false)
+            onFailed(cause)
             false
         }
 
         PayInSubmissionState.Idle -> false
         PayInSubmissionState.Submitting -> true
+    }
+
+/**
+ * The success the form holds, in the type the caller's callback takes.
+ *
+ * @return the payment, or the stored method.
+ */
+private fun PayInSubmissionState.Succeeded.asSuccess(): PayInFormSuccess =
+    when (this) {
+        is PayInSubmissionState.Succeeded.Payment -> PayInFormSuccess.Payment(result)
+        is PayInSubmissionState.Succeeded.Method -> PayInFormSuccess.Method(storedMethod)
     }
 
 /**
@@ -291,6 +341,24 @@ private fun FormHeader(
         title?.let { Text(text = it, style = style.title) }
         subtitle?.let { Text(text = it, style = style.subtitle) }
     }
+}
+
+/**
+ * The form's message for a failure no box on screen shows, marked as a polite live region.
+ *
+ * @param text what the payer reads.
+ * @param style the form's style.
+ */
+@Composable
+private fun FailureNotice(
+    text: String,
+    style: PayInFormStyle,
+) {
+    Text(
+        text = text,
+        style = style.error,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
 
 @Composable
@@ -364,7 +432,7 @@ private fun InputRows(
                     row.forEach { field ->
                         // Keyed, so what a box remembers belongs to the field rather than to the
                         // slot. A configuration that puts a different field here would otherwise
-                        // hand it an open menu, an opened picker, or a revealed secret.
+                        // hand it an open menu or an opened picker.
                         key(field) {
                             PayInFieldBox(
                                 field = field,

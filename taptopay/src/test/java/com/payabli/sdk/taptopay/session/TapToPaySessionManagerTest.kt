@@ -1,6 +1,7 @@
 package com.payabli.sdk.taptopay.session
 
 import com.payabli.sdk.core.telemetry.TelemetryRecorders
+import com.payabli.sdk.taptopay.TapToPayGuardException
 import com.payabli.sdk.testutils.logging.RecordingSdkLogger
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
@@ -12,11 +13,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The machine on its own: what it publishes, what it refuses, and which of those two it throws for.
- *
- * The rule under test is that no mutator hands back a value a caller can drop. The sibling SDK returns a
- * boolean from its transition and discards it at every call site, and the cost was a repair that ran every
- * phase and moved the state nowhere.
+ * The machine on its own: what it publishes, what it refuses, and which of those it throws for. No mutator
+ * hands back a value a caller can drop: a discarded transition result is a repair that runs every phase and
+ * moves the state nowhere.
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class TapToPaySessionManagerTest {
@@ -124,7 +123,7 @@ class TapToPaySessionManagerTest {
                     manager.advance(TapToPaySessionState.FetchingConfig) { ran = true }
                 }.exceptionOrNull()
 
-            assertTrue("$failure", failure is IllegalStateException)
+            assertTrue("$failure", failure is TapToPayGuardException)
             assertFalse("the work ran under a state that was never published", ran)
             assertEquals(TapToPaySessionState.Ready, manager.state.value)
         }

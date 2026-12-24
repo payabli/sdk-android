@@ -21,7 +21,6 @@ import com.payabli.sdk.payin.PayInPaymentFlow
 import com.payabli.sdk.payin.form.PayInField
 import com.payabli.sdk.payin.form.PayInFormValues
 import com.payabli.sdk.payin.form.PayInMethodType
-import com.payabli.sdk.payin.model.ExpiryValue
 import com.payabli.sdk.payin.model.PayInAccountType
 import com.payabli.sdk.payin.model.PayInAuthorizedRequest
 import com.payabli.sdk.payin.model.PayInBankAccountData
@@ -37,10 +36,10 @@ import com.payabli.sdk.payin.model.PayInStoreOptions
 import com.payabli.sdk.payin.model.PayInStoreRequest
 import com.payabli.sdk.payin.model.PayInTransactionOptions
 import com.payabli.sdk.payin.model.PayInTransactionStatus
-import com.payabli.sdk.payin.model.SensitiveDigits
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
@@ -57,6 +56,9 @@ import java.math.BigDecimal
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 
 /**
  * Every flow this module supports, against a real environment.
@@ -153,8 +155,8 @@ class PayInLiveFlowsInstrumentedTest {
 
                 assertTrue("a stored method with no identifier: $stored", stored.storedMethodId.isNotBlank())
             } finally {
-                data.cardNumber.close()
-                data.securityCode.close()
+                data.cardNumberDigits.close()
+                data.securityCodeDigits.close()
             }
         }
 
@@ -170,7 +172,7 @@ class PayInLiveFlowsInstrumentedTest {
 
                 assertTrue("a stored method with no identifier: $stored", stored.storedMethodId.isNotBlank())
             } finally {
-                data.accountNumber.close()
+                data.accountNumberDigits.close()
             }
         }
 
@@ -255,8 +257,9 @@ class PayInLiveFlowsInstrumentedTest {
             val transId = captured.transaction?.paymentTransId
             assertNotNull("an approval with no transaction to read: $captured", transId)
             assertTrue(flow.consume())
+            waitUntilSaved(transId!!, flow)
 
-            val read = flow.readTransaction(transId!!).orFail("reading a capture back")
+            val read = flow.readTransaction(transId).orFail("reading a capture back")
 
             assertEquals(PayInTransactionStatus.Captured, read.status)
         }
@@ -363,10 +366,33 @@ class PayInLiveFlowsInstrumentedTest {
             repeated,
         )
         assertTrue(flow.consume())
+        waitUntilSaved(original!!, flow)
         assertEquals(
             PayInTransactionStatus.Captured,
-            flow.readTransaction(original!!).orFail("reading the original payment back").status,
+            flow.readTransaction(original).orFail("reading the original payment back").status,
         )
+    }
+
+    /**
+     * Reads [transId] until the service finds it, every 10 seconds for at most 5 minutes.
+     *
+     * A paypoint can save a payment after answering it; until then a read is not found. Past the ceiling the
+     * caller's own read fails and names the identifier.
+     *
+     * @param transId the payment's identifier, as the charge returned it.
+     * @param flow the flow to read it through.
+     */
+    private suspend fun waitUntilSaved(
+        transId: String,
+        flow: PayInPaymentFlow,
+    ) {
+        val deadline = TimeSource.Monotonic.markNow() + 5.minutes
+        while (deadline.hasNotPassedNow()) {
+            val failure = flow.readTransaction(transId).exceptionOrNull() as? PayabliException
+            if (failure?.type != PayabliErrorType.TRANSACTION_NOT_FOUND) return
+            Log.i("PayInLiveFlows", "not saved yet: transaction=$transId")
+            delay(10.seconds)
+        }
     }
 
     private fun PayInTransactionOptions.asRetry(reference: String?) =
@@ -454,12 +480,8 @@ class PayInLiveFlowsInstrumentedTest {
         }
 
     /**
-     * The value, or a failure that says what the service answered.
-     *
-     * `PayabliException.toString` carries the classification and nothing else, which is right for a log line and
-     * useless in a test report: a live run that says only `SERVER_ERROR` names neither the status nor the route.
-     * The status, the type and the wire code are safe to print. `reason` and `detail` are not, because either
-     * can quote what was submitted.
+     * The value, or a failure naming the classification, status and wire codes the service answered with.
+     * `reason` and `detail` are never printed: either can quote what was submitted.
      */
     private fun <T> Result<T>.orFail(what: String): T =
         getOrElse { failure ->
@@ -470,7 +492,6 @@ class PayInLiveFlowsInstrumentedTest {
                     "code=${(failure as? PayabliException)?.code ?: failure.javaClass.simpleName}",
                     server?.let { "httpStatus=${it.httpStatus}" },
                     server?.rawCode?.let { "serviceCode=$it" },
-                    server?.problemType?.let { "type=$it" },
                     // Which decline, which is the whole content of a refusal and the one thing worth reading
                     // off a live run. A unified code, and published API surface.
                     refused?.code?.let { "declineCode=$it" },
@@ -516,9 +537,10 @@ class PayInLiveFlowsInstrumentedTest {
     /** [card] as a host that collected it itself would build it. */
     private fun hostCard() =
         PayInCardData(
-            cardNumber = SensitiveDigits.ofString("4111111111111111"),
-            expiry = ExpiryValue(9, 2030),
-            securityCode = SensitiveDigits.ofString("999"),
+            cardNumber = "4111111111111111",
+            expiryMonth = 9,
+            expiryYear = 2030,
+            securityCode = "999",
             holderName = "Sample Tester",
             postalCode = "22039",
         )
@@ -526,7 +548,7 @@ class PayInLiveFlowsInstrumentedTest {
     /** [bankAccount] as a host that collected it itself would build it. */
     private fun hostBankAccount() =
         PayInBankAccountData(
-            accountNumber = SensitiveDigits.ofString("1234567890"),
+            accountNumber = "1234567890",
             routingNumber = "121000248",
             accountType = PayInAccountType.Checking,
             holderName = "Sample Tester",

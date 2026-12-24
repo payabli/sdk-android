@@ -2,11 +2,17 @@ package com.payabli.sdk.testutils.network
 
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPOutputStream
 
 private const val CRLF = "\r\n"
@@ -55,9 +61,21 @@ public class LoopbackServer : AutoCloseable {
     @Volatile
     private var stallMillis: Long = 0
 
-    /** Non-zero means the body is written in chunks with this gap between them. */
+    /** Non-zero means the response is written a byte at a time with this gap between bytes. */
     @Volatile
     private var dribbleGapMillis: Long = 0
+
+    /** Set means the head goes out at once and only the body is dribbled. */
+    @Volatile
+    private var dribbleBodyOnly = false
+
+    /** Set means the head and this many body bytes go out at once, then the server waits before the rest. */
+    @Volatile
+    private var midBodyStall: Pair<Int, Long>? = null
+
+    private val acceptedCount = AtomicInteger()
+    private val receivedBytes = AtomicLong()
+    private val closesBeforeRequest = CopyOnWriteArrayList<Long>()
 
     /** Set means the body is deflated and labelled, so the client has to undo it. */
     @Volatile
@@ -82,6 +100,18 @@ public class LoopbackServer : AutoCloseable {
         }
 
     val baseUrl: String get() = "http://${socket.inetAddress.hostAddress}:${socket.localPort}"
+
+    /** How many connections the server accepted, whether or not a request arrived on them. */
+    val accepted: Int get() = acceptedCount.get()
+
+    /**
+     * When, by `System.nanoTime`, each connection the client closed before sending a whole request was seen closed.
+     * A connection that times out instead is not listed.
+     */
+    val closedBeforeRequest: List<Long> get() = closesBeforeRequest
+
+    /** How many bytes arrived over every connection, counting a request that never arrived whole. */
+    val bytesReceived: Long get() = receivedBytes.get()
 
     /** Every request the server received, in order. */
     val recorded: List<Recorded> get() = requests
@@ -161,12 +191,48 @@ public class LoopbackServer : AutoCloseable {
     }
 
     /**
-     * Sends the body one byte at a time with [gapMillis] between bytes, so a peer makes slow but continuous
-     * progress. This is the case a socket read timeout cannot catch: every individual read completes well
-     * inside it, so only a whole-call bound can end the exchange.
+     * Sends the whole response, status line and headers included, one byte at a time with [gapMillis] between
+     * bytes, so a peer makes slow but continuous progress. A socket read timeout cannot catch this: every read
+     * completes well inside it, so only a whole-call bound can end the exchange.
      */
-    fun dribbleBody(gapMillis: Long): LoopbackServer {
+    fun dribbleBody(gapMillis: Long): LoopbackServer = pace(gapMillis, bodyOnly = false, stall = null)
+
+    /**
+     * Sends the status line and headers at once, then the body one byte at a time with [gapMillis] between bytes,
+     * so the slow phase is the body read alone.
+     */
+    fun dribbleBodyAfterHead(gapMillis: Long): LoopbackServer = pace(gapMillis, bodyOnly = true, stall = null)
+
+    /**
+     * Keeps each connection open after its response, for [responses] responses in all, then closes, so nothing stays
+     * pooled after the test. One connection is served at a time, so a second one waits until the first closes.
+     */
+    fun keepAlive(responses: Int): LoopbackServer = apply { keepAliveResponses = responses }
+
+    @Volatile
+    private var keepAliveResponses = 0
+
+    @Volatile
+    private var current: Socket? = null
+
+    /**
+     * Sends the status line, the headers and the first [afterBytes] of the body at once, then waits [millis] before
+     * the rest. Below the client's read timeout, so only a teardown of the socket can end the wait early.
+     */
+    fun stallMidBody(
+        afterBytes: Int,
+        millis: Long,
+    ): LoopbackServer = pace(0, bodyOnly = false, stall = afterBytes to millis)
+
+    /** Sets every pacing field at once, so each pacing call replaces any earlier one rather than mixing with it. */
+    private fun pace(
+        gapMillis: Long,
+        bodyOnly: Boolean,
+        stall: Pair<Int, Long>?,
+    ): LoopbackServer {
         dribbleGapMillis = gapMillis
+        dribbleBodyOnly = bodyOnly
+        midBodyStall = stall
         return this
     }
 
@@ -191,6 +257,9 @@ public class LoopbackServer : AutoCloseable {
 
     override fun close() {
         socket.close()
+        runCatching { current?.close() }
+        // Wakes a paced or stalled response, so the worker ends here rather than writing into the next test.
+        worker.interrupt()
         worker.join(SHUTDOWN_TIMEOUT_MILLIS)
         // Surface a harness bug here: it would otherwise reach the test as an opaque IOException from
         // the client side. Kotlin's `use` records this as suppressed, so a real assertion still wins.
@@ -205,32 +274,36 @@ public class LoopbackServer : AutoCloseable {
                 } catch (_: IOException) {
                     return // close() was called, which is the only way this thread ends
                 }
+            acceptedCount.incrementAndGet()
+            current = connection
             try {
                 connection.soTimeout = READ_TIMEOUT_MILLIS
-                val request = readRequest(BufferedInputStream(connection.getInputStream()))
-                if (request != null) {
+                val input = BufferedInputStream(CountingInputStream(connection.getInputStream(), receivedBytes))
+                var request = readRequest(input)
+                if (request == null) closesBeforeRequest += System.nanoTime()
+                while (request != null) {
                     // Index before appending, so the first request reads entry 0.
-                    val answer = responseFor(requests.size, request)
+                    val index = requests.size
+                    val keep = index < keepAliveResponses - 1
+                    val answer = responseFor(index, request)
                     requests += request
                     // Recorded before stalling, so a test can assert the request arrived even when the
                     // client gave up waiting for its response.
                     if (stallMillis > 0) Thread.sleep(stallMillis)
-                    val encoded = answer.encode(compressResponses)
+                    val encoded = answer.encode(compressResponses, keep)
                     lastResponseBodyBytes = encoded.bodyBytes
-                    connection.getOutputStream().apply {
-                        if (dribbleGapMillis > 0) {
-                            for (byte in encoded.bytes) {
-                                write(byte.toInt())
-                                flush()
-                                Thread.sleep(dribbleGapMillis)
-                            }
-                        } else {
-                            write(encoded.bytes)
-                            flush()
-                        }
+                    write(connection.getOutputStream(), encoded)
+                    if (!keep) {
+                        connection.shutdownOutput()
+                        break
                     }
-                    connection.shutdownOutput()
+                    request = readRequest(input)
                 }
+            } catch (_: EOFException) {
+                closesBeforeRequest += System.nanoTime()
+            } catch (_: InterruptedException) {
+                // Only close() interrupts the worker.
+                return
             } catch (_: IOException) {
                 // The client hanging up mid-response is expected: the response-ceiling tests abandon
                 // the read and disconnect, which breaks the pipe mid-write.
@@ -238,6 +311,39 @@ public class LoopbackServer : AutoCloseable {
                 failure = failure ?: t
             } finally {
                 runCatching { connection.close() }
+            }
+        }
+    }
+
+    private fun write(
+        out: OutputStream,
+        encoded: Response.Encoded,
+    ) {
+        val bytes = encoded.bytes
+        val bodyStart = bytes.size - encoded.bodyBytes
+        val stall = midBodyStall
+        when {
+            stall != null -> {
+                val cut = minOf(bytes.size, bodyStart + stall.first)
+                out.write(bytes, 0, cut)
+                out.flush()
+                Thread.sleep(stall.second)
+                out.write(bytes, cut, bytes.size - cut)
+                out.flush()
+            }
+            dribbleGapMillis > 0 -> {
+                val paceFrom = if (dribbleBodyOnly) bodyStart else 0
+                out.write(bytes, 0, paceFrom)
+                out.flush()
+                for (index in paceFrom until bytes.size) {
+                    out.write(bytes[index].toInt())
+                    out.flush()
+                    Thread.sleep(dribbleGapMillis)
+                }
+            }
+            else -> {
+                out.write(bytes)
+                out.flush()
             }
         }
     }
@@ -251,8 +357,8 @@ public class LoopbackServer : AutoCloseable {
 
         val headers = linkedMapOf<String, MutableList<String>>()
         while (true) {
-            val line = input.readAsciiLine()
-            if (line.isNullOrEmpty()) break
+            val line = input.readAsciiLine() ?: throw EOFException("request head ended before its blank line")
+            if (line.isEmpty()) break
             val colon = line.indexOf(':')
             require(colon > 0) { "malformed header line: $line" }
             headers.getOrPut(line.take(colon)) { mutableListOf() } += line.substring(colon + 1).trim()
@@ -296,7 +402,10 @@ public class LoopbackServer : AutoCloseable {
             val bodyBytes: Int,
         )
 
-        fun encode(compress: Boolean): Encoded {
+        fun encode(
+            compress: Boolean,
+            keepAlive: Boolean = false,
+        ): Encoded {
             val payload = if (compress) gzip(body) else body
             val head =
                 buildString {
@@ -307,8 +416,9 @@ public class LoopbackServer : AutoCloseable {
                     // The compressed length, as a real server sends: a client that decompresses transparently
                     // must not trust this as the size of what it hands back.
                     append("Content-Length: ").append(payload.size).append(CRLF)
-                    // Closed after every response, so the client must not return this socket to its pool.
-                    append("Connection: close").append(CRLF).append(CRLF)
+                    // Closed after every response unless kept alive, so the client pools the socket only then.
+                    if (!keepAlive) append("Connection: close").append(CRLF)
+                    append(CRLF)
                 }.toByteArray(Charsets.ISO_8859_1)
             return Encoded(head + payload, payload.size)
         }
@@ -326,12 +436,20 @@ private fun Map<String, List<String>>.contentLength(): Int =
         ?.toInt()
         ?: 0
 
-/** Header bytes are ISO-8859-1 per RFC 9110, so each byte maps straight to a char. */
+/**
+ * Reads one line of a request head. Header bytes are ISO-8859-1 per RFC 9110, so each byte maps straight to a char.
+ *
+ * @return the line without its line break, or null at the end of the stream before any byte of one.
+ * @throws EOFException when the stream ends part way through a line.
+ */
 private fun InputStream.readAsciiLine(): String? {
     val line = StringBuilder()
     while (true) {
         val byte = read()
-        if (byte < 0) return if (line.isEmpty()) null else line.toString()
+        if (byte < 0) {
+            if (line.isEmpty()) return null
+            throw EOFException("request line ended without its line break")
+        }
         if (byte == '\n'.code) return line.toString().removeSuffix("\r")
         line.append(byte.toChar())
     }
@@ -342,8 +460,26 @@ private fun InputStream.readExactly(count: Int): ByteArray {
     var read = 0
     while (read < count) {
         val progress = read(bytes, read, count - read)
-        if (progress < 0) throw IOException("request body ended after $read of $count bytes")
+        if (progress < 0) throw EOFException("request body ended after $read of $count bytes")
         read += progress
     }
     return bytes
+}
+
+/**
+ * Adds every byte read through it to [count].
+ *
+ * @property count the running total, shared by every connection.
+ */
+private class CountingInputStream(
+    source: InputStream,
+    private val count: AtomicLong,
+) : FilterInputStream(source) {
+    override fun read(): Int = super.read().also { if (it >= 0) count.incrementAndGet() }
+
+    override fun read(
+        b: ByteArray,
+        off: Int,
+        len: Int,
+    ): Int = super.read(b, off, len).also { if (it > 0) count.addAndGet(it.toLong()) }
 }

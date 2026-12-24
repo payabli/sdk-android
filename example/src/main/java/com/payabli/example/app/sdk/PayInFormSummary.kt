@@ -1,7 +1,6 @@
 package com.payabli.example.app.sdk
 
 import com.payabli.example.app.demo.payment.SummaryRow
-import com.payabli.sdk.payin.form.PayInFieldInput
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInMethodType
 
@@ -31,22 +30,12 @@ internal object PayInFormSummary {
                     ),
                 )
             }
-            add(SummaryRow("Masked", maskedFields(configuration)))
         }
 
     private fun fieldNames(
         configuration: PayInFormConfiguration,
         method: PayInMethodType,
     ): String = configuration.inputFieldsFor(method).joinToString(", ") { it.fieldName }
-
-    /** The fields this form renders, not every field the SDK knows how to render. */
-    private fun maskedFields(configuration: PayInFormConfiguration): String =
-        configuration.methodsOffered
-            .flatMap { configuration.inputFieldsFor(it) }
-            .distinct()
-            .filter { it.input == PayInFieldInput.Secret && configuration.masks(it) }
-            .joinToString(", ") { it.fieldName }
-            .ifEmpty { "none" }
 
     /** The SDK names these for a payer, in resources. This readout is for a developer. */
     private fun PayInMethodType.label(): String =

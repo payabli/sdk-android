@@ -1,5 +1,6 @@
 package com.payabli.sdk.payin.client
 
+import com.payabli.sdk.core.model.PayabliCurrency
 import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliSendMark
@@ -10,7 +11,6 @@ import com.payabli.sdk.payin.model.PayInAccountType
 import com.payabli.sdk.payin.model.PayInBankAccountData
 import com.payabli.sdk.payin.model.PayInCardData
 import com.payabli.sdk.payin.model.PayInPaymentDetails
-import com.payabli.sdk.payin.model.SensitiveDigits
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.KSerializer
 import java.math.BigDecimal
@@ -116,9 +116,10 @@ internal fun testCard(
     expiry: ExpiryValue = TEST_EXPIRY,
 ): PayInCardData =
     PayInCardData(
-        cardNumber = SensitiveDigits.ofString(pan),
-        expiry = expiry,
-        securityCode = SensitiveDigits.ofString(securityCode),
+        cardNumber = pan,
+        expiryMonth = expiry.month,
+        expiryYear = expiry.year,
+        securityCode = securityCode,
         holderName = holderName,
         postalCode = postalCode,
     )
@@ -130,7 +131,7 @@ internal fun testAccount(
     accountType: PayInAccountType = PayInAccountType.Checking,
 ): PayInBankAccountData =
     PayInBankAccountData(
-        accountNumber = SensitiveDigits.ofString(account),
+        accountNumber = account,
         routingNumber = routing,
         accountType = accountType,
         holderName = holderName,
@@ -145,5 +146,5 @@ internal fun testDetails(
         totalAmount = BigDecimal(total),
         serviceFee = fee?.let(::BigDecimal),
         surchargeFee = surcharge?.let(::BigDecimal),
-        currency = "USD",
+        currency = PayabliCurrency.USD,
     )

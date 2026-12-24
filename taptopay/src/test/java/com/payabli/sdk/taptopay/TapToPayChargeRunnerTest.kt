@@ -1,5 +1,7 @@
 package com.payabli.sdk.taptopay
 
+import com.fiserv.commercehub.ttp.provider.exception.FSSDKInternalSDKException
+import com.fiserv.commercehub.ttp.provider.model.VoidResponse
 import com.payabli.sdk.core.config.PayabliEnvironment
 import com.payabli.sdk.core.model.PayabliAttempt
 import com.payabli.sdk.core.model.PayabliErrorType
@@ -17,7 +19,17 @@ import com.payabli.sdk.core.telemetry.TelemetryProperty
 import com.payabli.sdk.core.telemetry.TelemetryRecorders
 import com.payabli.sdk.taptopay.adapters.CardReaderException
 import com.payabli.sdk.taptopay.adapters.CardReaderFailure
+import com.payabli.sdk.taptopay.adapters.FiservAndroidCardReader
 import com.payabli.sdk.taptopay.adapters.ReaderFailureKind
+import com.payabli.sdk.taptopay.adapters.eligibility
+import com.payabli.sdk.taptopay.adapters.platform.DROPPED
+import com.payabli.sdk.taptopay.adapters.platform.FakeReaderCalls
+import com.payabli.sdk.taptopay.adapters.platform.PAYER_CANCELLED
+import com.payabli.sdk.taptopay.adapters.platform.ReadingGateway
+import com.payabli.sdk.taptopay.adapters.platform.SentCall
+import com.payabli.sdk.taptopay.adapters.platform.refused
+import com.payabli.sdk.taptopay.adapters.platform.timesOut
+import com.payabli.sdk.taptopay.adapters.platform.voided
 import com.payabli.sdk.taptopay.enrollment.AttestedDevice
 import com.payabli.sdk.taptopay.enrollment.DeviceActivationException
 import com.payabli.sdk.taptopay.enrollment.ENTRY
@@ -29,6 +41,7 @@ import com.payabli.sdk.taptopay.enrollment.registerBody
 import com.payabli.sdk.taptopay.model.TapToPayCustomerData
 import com.payabli.sdk.taptopay.model.TapToPayInvoiceData
 import com.payabli.sdk.taptopay.model.TapToPayPaymentDetails
+import com.payabli.sdk.taptopay.network.ChargeKeyRefusal
 import com.payabli.sdk.taptopay.network.TTPRoutes
 import com.payabli.sdk.taptopay.network.TTPTransactionClient
 import com.payabli.sdk.taptopay.network.TTPTransactionException
@@ -37,6 +50,7 @@ import com.payabli.sdk.taptopay.network.declined
 import com.payabli.sdk.taptopay.network.fieldRefusal
 import com.payabli.sdk.taptopay.network.rejected
 import com.payabli.sdk.taptopay.provider.CardReadOutcome
+import com.payabli.sdk.taptopay.provider.TapToPayProvider
 import com.payabli.sdk.taptopay.provider.cardRead
 import com.payabli.sdk.taptopay.session.MINTED_KEY
 import com.payabli.sdk.taptopay.session.SessionFixture
@@ -55,9 +69,11 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.KSerializer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -68,6 +84,11 @@ import kotlin.time.Duration.Companion.seconds
 private val TEST_TIMEOUT = 5.seconds
 
 private const val TRANS_ID = "12-abc"
+private val OUTCOME_UNKNOWN = PayabliErrorType.PAYMENT_OUTCOME_UNKNOWN
+private val NOT_COMPLETED = PayabliErrorType.TAP_NOT_COMPLETED
+
+/** The codes that leave a processor's outcome open, and what each lands as. */
+private val OPEN_OUTCOMES = mapOf("E9060" to PayabliErrorType.UNKNOWN, "E9999" to PayabliErrorType.SERVER_ERROR)
 
 private const val INITIATE = "/api/v2/MoneyIn/initiate"
 private const val OLDER_SALE = "50.00"
@@ -77,8 +98,25 @@ private val PAYER = TapToPayCustomerData(firstName = "Ada", lastName = "Payer", 
 
 private const val UPDATE = "/api/v2/MoneyIn/update/$TRANS_ID"
 
-/** The service's wording when a close names a transaction the processor has no record of. */
+/** A payment no test opens, so no terminal holds it whatever ran before. */
+private const val NOT_HELD = "12-not-held"
+private const val NOT_HELD_UPDATE = "/api/v2/MoneyIn/update/$NOT_HELD"
+
+/** The close of a payment held for no reader answer, which claims no outcome. */
+private const val NO_OUTCOME = "{}"
+
+/** The close's refusal of a token that may not act on the transaction, as QA answered it. */
+private const val NOT_PERMITTED =
+    """{"title":"Bad Request","status":400,"detail":"Invalid Authorization Token","code":"E9001"}"""
+
+/** The service's wording beside its no-record codes, carried to the host and deciding nothing. */
 private const val NOT_AT_PROCESSOR = "Unable to locate the transaction with the payment processor"
+
+/** The standard code for a close the processor has no record of. */
+private const val DEVICE_TIMEOUT = "E9070"
+
+/** The standard code for a close the processor has no record of because it refused the merchant's account. */
+private const val MERCHANT_REFUSED = "E9071"
 
 /** The reader's mark in the shared trace, which is how a second tap is counted. */
 private const val READ = "reader:read"
@@ -92,7 +130,14 @@ private const val KEY_REFUSED = "Duplicated idempotencyKey"
 
 /** Duplicate-payment protection's 409, which names the earlier sale. */
 private const val DUPLICATE_SALE =
-    """{"responseText":"Possible duplicate payment","isSuccess":false,"responseData":{"resultCode":3}}"""
+    """{"responseText":"Possible duplicate payment","isSuccess":false,""" +
+        """"responseData":{"resultCode":3,"referenceId":"101-first"}}"""
+
+/** A JSON 409 body that names no earlier sale. */
+private const val KEY_IN_PROGRESS = """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}"""
+
+/** A JSON 422 body. */
+private const val KEY_REUSED = """{"code":"IDEMPOTENCY_KEY_REUSED","reason":"Different request"}"""
 
 private fun script(
     updates: Int = 1,
@@ -113,6 +158,25 @@ private fun script(
  * through. A failing close is answered 500, which is the status the close retries, so it costs three of
  * [closes].
  */
+private fun scriptWithUnheldCloses(
+    closes: Int = 1,
+    answer: String = "{}",
+    status: () -> Int = { 200 },
+) = RouteScript(
+    RouteScript.CHALLENGE to listOf(challengeBody()),
+    RouteScript.REGISTER to listOf(registerBody(status = "active")),
+    RouteScript.ATTEST to listOf(attestBody()),
+    RouteScript.CONFIG to listOf(configBody()),
+    INITIATE to listOf(approved("""{"paymentTransId":"$TRANS_ID"}""")),
+    UPDATE to listOf("{}"),
+    NOT_HELD_UPDATE to List(closes) { answer },
+    statusFor = { path -> if (path == NOT_HELD_UPDATE) status() else null },
+)
+
+/** What each close sent to [path], as text. */
+private fun SessionFixture.closesSentTo(path: String = UPDATE): List<String?> =
+    requestsTo(path).map { it.body?.decodeToString() }
+
 private fun scriptWithCloseControl(
     opens: Int = 1,
     closes: Int,
@@ -162,12 +226,13 @@ class TapToPayChargeRunnerTest {
         environment: PayabliEnvironment = PayabliEnvironment.SANDBOX,
         contactlessEnabled: () -> Boolean = { true },
         entry: String = ENTRY,
+        reader: TapToPayProvider = fixture.reader,
     ) = TapToPayChargeRunner(
         entry = entry,
         environment = environment,
         coordinator = fixture.coordinator,
         manager = fixture.manager,
-        reader = fixture.reader,
+        reader = reader,
         contactlessEnabled = contactlessEnabled,
         client = TTPTransactionClient(fixture.enrollment.transport, fixture.enrollment.logger),
         store = fixture.enrollment.store,
@@ -515,6 +580,25 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
+    fun `a linkage failure during a charge is converted where the payment is known`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // Not left to the facade's own boundary, which knows no payment: the charge names the one it
+            // opened, so the conversion has to happen here to carry it.
+            val fixture = readyFixture()
+            fixture.reader.failNextRead(NoClassDefFoundError("a class the reader's native side needs"))
+
+            val failure =
+                runCatching {
+                    runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is TapToPayException)
+            val thrown = failure as TapToPayException
+            assertEquals(PayabliErrorType.UNKNOWN, thrown.type)
+            assertEquals(TRANS_ID, thrown.paymentTransId)
+        }
+
+    @Test
     fun `a refused card is not reported as a completed payment`() =
         runTest(timeout = TEST_TIMEOUT) {
             // The reader answers with a record for a refused card as readily as for an approved one, so
@@ -579,6 +663,82 @@ class TapToPayChargeRunnerTest {
             assertTrue(unknown.cause.toString(), unknown.cause is TTPTransactionException.OutcomeUnknown)
             assertEquals("an unknown outcome was reported as settled", TapToPayCapture.UNKNOWN, unknown.capture)
             assertEquals("the retry named a second attempt", "$MINTED_KEY-1", fixture.keySent(1))
+        }
+
+    /** One way a timed-out sale's reversal can end, and what the host is told. */
+    private class Reversal(
+        val name: String,
+        val sale: suspend () -> com.payabli.sdk.taptopay.adapters.ChargeRecord,
+        val cancels: List<suspend () -> VoidResponse?>,
+        val type: PayabliErrorType,
+        val reversed: Boolean,
+    )
+
+    @Test
+    fun `a timed-out or reset sale is reversed through the reader and the host is told what the reversal ended in`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val cases =
+                listOf(
+                    Reversal("first cancel voided", { timesOut() }, listOf { voided() }, OUTCOME_UNKNOWN, true),
+                    Reversal(
+                        "two cancel timeouts, then voided",
+                        { timesOut() },
+                        listOf({ timesOut() }, { timesOut() }, { voided() }),
+                        OUTCOME_UNKNOWN,
+                        true,
+                    ),
+                    Reversal("three cancel timeouts", { timesOut() }, List(3) { { timesOut() } }, NOT_COMPLETED, false),
+                    Reversal("a refused cancel", { timesOut() }, listOf { refused() }, NOT_COMPLETED, false),
+                    Reversal(
+                        "a sale whose connection was reset",
+                        { throw FSSDKInternalSDKException(DROPPED) },
+                        listOf { voided() },
+                        OUTCOME_UNKNOWN,
+                        true,
+                    ),
+                    Reversal(
+                        "a reset sale whose cancel is refused",
+                        { throw FSSDKInternalSDKException(DROPPED) },
+                        listOf { refused() },
+                        NOT_COMPLETED,
+                        false,
+                    ),
+                    Reversal(
+                        "a sale failing for another reason",
+                        { throw FSSDKInternalSDKException(PAYER_CANCELLED) },
+                        emptyList(),
+                        NOT_COMPLETED,
+                        false,
+                    ),
+                )
+            for (case in cases) {
+                ChargeKeyStore.forgetHeld()
+                val fixture = readyFixture(updates = 2, opens = 2)
+                val calls = FakeReaderCalls(sales = listOf(case.sale), cancels = case.cancels)
+                val reader = FiservAndroidCardReader(ReadingGateway(calls), eligibility())
+
+                val failure =
+                    runCatching {
+                        runnerOver(fixture, reader = reader).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                    }.exceptionOrNull() as TapToPayException
+                val closes = fixture.closesSentTo(UPDATE)
+                runCatching {
+                    runnerOver(fixture, reader = reader)
+                        .charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry)
+                }
+
+                val sent = SentCall(BigDecimal("12.34"), TRANS_ID, TRANS_ID)
+                assertEquals(case.name, List(case.cancels.size) { sent }, calls.cancelsSent)
+                assertEquals("${case.name}: the payment was not closed exactly once", 1, closes.size)
+                assertEquals(
+                    "${case.name}: whether the close carried a reversal",
+                    case.reversed,
+                    closes.single()!!.contains("VOIDED"),
+                )
+                assertEquals(case.name, case.type, failure.type)
+                assertEquals(case.name, TapToPayCapture.UNKNOWN, failure.capture)
+                assertEquals("${case.name}: the retry named another attempt", "$MINTED_KEY-1", fixture.keySent(1))
+            }
         }
 
     @Test
@@ -1043,10 +1203,11 @@ class TapToPayChargeRunnerTest {
             assertEquals("the withdrawn sale replaced the open sale's key", "$MINTED_KEY-1", fixture.keySent(1))
         }
 
-    /** A ready session whose [opening]-th charge opening, counting from 1, is answered 409 with [refusal]. */
+    /** A ready session whose [opening]-th charge opening, counting from 1, is answered [status] with [refusal]. */
     private suspend fun conflictOnOpening(
         opening: Int,
         refusal: String = KEY_REFUSED,
+        status: Int = 409,
     ): SessionFixture {
         var openings = 0
         return SessionFixture(
@@ -1058,10 +1219,26 @@ class TapToPayChargeRunnerTest {
                 INITIATE to
                     List(2) { if (it == opening - 1) refusal else approved("{\"paymentTransId\":\"$TRANS_ID\"}") },
                 UPDATE to List(2) { "{}" },
-                statusFor = { path -> if (path == INITIATE && ++openings == opening) 409 else 200 },
+                statusFor = { path -> if (path == INITIATE && ++openings == opening) status else 200 },
             ),
         ).also { it.coordinator.initialize() }
     }
+
+    /** A 422 on a key this SDK has not resent lands as the status it is: no earlier charge can be running. */
+    @Test
+    fun `a 422 on a key this SDK has not resent is not an earlier charge unfinished`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = conflictOnOpening(1, refusal = KEY_REUSED, status = 422)
+
+            val failure =
+                runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                    .exceptionOrNull() as? TapToPayException
+
+            assertEquals(PayabliErrorType.UNKNOWN, failure?.type)
+            assertEquals(422, failure?.httpStatus)
+            val cause = failure?.cause
+            assertTrue(cause.toString(), cause is PayabliException && cause !is ChargeKeyRefusal)
+        }
 
     @Test
     fun `a charge refused as a repeat of an earlier one says the earlier charge has not finished`() =
@@ -1112,11 +1289,14 @@ class TapToPayChargeRunnerTest {
             assertEquals(TapToPayCapture.UNKNOWN, failure?.capture)
         }
 
-    /** A first charge's time, a declared retry's time half the bound later, and how the retry failed. */
+    /** A first charge and its declared retry half the bound later: how the retry failed, and what both left behind. */
     private class AnsweredResend(
         val failure: TapToPayException?,
         val firstSentAt: Long,
         val resentAt: Long,
+        val cardsRead: Int,
+        val firstKey: String?,
+        val keys: ChargeKeyStore,
     )
 
     /**
@@ -1159,7 +1339,15 @@ class TapToPayChargeRunnerTest {
             runCatching {
                 runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
             }.exceptionOrNull()
-        return AnsweredResend(failure as? TapToPayException, firstSentAt, resentAt)
+        val cardsRead = fixture.enrollment.trace.count { it == READ }
+        return AnsweredResend(
+            failure as? TapToPayException,
+            firstSentAt,
+            resentAt,
+            cardsRead,
+            fixture.keySent(),
+            fixture.keys,
+        )
     }
 
     @Test
@@ -1176,6 +1364,22 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
+    fun `a resend refused without naming the earlier sale is an earlier charge unfinished, key and clock kept`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            for ((status, body) in listOf(409 to KEY_IN_PROGRESS, 409 to "{}", 422 to KEY_REUSED, 422 to "")) {
+                ChargeKeyStore.forgetHeld()
+                val resend = resendAnswered(body, status = status)
+
+                assertEquals("$status $body", PayabliErrorType.CHARGE_NOT_FINISHED, resend.failure?.type)
+                assertEquals(
+                    "$status $body: the refusal restarted the clock",
+                    listOf(resend.firstSentAt),
+                    ChargeKeyStore.heldSince(),
+                )
+            }
+        }
+
+    @Test
     fun `a resend refused as a duplicate sale keeps the key and restarts its clock`() =
         runTest(timeout = TEST_TIMEOUT) {
             val resend = resendAnswered(DUPLICATE_SALE, status = 409)
@@ -1183,6 +1387,24 @@ class TapToPayChargeRunnerTest {
             assertEquals(PayabliErrorType.CONFLICT, resend.failure?.type)
             assertEquals(TapToPayCapture.UNKNOWN, resend.failure?.capture)
             assertEquals("the answered resend kept its clock", listOf(resend.resentAt), ChargeKeyStore.heldSince())
+        }
+
+    @Test
+    fun `a resend answered 409 with a code that leaves the outcome open asks for no card and restarts the clock`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                ChargeKeyStore.forgetHeld()
+                val body = """{"code":"$code","reason":"Processor","data":{"paymentTransId":"101-open"}}"""
+                val resend = resendAnswered(body, status = 409)
+
+                assertEquals(code, type, resend.failure?.type)
+                assertEquals(code, TapToPayCapture.UNKNOWN, resend.failure?.capture)
+                assertEquals(code, 409, resend.failure?.httpStatus)
+                assertEquals(code, code, resend.failure?.rawCode)
+                assertEquals(code, "101-open", resend.failure?.paymentTransId)
+                assertEquals("$code: only the first charge read a card", 1, resend.cardsRead)
+                assertEquals("$code: the key's clock", listOf(resend.resentAt), ChargeKeyStore.heldSince())
+            }
         }
 
     @Test
@@ -1201,6 +1423,25 @@ class TapToPayChargeRunnerTest {
 
             assertEquals(PayabliErrorType.PAYMENT_NOT_OPENED, resend.failure?.type)
             assertEquals("the answered resend kept its clock", listOf(resend.resentAt), ChargeKeyStore.heldSince())
+        }
+
+    @Test
+    fun `a resend answered with a D code asks for no card and keeps the key, the capture unknown`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            listOf(400, 401, 402, 404, 409, 422, 500).forEach { status ->
+                ChargeKeyStore.forgetHeld()
+                val resend = resendAnswered("""{"code":"D0101","reason":"Declined"}""", status = status)
+
+                assertEquals("$status", PayabliErrorType.PAYMENT_NOT_OPENED, resend.failure?.type)
+                assertEquals("$status", TapToPayCapture.UNKNOWN, resend.failure?.capture)
+                assertEquals("$status", status, resend.failure?.httpStatus)
+                assertEquals("$status", "D0101", resend.failure?.rawCode)
+                assertEquals("$status: only the first charge read a card", 1, resend.cardsRead)
+                val clock = if (status == 401) resend.firstSentAt else resend.resentAt
+                assertEquals("$status: the key's clock", listOf(clock), ChargeKeyStore.heldSince())
+                val next = resend.keys.reserve(ENTRY, PayabliEnvironment.SANDBOX, PayabliAttempt.Retry)
+                assertEquals("$status: the next retry's key", resend.firstKey, next.key)
+            }
         }
 
     @Test
@@ -1583,11 +1824,11 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
-    fun `a JVM error during the tap still closes the transaction, and reaches the caller unchanged`() =
+    fun `a JVM error during the tap still closes the transaction, and arrives converted`() =
         runTest(timeout = TEST_TIMEOUT) {
             // The vendor loads native code, so a LinkageError from the reader is the reachable shape here.
-            // It is not an attestation outcome or a payment outcome and must not be converted into one, but
-            // the transaction it leaves open is a real payment at the paypoint with nothing to resolve it.
+            // It is no attestation outcome and no payment outcome, so it reaches a host as the SDK's own
+            // unknown failure, still naming the payment it left open and the capture nobody knows.
             val fixture = readyFixture()
             val raised = LinkageError("libmc3.so")
             fixture.reader.failNextRead(raised)
@@ -1597,7 +1838,11 @@ class TapToPayChargeRunnerTest {
                     runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
                 }.exceptionOrNull()
 
-            assertSame("the error was converted rather than rethrown", raised, failure)
+            assertTrue(failure.toString(), failure is TapToPayException)
+            val thrown = failure as TapToPayException
+            assertEquals(PayabliErrorType.UNKNOWN, thrown.type)
+            assertEquals(TRANS_ID, thrown.paymentTransId)
+            assertEquals(TapToPayCapture.UNKNOWN, thrown.capture)
             assertTrue("the opened payment was left standing", UPDATE in fixture.routes)
         }
 
@@ -1636,7 +1881,16 @@ class TapToPayChargeRunnerTest {
                 RouteScript.ATTEST to List(builds) { attestBody() },
                 RouteScript.CONFIG to List(builds) { configBody() },
                 INITIATE to List(opens) { approved("""{"paymentTransId":"$TRANS_ID"}""") },
-                UPDATE to List(opens) { index -> if (index < noRecordFrom) "{}" else problemBody(NOT_AT_PROCESSOR) },
+                UPDATE to
+                    List(opens) { index ->
+                        if (index <
+                            noRecordFrom
+                        ) {
+                            "{}"
+                        } else {
+                            problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT)
+                        }
+                    },
                 statusFor = { if (it == UPDATE && closes++ >= noRecordFrom) 400 else 200 },
             ),
         ).also { it.coordinator.initialize() }
@@ -1900,7 +2154,10 @@ class TapToPayChargeRunnerTest {
      * processor. A close that lands releases nothing, so the first charge's key stays held: the setup
      * a resent run needs.
      */
-    private suspend fun firstCloseLandsThenNoRecord(opens: Int = 3): SessionFixture {
+    private suspend fun firstCloseLandsThenNoRecord(
+        opens: Int = 3,
+        code: String = DEVICE_TIMEOUT,
+    ): SessionFixture {
         var closes = 0
         return SessionFixture(
             RouteScript(
@@ -1909,24 +2166,131 @@ class TapToPayChargeRunnerTest {
                 RouteScript.ATTEST to listOf(attestBody()),
                 RouteScript.CONFIG to listOf(configBody()),
                 INITIATE to List(opens) { approved("""{"paymentTransId":"$TRANS_ID"}""") },
-                UPDATE to List(opens) { index -> if (index == 0) "{}" else problemBody(NOT_AT_PROCESSOR) },
+                UPDATE to List(opens) { index -> if (index == 0) "{}" else problemBody(NOT_AT_PROCESSOR, code) },
                 statusFor = { if (it == UPDATE && ++closes > 1) 400 else 200 },
             ),
         ).also { it.coordinator.initialize() }
     }
 
-    private fun problemBody(detail: String) =
-        """{"type":"https://docs.payabli.com/","title":"Bad Request","status":400,"detail":"$detail","code":"400","errors":{}}"""
+    private fun problemBody(
+        detail: String,
+        code: String = "400",
+    ) =
+        """{"type":"https://docs.payabli.com/","title":"Bad Request","status":400,"detail":"$detail","code":"$code","errors":{}}"""
+
+    /** Every `ttp.close.failed` a run reports, with its properties, while [block] runs. */
+    private suspend fun closeFailuresDuring(block: suspend () -> Unit): List<Map<String, String>> {
+        val reported = mutableListOf<Pair<String, Map<String, String>>>()
+        TelemetryRecorders.install { event, properties -> reported += event to properties }
+        try {
+            block()
+        } finally {
+            TelemetryRecorders.clear()
+        }
+        return reported.filter { it.first == TelemetryEvents.TTP_CLOSE_FAILED }.map { it.second }
+    }
+
+    @Test
+    fun `an approved read whose close the processor has no record of reports what the host was told`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
+
+            val closes =
+                closeFailuresDuring {
+                    runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                }
+
+            val close = closes.single()
+            assertEquals(TelemetryProperties.Origin.CHARGE, close[TelemetryProperty.ORIGIN.key])
+            assertEquals("charged", close[TelemetryProperty.CAPTURE.key])
+            assertEquals("400", close[TelemetryProperty.HTTP_STATUS.key])
+            assertEquals("processor_no_record", close[TelemetryProperty.REASON.key])
+        }
+
+    @Test
+    fun `a close nothing answered carries no status, and one refused for another reason carries no reason`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val unanswered =
+                closeFailuresDuring {
+                    val fixture = readyFixture(updates = 2)
+                    val runner = runnerGatedOnClose(fixture) { throw java.io.IOException("no route to host") }
+                    runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                }.single()
+            val refused =
+                closeFailuresDuring {
+                    val fixture = failedTapClosedWith(400, problemBody("The request was not valid"))
+                    runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                }.single()
+
+            assertNull(unanswered[TelemetryProperty.HTTP_STATUS.key])
+            assertNull(unanswered[TelemetryProperty.REASON.key])
+            assertEquals("charged", unanswered[TelemetryProperty.CAPTURE.key])
+            assertEquals("400", refused[TelemetryProperty.HTTP_STATUS.key])
+            assertNull(refused[TelemetryProperty.REASON.key])
+        }
+
+    @Test
+    fun `a failed tap's close the processor has no record of reports the payment not charged`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
+            fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+
+            var failure: Throwable? = null
+            val close =
+                closeFailuresDuring {
+                    failure =
+                        runCatching {
+                            runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                        }.exceptionOrNull()
+                }.single()
+
+            assertEquals(TapToPayCapture.NOT_CHARGED, (failure as TapToPayException).capture)
+            assertEquals("not_charged", close[TelemetryProperty.CAPTURE.key])
+            assertEquals("processor_no_record", close[TelemetryProperty.REASON.key])
+        }
+
+    @Test
+    fun `a failed tap whose close is refused otherwise reports the outcome unknown, as the host is told`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = failedTapClosedWith(400, problemBody("The request was not valid"))
+            fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+
+            var failure: Throwable? = null
+            val close =
+                closeFailuresDuring {
+                    failure =
+                        runCatching {
+                            runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                        }.exceptionOrNull()
+                }.single()
+
+            assertEquals((failure as TapToPayException).capture.name.lowercase(), close[TelemetryProperty.CAPTURE.key])
+            assertNull(close[TelemetryProperty.REASON.key])
+        }
+
+    @Test
+    fun `a close retry that failed reports the held payment's capture, as its origin says`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2)
+            val runner = runnerGatedOnClose(fixture) { throw java.io.IOException("no route to host") }
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+
+            val retry =
+                closeFailuresDuring { runCatching { runner.closeCaptured(TRANS_ID) } }.single()
+
+            assertEquals(TelemetryProperties.Origin.RETRY, retry[TelemetryProperty.ORIGIN.key])
+            assertEquals("charged", retry[TelemetryProperty.CAPTURE.key])
+        }
 
     @Test
     fun `a failed tap the processor never saw settles its attempt`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
             val runner = runnerOver(fixture)
 
             runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
-            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry) }
 
             assertEquals("$MINTED_KEY-1", fixture.keySent(0))
             assertEquals("the next charge resent a settled attempt", "$MINTED_KEY-2", fixture.keySent(1))
@@ -1935,7 +2299,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `an indeterminate tap the processor has no record of keeps its attempt held`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.answerReadWith(cardRead(outcome = CardReadOutcome.INDETERMINATE, providerState = "WAITING"))
             val runner = runnerOver(fixture)
 
@@ -1981,7 +2345,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `a failed tap the processor has no record of says the payment was not taken`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
 
             val failure =
@@ -2014,9 +2378,111 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
+    fun `a close refused with a no-record code lands by that code and the read, never by its text`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // A null read is one that failed before the reader answered. Each code carries wording of its own, so a
+            // match that still needs the old wording fails. A close nothing recognises is swallowed, so the read's
+            // own failure reaches the host without the close's detail.
+            data class Case(
+                val code: String,
+                val read: CardReadOutcome?,
+                val type: PayabliErrorType,
+                val capture: TapToPayCapture,
+                val wording: String = "Reworded for $code",
+                val detail: String? = wording,
+            )
+            val indeterminate = CardReadOutcome.INDETERMINATE
+            val approved = CardReadOutcome.APPROVED
+            val notClosed = PayabliErrorType.PAYMENT_NOT_CLOSED
+            val cases =
+                listOf(
+                    Case(DEVICE_TIMEOUT, null, PayabliErrorType.PAYMENT_NOT_TAKEN, TapToPayCapture.NOT_CHARGED),
+                    Case(
+                        MERCHANT_REFUSED,
+                        null,
+                        PayabliErrorType.MERCHANT_CREDENTIALS_REFUSED,
+                        TapToPayCapture.NOT_CHARGED,
+                    ),
+                    Case(
+                        "400",
+                        null,
+                        PayabliErrorType.TAP_NOT_COMPLETED,
+                        TapToPayCapture.UNKNOWN,
+                        wording = NOT_AT_PROCESSOR,
+                        detail = null,
+                    ),
+                    Case(DEVICE_TIMEOUT, indeterminate, notClosed, TapToPayCapture.UNKNOWN),
+                    Case(MERCHANT_REFUSED, indeterminate, notClosed, TapToPayCapture.UNKNOWN),
+                    Case(DEVICE_TIMEOUT, approved, notClosed, TapToPayCapture.CHARGED),
+                    Case(MERCHANT_REFUSED, approved, notClosed, TapToPayCapture.CHARGED),
+                )
+            cases.forEach { case ->
+                val fixture = failedTapClosedWith(400, problemBody(case.wording, case.code))
+                when (case.read) {
+                    null -> fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+                    approved -> fixture.reader.answerReadWith(cardRead())
+                    else -> fixture.reader.answerReadWith(cardRead(outcome = case.read, providerState = "WAITING"))
+                }
+
+                val failure =
+                    runCatching {
+                        runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                    }.exceptionOrNull() as? TapToPayException
+
+                val label = "${case.code} closing a ${case.read ?: "failed"} read"
+                assertEquals(label, case.type, failure?.type)
+                assertEquals(label, case.capture, failure?.capture)
+                assertEquals(label, TRANS_ID, failure?.paymentTransId)
+                assertEquals(label, case.detail, failure?.detail)
+            }
+        }
+
+    @Test
+    fun `a failed tap on a key this SDK resent keeps tap not completed whatever no-record code the close carries`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            listOf(DEVICE_TIMEOUT, MERCHANT_REFUSED).forEach { code ->
+                val fixture = firstCloseLandsThenNoRecord(opens = 3, code = code)
+                fixture.reader.answerReadWith(
+                    cardRead(outcome = CardReadOutcome.INDETERMINATE, providerState = "WAITING"),
+                )
+                runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+
+                val failure =
+                    runCatching {
+                        runnerOver(
+                            fixture,
+                        ).charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry)
+                    }.exceptionOrNull() as? TapToPayException
+
+                assertEquals(code, "$MINTED_KEY-1", fixture.keySent(1))
+                assertEquals(code, PayabliErrorType.TAP_NOT_COMPLETED, failure?.type)
+                assertEquals(code, TapToPayCapture.UNKNOWN, failure?.capture)
+            }
+        }
+
+    @Test
+    fun `a failed tap the processor refused the merchant for settles its attempt and reports it not charged`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, MERCHANT_REFUSED))
+            fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+            val runner = runnerOver(fixture)
+
+            val close =
+                closeFailuresDuring {
+                    runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                }.single()
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null, attempt = PayabliAttempt.Retry) }
+
+            assertEquals("not_charged", close[TelemetryProperty.CAPTURE.key])
+            assertEquals("processor_no_record", close[TelemetryProperty.REASON.key])
+            assertEquals("the next charge resent a settled attempt", "$MINTED_KEY-2", fixture.keySent(1))
+        }
+
+    @Test
     fun `an indeterminate tap whose close the processor has no record of says the payment was not closed`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.answerReadWith(cardRead(outcome = CardReadOutcome.INDETERMINATE, providerState = "WAITING"))
 
             val failure =
@@ -2035,7 +2501,7 @@ class TapToPayChargeRunnerTest {
     @Test
     fun `an approved tap whose close the processor has no record of is still charged`() =
         runTest(timeout = TEST_TIMEOUT) {
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
             fixture.reader.answerReadWith(cardRead())
 
             val failure =
@@ -2106,13 +2572,127 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
-    fun `a JVM error during the tap keeps its place when the close says the processor has no record`() =
+    fun `a charge that failed on something unclassified keeps the original's type and never its message`() =
         runTest(timeout = TEST_TIMEOUT) {
-            // The vendor loads native code, so a LinkageError from the reader is the reachable shape here. The
-            // close's refusal naming a payment the processor holds no record of is about the charge, but an
-            // `Error` is the caller's to see: the refusal rides suppressed, never in the error's place.
-            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR))
-            val raised = LinkageError("libmc3.so")
+            val fixture = readyFixture(updates = 2)
+            val original = IllegalStateException(SENTINEL)
+            fixture.reader.failNextRead(original)
+
+            val failure =
+                runCatching {
+                    runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull() as TapToPayException
+
+            assertNeverCarries(SENTINEL, failure)
+            assertEquals(IllegalStateException::class.java.name, failure.cause?.message)
+            assertEquals(original.stackTrace.toList(), failure.cause?.stackTrace?.toList())
+        }
+
+    @Test
+    fun `a charge that failed on something unclassified reports the type, and a close the error that ended it`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val reported = mutableListOf<Pair<String, Map<String, String>>>()
+            TelemetryRecorders.install { event, properties -> reported += event to properties }
+            try {
+                val fixture = readyFixture(updates = 2)
+                fixture.reader.failNextRead(IllegalStateException(SENTINEL))
+                runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+
+                var closes = 0
+                val runner =
+                    runnerGatedOnClose(readyFixture(updates = 2)) {
+                        if (closes++ == 0) throw NoClassDefFoundError(SENTINEL)
+                    }
+                runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+
+                val charge = reported.first { it.first == TelemetryEvents.TTP_CHARGE_FAILED }.second
+                val close = reported.single { it.first == TelemetryEvents.TTP_CLOSE_FAILED }.second
+                assertEquals("IllegalStateException", charge[TelemetryProperty.FAILURE_TYPE.key])
+                assertEquals("NoClassDefFoundError", close[TelemetryProperty.FAILURE_TYPE.key])
+                assertTrue(reported.toString(), reported.none { (_, p) -> p.values.any { it.contains(SENTINEL) } })
+            } finally {
+                TelemetryRecorders.clear()
+            }
+        }
+
+    @Test
+    fun `a close retry that failed on something unclassified keeps the original's type and never its message`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2)
+            val runner = runnerGatedOnClose(fixture) { throw IllegalStateException(SENTINEL) }
+            val charged =
+                runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }.exceptionOrNull()
+            assertEquals(PayabliErrorType.PAYMENT_NOT_CLOSED, (charged as? TapToPayException)?.type)
+
+            val failure = runCatching { runner.closeCaptured(TRANS_ID) }.exceptionOrNull() as TapToPayException
+
+            assertEquals(PayabliErrorType.PAYMENT_NOT_CLOSED, failure.type)
+            assertNeverCarries(SENTINEL, charged as TapToPayException)
+            assertNeverCarries(SENTINEL, failure)
+            assertEquals(IllegalStateException::class.java.name, failure.cause?.message)
+        }
+
+    @Test
+    fun `a recorder failing while a close retry reports leaves the held payment's answer standing`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2)
+            val runner = runnerGatedOnClose(fixture) { throw IllegalStateException(SENTINEL) }
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+
+            listOf(java.io.IOException("the queue file is gone"), NoClassDefFoundError("a recorder class"))
+                .forEach { unreported ->
+                    TelemetryRecorders.install { event, _ ->
+                        if (event == TelemetryEvents.TTP_CLOSE_FAILED) throw unreported
+                    }
+                    try {
+                        val failure = runCatching { runner.closeCaptured(TRANS_ID) }.exceptionOrNull()
+
+                        assertTrue("$unreported replaced the answer: $failure", failure is TapToPayException)
+                        failure as TapToPayException
+                        assertEquals(PayabliErrorType.PAYMENT_NOT_CLOSED, failure.type)
+                        assertEquals(TRANS_ID, failure.paymentTransId)
+                    } finally {
+                        TelemetryRecorders.clear()
+                    }
+                }
+        }
+
+    @Test
+    fun `a linkage error during the tap gives way to the close saying the processor has no record`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // The vendor loads native code, so a LinkageError from the reader is the reachable shape here. It
+            // converts like any unclassified failure, so the close's no-record refusal answers for the charge:
+            // the payment was not taken, as the key's release and the close's report already say.
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
+            fixture.reader.failNextRead(LinkageError("libmc3.so"))
+
+            var failure: Throwable? = null
+            val closes =
+                closeFailuresDuring {
+                    failure =
+                        runCatching {
+                            runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                        }.exceptionOrNull()
+                }
+
+            assertTrue(failure.toString(), failure is TapToPayException)
+            val thrown = failure as TapToPayException
+            assertEquals(PayabliErrorType.PAYMENT_NOT_TAKEN, thrown.type)
+            assertEquals(TapToPayCapture.NOT_CHARGED, thrown.capture)
+            assertEquals(
+                "the close reported a capture the host was not told",
+                listOf(thrown.capture.name.lowercase()),
+                closes.map { it[TelemetryProperty.CAPTURE.key] },
+            )
+            assertTrue("the opened payment was left standing", UPDATE in fixture.routes)
+        }
+
+    @Test
+    fun `an error that is no linkage failure keeps its place when the close says the processor has no record`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // Not converted, so the error is what the caller gets; the close's refusal rides suppressed on it.
+            val fixture = failedTapClosedWith(400, problemBody(NOT_AT_PROCESSOR, DEVICE_TIMEOUT))
+            val raised = OutOfMemoryError("the heap is gone")
             fixture.reader.failNextRead(raised)
 
             val failure =
@@ -2120,11 +2700,10 @@ class TapToPayChargeRunnerTest {
                     runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
                 }.exceptionOrNull()
 
-            assertSame("the error was converted rather than rethrown", raised, failure)
-            val suppressed = failure?.suppressed.orEmpty()
+            assertSame(raised, failure)
             assertTrue(
-                "the close's refusal was dropped: ${suppressed.toList()}",
-                suppressed.singleOrNull() is PayabliException,
+                "the close's refusal was dropped: ${raised.suppressed.toList()}",
+                raised.suppressed.singleOrNull() is PayabliException,
             )
             assertTrue("the opened payment was left standing", UPDATE in fixture.routes)
         }
@@ -2487,6 +3066,37 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
+    fun `a bare 404 on the close of an approved tap is the payment not closed, carrying the 404`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // The opening passed the same paypoint check moments earlier, so this 404 says nothing about
+            // card-present being enabled, and the card may already be charged.
+            val fixture =
+                SessionFixture(
+                    RouteScript(
+                        RouteScript.CHALLENGE to listOf(challengeBody()),
+                        RouteScript.REGISTER to listOf(registerBody(status = "active")),
+                        RouteScript.ATTEST to listOf(attestBody()),
+                        RouteScript.CONFIG to listOf(configBody()),
+                        INITIATE to listOf(approved("""{"paymentTransId":"$TRANS_ID"}""")),
+                        UPDATE to List(3) { "" },
+                        statusFor = { if (it == UPDATE) 404 else 200 },
+                    ),
+                ).also { it.coordinator.initialize() }
+
+            val failure =
+                runCatching {
+                    runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull() as TapToPayException
+
+            assertEquals("the close was retried", 1, fixture.requestsTo(UPDATE).size)
+            assertEquals(PayabliErrorType.PAYMENT_NOT_CLOSED, failure.type)
+            assertEquals(404, failure.httpStatus)
+            assertNull(failure.rawCode)
+            assertEquals(TRANS_ID, failure.paymentTransId)
+            assertEquals(TapToPayCapture.CHARGED, failure.capture)
+        }
+
+    @Test
     fun `a close that failed says the card was charged`() =
         runTest(timeout = TEST_TIMEOUT) {
             // The sharp case: the money has moved and charging again takes it twice, so a caller has to be
@@ -2507,6 +3117,97 @@ class TapToPayChargeRunnerTest {
                 TapToPayCapture.CHARGED,
                 failure.capture,
             )
+        }
+
+    @Test
+    fun `a close that failed on a linkage error is the payment not closed, held for a retry`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val reported = mutableListOf<String>()
+            TelemetryRecorders.install { event, _ -> reported += event }
+            try {
+                val fixture = readyFixture(updates = 2)
+                var closes = 0
+                val runner =
+                    runnerGatedOnClose(fixture) {
+                        if (closes++ == 0) throw NoClassDefFoundError("a class the close needs")
+                    }
+
+                val failure =
+                    runCatching {
+                        runner.charge(details(), PAYER, TapToPayInvoiceData(), null)
+                    }.exceptionOrNull()
+
+                assertTrue(failure.toString(), failure is TapToPayException)
+                assertEquals(PayabliErrorType.PAYMENT_NOT_CLOSED, (failure as TapToPayException).type)
+                assertEquals(TapToPayCapture.CHARGED, failure.capture)
+                assertEquals(1, reported.count { it == TelemetryEvents.TTP_CLOSE_FAILED })
+                runner.closeCaptured(TRANS_ID)
+                assertEquals(1, reported.count { it == TelemetryEvents.TTP_CLOSE_SUCCEEDED })
+            } finally {
+                TelemetryRecorders.clear()
+            }
+        }
+
+    private fun runnerWhoseKeyHandOnFails(
+        fixture: SessionFixture,
+        failure: Throwable = IllegalStateException(SENTINEL),
+    ) = TapToPayChargeRunner(
+        entry = ENTRY,
+        environment = PayabliEnvironment.SANDBOX,
+        coordinator = fixture.coordinator,
+        manager = fixture.manager,
+        reader = fixture.reader,
+        contactlessEnabled = { true },
+        client = TTPTransactionClient(fixture.enrollment.transport, fixture.enrollment.logger),
+        store = fixture.enrollment.store,
+        keys = fixture.keys,
+        handOnKey = { _, _ -> throw failure },
+    )
+
+    @Test
+    fun `a cleanup that fails after an approved charge still returns the charge`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2, opens = 2)
+
+            val receipt = runnerWhoseKeyHandOnFails(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+
+            assertEquals(TRANS_ID, receipt.paymentTransId)
+            // The steps after the failed one ran: the entry point takes its next charge.
+            runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+        }
+
+    @Test
+    fun `a cleanup step that raises a JVM Error still releases the entry point, then rethrows it`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2, opens = 2)
+
+            val thrown =
+                runCatching {
+                    runnerWhoseKeyHandOnFails(fixture, StackOverflowError())
+                        .charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull()
+
+            assertTrue(thrown.toString(), thrown is StackOverflowError)
+            withTimeout(1_000) { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
+        }
+
+    @Test
+    fun `a cleanup that fails after the card was asked keeps the failure the charge was ending with`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture()
+            fixture.reader.answerReadWith(cardRead(outcome = CardReadOutcome.INDETERMINATE, providerState = "?"))
+
+            val failure =
+                runCatching {
+                    runnerWhoseKeyHandOnFails(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is TapToPayException)
+            val thrown = failure as TapToPayException
+            assertEquals(TapToPayCapture.UNKNOWN, thrown.capture)
+            assertEquals(TRANS_ID, thrown.paymentTransId)
+            assertEquals(listOf(IllegalStateException::class.java.name), thrown.suppressed.map { it.message })
+            assertNeverCarries(SENTINEL, thrown)
         }
 
     @Test
@@ -2537,7 +3238,7 @@ class TapToPayChargeRunnerTest {
         runTest(timeout = TEST_TIMEOUT) {
             // Its type says nothing was sent, which is not true once the reader may have taken the card.
             val fixture = readyFixture(updates = 2)
-            fixture.reader.failNextRead(IllegalStateException("the vendor's own state check"))
+            fixture.reader.failNextRead(TapToPayGuardException("a guard refused the read"))
 
             val failure =
                 runCatching {
@@ -2545,6 +3246,20 @@ class TapToPayChargeRunnerTest {
                 }.exceptionOrNull() as TapToPayException
 
             assertEquals(PayabliErrorType.PAYMENT_OUTCOME_UNKNOWN, failure.type)
+        }
+
+    @Test
+    fun `a collaborator's own state check during the read is an unexamined failure`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2)
+            fixture.reader.failNextRead(IllegalStateException("the vendor's own state check"))
+
+            val failure =
+                runCatching {
+                    runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull() as TapToPayException
+
+            assertEquals(PayabliErrorType.UNKNOWN, failure.type)
         }
 
     @Test
@@ -2633,6 +3348,27 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
+    fun `a refused card whose close failed on something unclassified carries its type and never its message`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2)
+            fixture.reader.answerReadWith(
+                cardRead(outcome = CardReadOutcome.DECLINED, providerState = "DECLINED"),
+            )
+            var closes = 0
+            val runner = runnerGatedOnClose(fixture) { if (closes++ == 0) throw NoClassDefFoundError(SENTINEL) }
+
+            val refused =
+                runCatching {
+                    runner.charge(details(), PAYER, TapToPayInvoiceData(), null)
+                }.exceptionOrNull() as TapToPayException
+
+            assertEquals(PayabliErrorType.CARD_DECLINED, refused.type)
+            assertEquals(TRANS_ID, refused.paymentTransId)
+            assertEquals(listOf(NoClassDefFoundError::class.java.name), refused.cause?.suppressed?.map { it.message })
+            assertNeverCarries(SENTINEL, refused)
+        }
+
+    @Test
     fun `a refused card on a resent key whose close failed keeps the earlier attempt`() =
         runTest(timeout = TEST_TIMEOUT) {
             var closeFails = false
@@ -2677,6 +3413,36 @@ class TapToPayChargeRunnerTest {
             val unknown = failure as TapToPayException
             assertTrue(unknown.cause.toString(), unknown.cause is PayabliException)
             assertEquals(TapToPayCapture.UNKNOWN, unknown.capture)
+        }
+
+    @Test
+    fun `a linkage failure during a close is converted, and the payment stays held`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // Three answers for the close that gives up, which is what leaves a payment held to close
+            // later, and one for the close that lands after this one.
+            var closeFails = true
+            var failOnClose = false
+            val fixture =
+                SessionFixture(scriptWithCloseControl(closes = 4) { closeFails })
+                    .also { it.coordinator.initialize() }
+            val runner =
+                runnerGatedOnClose(fixture) {
+                    if (failOnClose) throw NoClassDefFoundError("a class the close needs")
+                }
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+
+            closeFails = false
+            failOnClose = true
+            val failure = runCatching { runner.closeCaptured(TRANS_ID) }.exceptionOrNull()
+
+            assertTrue(failure.toString(), failure is TapToPayException)
+            val thrown = failure as TapToPayException
+            assertEquals(PayabliErrorType.PAYMENT_NOT_CLOSED, thrown.type)
+            assertEquals(TRANS_ID, thrown.paymentTransId)
+
+            // Still held, so the close can be tried again.
+            failOnClose = false
+            runner.closeCaptured(TRANS_ID)
         }
 
     @Test
@@ -2761,11 +3527,10 @@ class TapToPayChargeRunnerTest {
                 fixture.routes.count { it.startsWith("/api/v2/MoneyIn/update") } > closesBefore,
             )
             // And the payment is no longer held, which is the half a cancellation would otherwise skip:
-            // asking again is refused rather than closing a payment that already closed.
+            // asking again sends no reader answer for a payment that already closed.
             cancelOnClose = false
-            val again = runCatching { runner.closeCaptured(TRANS_ID) }.exceptionOrNull()
-            assertTrue(again.toString(), again is TapToPayException)
-            assertEquals(TapToPayCapture.UNKNOWN, (again as TapToPayException).capture)
+            runner.closeCaptured(TRANS_ID)
+            assertEquals(NO_OUTCOME, fixture.closesSentTo().last())
         }
 
     @Test
@@ -2794,6 +3559,51 @@ class TapToPayChargeRunnerTest {
 
             assertEquals("the card was read again", 1, fixture.enrollment.trace.count { it == READ })
             assertEquals("a second payment was opened", 1, fixture.routes.count { it == INITIATE })
+        }
+
+    @Test
+    fun `a recovery the caller may not send is reported as refused, once, and the payment stays held`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // Three for the charge's own close, one refused recovery, one recovery that lands.
+            var mode = "fail"
+            val fixture =
+                SessionFixture(
+                    RouteScript(
+                        RouteScript.CHALLENGE to listOf(challengeBody()),
+                        RouteScript.REGISTER to listOf(registerBody(status = "active")),
+                        RouteScript.ATTEST to listOf(attestBody()),
+                        RouteScript.CONFIG to listOf(configBody()),
+                        INITIATE to listOf(approved("""{"paymentTransId":"$TRANS_ID"}""")),
+                        UPDATE to listOf("{}", "{}", "{}", NOT_PERMITTED, "{}"),
+                        statusFor = { path ->
+                            when {
+                                path != UPDATE -> null
+                                mode == "fail" -> 500
+                                mode == "refuse" -> 400
+                                else -> 200
+                            }
+                        },
+                    ),
+                ).also { it.coordinator.initialize() }
+            val runner = runnerOver(fixture)
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+
+            mode = "refuse"
+            val refused = runCatching { runner.closeCaptured(TRANS_ID) }.exceptionOrNull() as TapToPayException
+
+            assertEquals(PayabliErrorType.PERMISSION_DENIED, refused.type)
+            assertEquals(TRANS_ID, refused.paymentTransId)
+            assertEquals(TapToPayCapture.CHARGED, refused.capture)
+            assertEquals("the refusal was sent again", 4, fixture.routes.count { it == UPDATE })
+
+            mode = "land"
+            runner.closeCaptured(TRANS_ID)
+            assertEquals(5, fixture.routes.count { it == UPDATE })
+            assertNotEquals(
+                "the refused payment was not kept for another attempt",
+                NO_OUTCOME,
+                fixture.closesSentTo().last(),
+            )
         }
 
     @Test
@@ -2900,19 +3710,139 @@ class TapToPayChargeRunnerTest {
         }
 
     @Test
-    fun `closing a payment this terminal does not hold says unknown, never not-charged`() =
+    fun `closing a payment this terminal does not hold sends the close, claiming no outcome`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = SessionFixture(scriptWithUnheldCloses()).also { it.coordinator.initialize() }
+
+            runnerOver(fixture).closeCaptured(NOT_HELD)
+
+            assertEquals(listOf(NO_OUTCOME), fixture.closesSentTo(NOT_HELD_UPDATE))
+            assertEquals(
+                "application/json",
+                fixture.requestsTo(NOT_HELD_UPDATE).single().headers["Content-Type"],
+            )
+        }
+
+    @Test
+    fun `an unheld close that fails says unknown, never not-charged, and is reported so`() =
         runTest(timeout = TEST_TIMEOUT) {
             // The state a host reaches after a restart, holding an identifier it persisted. Reporting it as
             // never charged would tell that host a second charge is safe for a payment that took money.
+            val fixture =
+                SessionFixture(scriptWithUnheldCloses(closes = 3) { 500 }).also { it.coordinator.initialize() }
+            var ended: Throwable? = null
+
+            val reported =
+                closeFailuresDuring {
+                    ended =
+                        runCatching { runnerOver(fixture).closeCaptured(NOT_HELD) }.exceptionOrNull()
+                }
+
+            val refusal = ended
+            assertTrue(refusal.toString(), refusal is TapToPayException)
+            assertEquals(PayabliErrorType.PAYMENT_NOT_CLOSED, (refusal as TapToPayException).type)
+            assertEquals(NOT_HELD, refusal.paymentTransId)
+            assertEquals(TapToPayCapture.UNKNOWN, refusal.capture)
+            assertEquals(TelemetryProperties.Origin.RETRY, reported.single()[TelemetryProperty.ORIGIN.key])
+            assertEquals("unknown", reported.single()[TelemetryProperty.CAPTURE.key])
+        }
+
+    @Test
+    fun `an identifier that cannot address one transaction is never sent`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // A dot segment resolves to the collection or its parent, so the close would reach another route.
             val fixture = readyFixture()
             val runner = runnerOver(fixture)
 
-            val refusal =
-                runCatching { runner.closeCaptured("12-not-held") }.exceptionOrNull()
+            for (unaddressable in listOf(".", "..", " ")) {
+                val refusal = runCatching { runner.closeCaptured(unaddressable) }.exceptionOrNull()
 
-            assertTrue(refusal.toString(), refusal is TapToPayException)
-            assertEquals("12-not-held", (refusal as TapToPayException).paymentTransId)
-            assertEquals(TapToPayCapture.UNKNOWN, refusal.capture)
+                assertTrue("$unaddressable: $refusal", refusal is TapToPayException)
+                assertEquals(PayabliErrorType.PAYMENT_NOT_CLOSED, (refusal as TapToPayException).type)
+                assertEquals(TapToPayCapture.UNKNOWN, refusal.capture)
+            }
+            assertTrue(
+                "a close was sent: ${fixture.routes}",
+                fixture.routes.none { it.startsWith("/api/v2/MoneyIn/") && it != INITIATE },
+            )
+        }
+
+    @Test
+    fun `an unheld close the caller may not send is reported as refused, once`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture =
+                SessionFixture(scriptWithUnheldCloses(answer = NOT_PERMITTED) { 400 })
+                    .also { it.coordinator.initialize() }
+
+            var refused: TapToPayException? = null
+            val reported =
+                closeFailuresDuring {
+                    refused =
+                        runCatching { runnerOver(fixture).closeCaptured(NOT_HELD) }.exceptionOrNull()
+                            as TapToPayException
+                }
+
+            assertEquals(PayabliErrorType.PERMISSION_DENIED, refused!!.type)
+            assertEquals(NOT_HELD, refused!!.paymentTransId)
+            assertEquals(TapToPayCapture.UNKNOWN, refused!!.capture)
+            assertEquals("the refusal was sent again", 1, fixture.requestsTo(NOT_HELD_UPDATE).size)
+            assertEquals(
+                PayabliErrorType.PERMISSION_DENIED.code.toString(),
+                reported.single()[TelemetryProperty.ERROR_NUMBER.key],
+            )
+        }
+
+    @Test
+    fun `a payment whose charge failed before the reader answered closes again`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val fixture = readyFixture(updates = 2)
+            fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
+            val runner = runnerOver(fixture)
+            val failure =
+                runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+                    .exceptionOrNull() as TapToPayException
+
+            runner.closeCaptured(failure.paymentTransId!!)
+
+            assertEquals(NO_OUTCOME, fixture.closesSentTo().last())
+            assertEquals(2, fixture.closesSentTo().size)
+        }
+
+    @Test
+    fun `a process that holds nothing closes a payment by its identifier alone`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // A restart leaves nothing held, and a terminal built afterwards has only the identifier the host kept.
+            val fixture = SessionFixture(scriptWithUnheldCloses()).also { it.coordinator.initialize() }
+
+            runnerOver(fixture, entry = "an-entry-point-after-a-restart").closeCaptured(NOT_HELD)
+
+            assertEquals(listOf(NO_OUTCOME), fixture.closesSentTo(NOT_HELD_UPDATE))
+        }
+
+    @Test
+    fun `a close of a payment not held waits for a running charge, then sends`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val held = CompletableDeferred<Unit>()
+            val fixture =
+                SessionFixture(scriptWithUnheldCloses(), readGate = { held.await() })
+                    .also { it.coordinator.initialize() }
+            val charge = chargeParkedInTheRead(fixture, held)
+
+            val close =
+                async(UnconfinedTestDispatcher(testScheduler)) {
+                    runCatching { runnerOver(fixture).closeCaptured(NOT_HELD) }
+                }
+            assertFalse("the close did not wait for the charge", close.isCompleted)
+            assertTrue("the close was sent during the charge", fixture.requestsTo(NOT_HELD_UPDATE).isEmpty())
+            held.complete(Unit)
+
+            completing("the charge") { charge.await() }.getOrThrow()
+            completing("the close") { close.await() }.getOrThrow()
+            assertEquals(
+                "the close went before the charge's own",
+                listOf(UPDATE, NOT_HELD_UPDATE),
+                fixture.routes.filter { it == UPDATE || it == NOT_HELD_UPDATE },
+            )
         }
 
     /**
@@ -3196,7 +4126,8 @@ class TapToPayChargeRunnerTest {
             // A close on another paypoint of the same stripe holds the lock, so this charge is claimed but not locked.
             val stripe = { entry: String -> (entry.hashCode().toLong() and 0x7fffffffL).toInt() % 16 }
             assertEquals("the entry points share a lock stripe", stripe(ENTRY), stripe(STRIPE_SHARING_ENTRY))
-            val other = readyFixture()
+            // One close for the close that waits, one for the charge that follows it.
+            val other = readyFixture(updates = 2)
             val device = checkNotNull(other.enrollment.store.read(ENTRY))
             other.enrollment.store.write(AttestedDevice(STRIPE_SHARING_ENTRY, device.deviceId, device.keyId))
             var closeFails = true
@@ -3524,7 +4455,7 @@ class TapToPayChargeRunnerTest {
             // one. Whichever settles the attempt first leaves the other to mint a fresh key and charge again.
             var closeFails = true
             val fixture =
-                SessionFixture(scriptWithCloseControl(opens = 2, closes = 4) { closeFails })
+                SessionFixture(scriptWithCloseControl(opens = 2, closes = 5) { closeFails })
                     .also { it.coordinator.initialize() }
             val first = runnerOver(fixture)
             val second = runnerOver(fixture)
@@ -3534,10 +4465,9 @@ class TapToPayChargeRunnerTest {
             second.charge(details(), PAYER, TapToPayInvoiceData(), null)
 
             // The second terminal opened a payment, which drops what any terminal was holding for this
-            // paypoint, so the first has nothing left to close.
-            val refusal = runCatching { first.closeCaptured(TRANS_ID) }.exceptionOrNull()
-            assertTrue(refusal.toString(), refusal is TapToPayException)
-            assertEquals(TapToPayCapture.UNKNOWN, (refusal as TapToPayException).capture)
+            // paypoint, so the first holds no reader answer to send.
+            first.closeCaptured(TRANS_ID)
+            assertEquals(NO_OUTCOME, fixture.closesSentTo().last())
         }
 
     @Test
@@ -3545,14 +4475,42 @@ class TapToPayChargeRunnerTest {
         runTest(timeout = TEST_TIMEOUT) {
             // Nothing is kept once the close lands, so the processor metadata the recovery held is
             // released with it.
-            val fixture = readyFixture()
+            val fixture = readyFixture(updates = 2)
             val runner = runnerOver(fixture)
             val receipt = runner.charge(details(), PAYER, TapToPayInvoiceData(), null)
 
-            val refusal = runCatching { runner.closeCaptured(receipt.paymentTransId) }.exceptionOrNull()
+            runner.closeCaptured(receipt.paymentTransId)
 
-            assertTrue(refusal.toString(), refusal is TapToPayException)
-            assertEquals(TapToPayCapture.UNKNOWN, (refusal as TapToPayException).capture)
+            assertEquals("the second close was not sent", 2, fixture.closesSentTo().size)
+            assertEquals(NO_OUTCOME, fixture.closesSentTo().last())
+        }
+
+    @Test
+    fun `closing another payment leaves the held one held`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            // Three for the charge's close that gives up, one for the held payment's close.
+            var closeFails = true
+            val fixture =
+                SessionFixture(
+                    RouteScript(
+                        RouteScript.CHALLENGE to listOf(challengeBody()),
+                        RouteScript.REGISTER to listOf(registerBody(status = "active")),
+                        RouteScript.ATTEST to listOf(attestBody()),
+                        RouteScript.CONFIG to listOf(configBody()),
+                        INITIATE to listOf(approved("""{"paymentTransId":"$TRANS_ID"}""")),
+                        UPDATE to List(4) { "{}" },
+                        NOT_HELD_UPDATE to listOf("{}"),
+                        statusFor = { path -> if (path == UPDATE && closeFails) 500 else null },
+                    ),
+                ).also { it.coordinator.initialize() }
+            val runner = runnerOver(fixture)
+            runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
+            closeFails = false
+
+            runner.closeCaptured(NOT_HELD)
+            runner.closeCaptured(TRANS_ID)
+
+            assertNotEquals("the held payment was let go", NO_OUTCOME, fixture.closesSentTo().last())
         }
 
     @Test
@@ -3564,19 +4522,17 @@ class TapToPayChargeRunnerTest {
             // service never opened.
             var closeFails = true
             val fixture =
-                SessionFixture(scriptWithCloseControl(opens = 1, closes = 3) { closeFails })
+                SessionFixture(scriptWithCloseControl(opens = 1, closes = 5) { closeFails })
                     .also { it.coordinator.initialize() }
-            runCatching {
-                runnerOver(fixture, PayabliEnvironment.SANDBOX)
-                    .charge(details(), PAYER, TapToPayInvoiceData(), null)
-            }
+            val sandbox = runnerOver(fixture, PayabliEnvironment.SANDBOX)
+            runCatching { sandbox.charge(details(), PAYER, TapToPayInvoiceData(), null) }
 
             closeFails = false
-            val elsewhere = runnerOver(fixture, PayabliEnvironment.PRODUCTION)
-            val refusal = runCatching { elsewhere.closeCaptured(TRANS_ID) }.exceptionOrNull()
+            runnerOver(fixture, PayabliEnvironment.PRODUCTION).closeCaptured(TRANS_ID)
+            assertEquals("the reader's answer reached another environment", NO_OUTCOME, fixture.closesSentTo()[3])
 
-            assertTrue(refusal.toString(), refusal is TapToPayException)
-            assertEquals(TapToPayCapture.UNKNOWN, (refusal as TapToPayException).capture)
+            sandbox.closeCaptured(TRANS_ID)
+            assertNotEquals("the sandbox payment was let go", NO_OUTCOME, fixture.closesSentTo()[4])
         }
 
     @Test
@@ -3585,7 +4541,7 @@ class TapToPayChargeRunnerTest {
             // Three for the close that gives up, one for the second payment's close after its tap failed.
             var closeFails = true
             val fixture =
-                SessionFixture(scriptWithCloseControl(opens = 2, closes = 4) { closeFails })
+                SessionFixture(scriptWithCloseControl(opens = 2, closes = 5) { closeFails })
                     .also { it.coordinator.initialize() }
             val runner = runnerOver(fixture)
             runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
@@ -3594,9 +4550,8 @@ class TapToPayChargeRunnerTest {
             fixture.reader.failNextRead(CardReaderException.ReadFailed(null))
             runCatching { runner.charge(details(), PAYER, TapToPayInvoiceData(), null) }
 
-            val refusal = runCatching { runner.closeCaptured(TRANS_ID) }.exceptionOrNull()
-            assertTrue(refusal.toString(), refusal is TapToPayException)
-            assertEquals(TapToPayCapture.UNKNOWN, (refusal as TapToPayException).capture)
+            runner.closeCaptured(TRANS_ID)
+            assertEquals("the first payment's answer was still sent", NO_OUTCOME, fixture.closesSentTo().last())
         }
 
     @Test
@@ -3798,6 +4753,137 @@ class TapToPayChargeRunnerTest {
             runCatching { runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null) }
 
             assertEquals(listOf(TapToPaySessionState.Ready, opening, TapToPaySessionState.Ready), seen)
+        }
+
+    @Test
+    fun `a refusal of the payer at the opening is the payment not opened, asks for no card, and releases the key`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            listOf("D0101", "E9005", "E9051").forEach { code ->
+                listOf(400, 401, 402, 404, 409, 422, 500).forEach { status ->
+                    var openings = 0
+                    val fixture =
+                        SessionFixture(
+                            RouteScript(
+                                RouteScript.CHALLENGE to listOf(challengeBody()),
+                                RouteScript.REGISTER to listOf(registerBody(status = "active")),
+                                RouteScript.ATTEST to listOf(attestBody()),
+                                RouteScript.CONFIG to listOf(configBody()),
+                                INITIATE to listOf("""{"code":"$code","reason":"Blocked"}""", rejected()),
+                                statusFor = { path -> if (path == INITIATE && ++openings == 1) status else 200 },
+                            ),
+                        ).also { it.coordinator.initialize() }
+                    val seen = statesOf(fixture)
+
+                    val failure =
+                        runCatching {
+                            runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                        }.exceptionOrNull() as? TapToPayException
+                    runCatching {
+                        runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
+                    }
+
+                    assertEquals("$code $status", PayabliErrorType.PAYMENT_NOT_OPENED, failure?.type)
+                    assertEquals("$code $status", TapToPayCapture.NOT_CHARGED, failure?.capture)
+                    assertEquals("$code $status", status, failure?.httpStatus)
+                    assertEquals("$code $status", code, failure?.rawCode)
+                    assertEquals(
+                        "$code $status: no card asked for",
+                        listOf(TapToPaySessionState.Ready, opening, TapToPaySessionState.Ready),
+                        seen.take(3),
+                    )
+                    assertNotEquals("$code $status: the key was released", fixture.keySent(0), fixture.keySent(1))
+                }
+            }
+        }
+
+    @Test
+    fun `an opening answered 401 with a code that leaves the outcome open asks for no card and keeps the key`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                var openings = 0
+                val fixture =
+                    SessionFixture(
+                        RouteScript(
+                            RouteScript.CHALLENGE to listOf(challengeBody()),
+                            RouteScript.REGISTER to listOf(registerBody(status = "active")),
+                            RouteScript.ATTEST to listOf(attestBody()),
+                            RouteScript.CONFIG to listOf(configBody()),
+                            INITIATE to
+                                listOf(
+                                    """{"code":"$code","reason":"Processor","data":{"paymentTransId":"$TRANS_ID"}}""",
+                                    rejected(),
+                                ),
+                            statusFor = { path -> if (path == INITIATE && ++openings == 1) 401 else 200 },
+                        ),
+                    ).also { it.coordinator.initialize() }
+                val seen = statesOf(fixture)
+
+                val failure =
+                    runCatching {
+                        runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                    }.exceptionOrNull() as? TapToPayException
+                runCatching {
+                    runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
+                }
+
+                assertEquals(code, type, failure?.type)
+                assertEquals(code, TapToPayCapture.UNKNOWN, failure?.capture)
+                assertEquals(code, TRANS_ID, failure?.paymentTransId)
+                assertEquals(code, 401, failure?.httpStatus)
+                assertEquals(code, code, failure?.rawCode)
+                assertEquals(
+                    "$code: no card asked for",
+                    listOf(TapToPaySessionState.Ready, opening, TapToPaySessionState.Ready),
+                    seen.take(3),
+                )
+                assertEquals("$code: the retry resent the held key", fixture.keySent(0), fixture.keySent(1))
+            }
+        }
+
+    @Test
+    fun `an opening answered 400 or 500 with a code that leaves the outcome open asks for no card and keeps the key`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                listOf(400, 500).forEach { status ->
+                    var openings = 0
+                    val fixture =
+                        SessionFixture(
+                            RouteScript(
+                                RouteScript.CHALLENGE to listOf(challengeBody()),
+                                RouteScript.REGISTER to listOf(registerBody(status = "active")),
+                                RouteScript.ATTEST to listOf(attestBody()),
+                                RouteScript.CONFIG to listOf(configBody()),
+                                INITIATE to
+                                    listOf(
+                                        """{"code":"$code","reason":"Processor","data":{"paymentTransId":"$TRANS_ID"}}""",
+                                        rejected(),
+                                    ),
+                                statusFor = { path -> if (path == INITIATE && ++openings == 1) status else 200 },
+                            ),
+                        ).also { it.coordinator.initialize() }
+                    val seen = statesOf(fixture)
+
+                    val failure =
+                        runCatching {
+                            runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null)
+                        }.exceptionOrNull() as? TapToPayException
+                    runCatching {
+                        runnerOver(fixture).charge(details(), PAYER, TapToPayInvoiceData(), null, PayabliAttempt.Retry)
+                    }
+
+                    assertEquals("$code $status", type, failure?.type)
+                    assertEquals("$code $status", TapToPayCapture.UNKNOWN, failure?.capture)
+                    assertEquals("$code $status", TRANS_ID, failure?.paymentTransId)
+                    assertEquals("$code $status", status, failure?.httpStatus)
+                    assertEquals("$code $status", code, failure?.rawCode)
+                    assertEquals(
+                        "$code $status: no card asked for",
+                        listOf(TapToPaySessionState.Ready, opening, TapToPaySessionState.Ready),
+                        seen.take(3),
+                    )
+                    assertEquals("$code $status: the retry resent the held key", fixture.keySent(0), fixture.keySent(1))
+                }
+            }
         }
 
     @Test
@@ -4234,3 +5320,5 @@ class TapToPayChargeRunnerTest {
         event: String,
     ): List<String?> = recorded.filter { it.first == event }.map { it.second[TelemetryProperty.ORIGIN.key] }
 }
+
+private const val SENTINEL = "sentinel 4111 1111 1111 1111"

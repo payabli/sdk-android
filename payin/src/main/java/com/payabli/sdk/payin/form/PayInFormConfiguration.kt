@@ -1,6 +1,7 @@
 package com.payabli.sdk.payin.form
 
 import androidx.compose.runtime.Immutable
+import com.payabli.sdk.payin.model.PayInAccountHolderType
 import java.util.Collections
 
 /** Whether a section takes input or reads values back. */
@@ -30,6 +31,27 @@ public enum class PayInLabelLayout {
      * the host's typography. See that property for what was measured.
      */
     Placeholder,
+}
+
+/** Where the card number field draws the brand icon. */
+public enum class PayInCardBrandIconPlacement {
+    /** Before the number. */
+    Leading,
+
+    /** After the number. */
+    Trailing,
+
+    /** Not drawn. */
+    Hidden,
+}
+
+/** Where the form draws its failure message. */
+public enum class PayInFailureMessagePlacement {
+    /** Above the form's fields. */
+    Top,
+
+    /** Below the form's fields, above the submit button. */
+    AboveSubmitButton,
 }
 
 /**
@@ -75,13 +97,11 @@ public class PayInFormSection(
  *
  * @property groupsCardNumber card numbers display in fours. The value behind the field stays digits.
  * @property expirySeparator what sits between month and year in the expiry field.
- * @property masksAccountNumber a bank account number is obscured as it is typed, with a reveal control.
  */
 @Immutable
 public data class PayInFormatting(
     public val groupsCardNumber: Boolean = true,
     public val expirySeparator: String = "/",
-    public val masksAccountNumber: Boolean = true,
 ) {
     init {
         require(expirySeparator.isNotEmpty()) { "an expiry separator of nothing runs the month into the year" }
@@ -97,8 +117,6 @@ public data class PayInFormatting(
  * What the form collects and how it is arranged. Colors, type and spacing are [PayInFormStyle]'s.
  *
  * The summary ends with a Total row carrying what is charged, drawn whenever that charge is not zero.
- * With [showsBaseAmount] on and a fee or a surcharge to show, an Amount row carries the amount before
- * them, drawn whenever that amount is not zero.
  *
  * [allowedMethods] and [defaultMethod] are what a caller passed, unchanged. Two corrections apply to
  * what the form reads instead: [methodsOffered] drops duplicates and is never empty, and
@@ -108,6 +126,11 @@ public data class PayInFormatting(
  * parameters are not `val`, as `PayabliResponse` in `:core` writes it: a property beside the copy
  * would publish the uncopied original, and a `data class`'s generated `copy()` would rebuild from
  * it, so a no-argument copy could differ from its source.
+ *
+ * @property cardBrandIconPlacement where the card number field draws the brand icon.
+ * @property failureMessagePlacement where the form draws its failure message.
+ * @property showsFailureMessage whether the form draws its failure message.
+ * @property accountHolderType the holder type sent when the form doesn't ask, or null to leave it to the paypoint.
  */
 @Immutable
 public class PayInFormConfiguration(
@@ -119,7 +142,10 @@ public class PayInFormConfiguration(
     public val labelLayout: PayInLabelLayout = PayInLabelLayout.External,
     hiddenFieldLabels: Set<PayInField> = emptySet(),
     public val formatting: PayInFormatting = PayInFormatting(),
-    public val showsBaseAmount: Boolean = true,
+    public val cardBrandIconPlacement: PayInCardBrandIconPlacement = PayInCardBrandIconPlacement.Trailing,
+    public val failureMessagePlacement: PayInFailureMessagePlacement = PayInFailureMessagePlacement.AboveSubmitButton,
+    public val showsFailureMessage: Boolean = true,
+    public val accountHolderType: PayInAccountHolderType? = null,
 ) {
     public val allowedMethods: List<PayInMethodType> = Collections.unmodifiableList(allowedMethods.toList())
     public val cardSections: List<PayInFormSection> = Collections.unmodifiableList(cardSections.toList())
@@ -246,19 +272,6 @@ public class PayInFormConfiguration(
         labelLayout == PayInLabelLayout.Placeholder && field !in hiddenFieldLabels
 
     /**
-     * True when this field is obscured as it is typed.
-     *
-     * A secret field is, except an account number under [PayInFormatting.masksAccountNumber] off.
-     * Public because a host that describes its own form has no other way to know.
-     *
-     * @param field the field asked about.
-     * @return true when the field is obscured as it is typed; false otherwise.
-     */
-    public fun masks(field: PayInField): Boolean =
-        field.input == PayInFieldInput.Secret &&
-            (field != PayInField.AccountNumber || formatting.masksAccountNumber)
-
-    /**
      * As a `data class` would, over the copies rather than over what was handed in.
      *
      * One parameter per property, which is what makes it a copy. The parameter-count rule is turned
@@ -272,7 +285,10 @@ public class PayInFormConfiguration(
      * @param labelLayout where a field's label sits.
      * @param hiddenFieldLabels the fields whose labels the form hides.
      * @param formatting how the fields format what is typed.
-     * @param showsBaseAmount whether the summary shows the base amount.
+     * @param cardBrandIconPlacement where the card number field draws the brand icon.
+     * @param failureMessagePlacement where the form draws its failure message.
+     * @param showsFailureMessage whether the form draws its failure message.
+     * @param accountHolderType the holder type sent when the form doesn't ask.
      * @return the configuration rebuilt from the named parts.
      */
     public fun copy(
@@ -284,7 +300,10 @@ public class PayInFormConfiguration(
         labelLayout: PayInLabelLayout = this.labelLayout,
         hiddenFieldLabels: Set<PayInField> = this.hiddenFieldLabels,
         formatting: PayInFormatting = this.formatting,
-        showsBaseAmount: Boolean = this.showsBaseAmount,
+        cardBrandIconPlacement: PayInCardBrandIconPlacement = this.cardBrandIconPlacement,
+        failureMessagePlacement: PayInFailureMessagePlacement = this.failureMessagePlacement,
+        showsFailureMessage: Boolean = this.showsFailureMessage,
+        accountHolderType: PayInAccountHolderType? = this.accountHolderType,
     ): PayInFormConfiguration =
         PayInFormConfiguration(
             allowedMethods,
@@ -295,7 +314,10 @@ public class PayInFormConfiguration(
             labelLayout,
             hiddenFieldLabels,
             formatting,
-            showsBaseAmount,
+            cardBrandIconPlacement,
+            failureMessagePlacement,
+            showsFailureMessage,
+            accountHolderType,
         )
 
     override fun equals(other: Any?): Boolean =
@@ -305,7 +327,10 @@ public class PayInFormConfiguration(
                     defaultMethod == other.defaultMethod &&
                     labelLayout == other.labelLayout &&
                     formatting == other.formatting &&
-                    showsBaseAmount == other.showsBaseAmount &&
+                    cardBrandIconPlacement == other.cardBrandIconPlacement &&
+                    failureMessagePlacement == other.failureMessagePlacement &&
+                    showsFailureMessage == other.showsFailureMessage &&
+                    accountHolderType == other.accountHolderType &&
                     allowedMethods == other.allowedMethods &&
                     cardSections == other.cardSections &&
                     bankSections == other.bankSections &&
@@ -318,7 +343,10 @@ public class PayInFormConfiguration(
             defaultMethod,
             labelLayout,
             formatting,
-            showsBaseAmount,
+            cardBrandIconPlacement,
+            failureMessagePlacement,
+            showsFailureMessage,
+            accountHolderType,
             allowedMethods,
             cardSections,
             bankSections,
@@ -330,7 +358,9 @@ public class PayInFormConfiguration(
         "PayInFormConfiguration(allowedMethods=$allowedMethods, defaultMethod=$defaultMethod, " +
             "cardSections=$cardSections, bankSections=$bankSections, requiredFields=$requiredFields, " +
             "labelLayout=$labelLayout, hiddenFieldLabels=$hiddenFieldLabels, formatting=$formatting, " +
-            "showsBaseAmount=$showsBaseAmount)"
+            "cardBrandIconPlacement=$cardBrandIconPlacement, " +
+            "failureMessagePlacement=$failureMessagePlacement, showsFailureMessage=$showsFailureMessage, " +
+            "accountHolderType=$accountHolderType)"
 
     public companion object {
         /**

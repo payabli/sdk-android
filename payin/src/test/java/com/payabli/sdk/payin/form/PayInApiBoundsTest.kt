@@ -2,7 +2,6 @@ package com.payabli.sdk.payin.form
 
 import com.payabli.sdk.payin.model.ExpiryValue
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -117,18 +116,7 @@ class PayInApiBoundsTest {
     }
 
     @Test
-    fun `configurations that differ on the base amount row are not equal`() {
-        val shown = PayInFormConfiguration()
-        val hidden = PayInFormConfiguration(showsBaseAmount = false)
-
-        assertTrue("the declared default stopped showing the base amount row", shown.showsBaseAmount)
-        assertNotEquals("equal while one draws a row the other hides", shown, hidden)
-        assertNotEquals(shown.hashCode(), hidden.hashCode())
-    }
-
-    @Test
     fun `a configuration's own description names the switches it was given`() {
-        assertTrue("showsBaseAmount=false" in PayInFormConfiguration(showsBaseAmount = false).toString())
         assertTrue(
             "hiddenFieldLabels=[CardNumber]" in
                 PayInFormConfiguration(hiddenFieldLabels = setOf(PayInField.CardNumber)).toString(),
@@ -280,20 +268,6 @@ class PayInApiBoundsTest {
         assertNull(PayInFieldRules.error(PayInField.BillingEmail, "test.cardholder@example.com"))
     }
 
-    // --- masking is one rule, and a host can read it ---
-
-    @Test
-    fun `masking follows the configuration, and a security code is always masked`() {
-        val masked = PayInFormConfiguration()
-        assertTrue(masked.masks(PayInField.CardSecurityCode))
-        assertTrue(masked.masks(PayInField.AccountNumber))
-        assertFalse(masked.masks(PayInField.CardNumber))
-
-        val open = PayInFormConfiguration(formatting = PayInFormatting(masksAccountNumber = false))
-        assertTrue("a security code is not the account number's setting", open.masks(PayInField.CardSecurityCode))
-        assertFalse(open.masks(PayInField.AccountNumber))
-    }
-
     // --- copy() has to follow the copies, as equals does ---
 
     @Test
@@ -329,11 +303,7 @@ class PayInApiBoundsTest {
     fun `copy carries the switches it is given`() {
         val configuration = PayInFormConfiguration()
         val hidden = PayInFormConfiguration(hiddenFieldLabels = setOf(PayInField.CardNumber))
-        val withoutTheRow = configuration.copy(showsBaseAmount = false)
-        val copiedWithoutTheRow = PayInFormConfiguration(showsBaseAmount = false).copy()
 
-        assertFalse("the copy kept the source's base amount row", withoutTheRow.showsBaseAmount)
-        assertFalse("the copy reset the source's hidden row", copiedWithoutTheRow.showsBaseAmount)
         assertEquals("the copy dropped the source's hidden labels", hidden, hidden.copy())
         assertNotEquals(
             "the copy kept the source's hidden labels",

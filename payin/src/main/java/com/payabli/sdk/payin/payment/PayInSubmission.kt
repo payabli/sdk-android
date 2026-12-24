@@ -11,6 +11,7 @@ import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.model.PayabliValidationException
+import com.payabli.sdk.core.model.RedactedFailure
 import com.payabli.sdk.core.model.leavesOutcomeUnknown
 import com.payabli.sdk.core.network.PayabliSendMark
 import com.payabli.sdk.core.telemetry.TelemetryEvents
@@ -24,6 +25,7 @@ import com.payabli.sdk.payin.client.PayInKeyRefusal
 import com.payabli.sdk.payin.client.PayInRoutes
 import com.payabli.sdk.payin.client.TokenStorageClient
 import com.payabli.sdk.payin.form.PayInFormValues
+import com.payabli.sdk.payin.model.PayInAccountHolderType
 import com.payabli.sdk.payin.model.PayInAuthorizedRequest
 import com.payabli.sdk.payin.model.PayInException
 import com.payabli.sdk.payin.model.PayInRequest
@@ -77,6 +79,10 @@ internal class PayInSubmission(
 
     val state: StateFlow<PayInSubmissionState> = sink.asStateFlow()
 
+    private val busy = MutableStateFlow(false)
+
+    val isSubmitting: StateFlow<Boolean> = busy.asStateFlow()
+
     /**
      * Runs [operation] against what the payer entered, at [entryPoint].
      *
@@ -86,6 +92,7 @@ internal class PayInSubmission(
      * @param entryPoint the partner integration point the submission is attributed to.
      * @param operation what the submission does: store the method, capture, or authorize.
      * @param values what the payer entered, and the instrument they entered it for.
+     * @param configuredHolderType the host's holder type, sent when the form doesn't ask.
      * @param onReserved told whether this submission took the single flight.
      * @return the terminal state, or null when a submission was already in flight.
      */
@@ -93,6 +100,7 @@ internal class PayInSubmission(
         entryPoint: String,
         operation: PayabliPayInOperation,
         values: PayInFormValues,
+        configuredHolderType: PayInAccountHolderType? = null,
         onReserved: (Boolean) -> Unit = {},
     ): PayInSubmissionState? {
         val reference = operation.transactionOptions?.let(::referenceOf)
@@ -110,19 +118,19 @@ internal class PayInSubmission(
                     refusal = refusalOf(operation.transactionOptions),
                 ),
         ) { retry ->
-            // The customer and the description the payer typed, which are not part of the instrument. Read
-            // once here, so all three operations carry what the same form collected.
+            // The customer the payer typed, which is not part of the instrument. Read once here, so all three
+            // operations carry what the same form collected.
             val entered = PayInEnteredDetails.of(values)
             when (operation) {
                 is PayabliPayInOperation.StoreMethod ->
-                    PayInFormInstrument.useInstrument(values) { instrument ->
+                    PayInFormInstrument.useInstrument(values, configuredHolderType) { instrument ->
                         PayInSubmissionState.Succeeded.Method(
                             storage.storeMethod(entryPoint, instrument, operation.options, entered),
                         )
                     }
 
                 is PayabliPayInOperation.Capture ->
-                    PayInFormInstrument.usePaymentMethod(values) { method ->
+                    PayInFormInstrument.usePaymentMethod(values, configuredHolderType) { method ->
                         val key = retry.reserve(PayInPaymentDescription.of(method, operation.options))
                         PayInSubmissionState.Succeeded.Payment(
                             moneyIn.capture(entryPoint, PayInRequest(method, operation.options), entered, key),
@@ -130,7 +138,7 @@ internal class PayInSubmission(
                     }
 
                 is PayabliPayInOperation.Authorize ->
-                    PayInFormInstrument.usePaymentMethod(values) { method ->
+                    PayInFormInstrument.usePaymentMethod(values, configuredHolderType) { method ->
                         val key = retry.reserve(PayInPaymentDescription.of(method, operation.options))
                         PayInSubmissionState.Succeeded.Payment(
                             moneyIn.authorize(entryPoint, PayInRequest(method, operation.options), entered, key),
@@ -143,11 +151,11 @@ internal class PayInSubmission(
     /**
      * Takes a payment from a request a caller built, rather than from a form. Reads no form.
      *
-     * The buffers inside [request] belong to whoever built them and are not closed here, which is the
-     * opposite of the form's path: there the instrument is built per submission and closed with it.
+     * Sends from a copy of [request]'s digits and overwrites the copy on every exit, so [request] can be sent
+     * again.
      *
      * @param entryPoint the partner integration point the payment is attributed to.
-     * @param request the payment to take, its buffers the caller's.
+     * @param request the payment to take, left intact.
      * @return the terminal state, or null when a submission was already in flight.
      */
     suspend fun capture(
@@ -168,10 +176,12 @@ internal class PayInSubmission(
                     refusal = refusalOf(request.options),
                 ),
         ) { retry ->
-            val key = retry.reserve(PayInPaymentDescription.of(request.paymentMethod, request.options))
-            PayInSubmissionState.Succeeded.Payment(
-                moneyIn.capture(entryPoint, request, PayInEnteredDetails.NONE, key),
-            )
+            PayInCallDigits.useCopy(request) { copy ->
+                val key = retry.reserve(PayInPaymentDescription.of(copy.paymentMethod, copy.options))
+                PayInSubmissionState.Succeeded.Payment(
+                    moneyIn.capture(entryPoint, copy, PayInEnteredDetails.NONE, key),
+                )
+            }
         }
     }
 
@@ -179,7 +189,7 @@ internal class PayInSubmission(
      * Places a hold from a request a caller built, on the same terms as [capture]. Reads no form.
      *
      * @param entryPoint the partner integration point the payment is attributed to.
-     * @param request the payment to place a hold on, its buffers the caller's.
+     * @param request the payment to place a hold on, left intact.
      * @return the terminal state, or null when a submission was already in flight.
      */
     suspend fun authorize(
@@ -200,19 +210,21 @@ internal class PayInSubmission(
                     refusal = refusalOf(request.options),
                 ),
         ) { retry ->
-            val key = retry.reserve(PayInPaymentDescription.of(request.paymentMethod, request.options))
-            PayInSubmissionState.Succeeded.Payment(
-                moneyIn.authorize(entryPoint, request, PayInEnteredDetails.NONE, key),
-            )
+            PayInCallDigits.useCopy(request) { copy ->
+                val key = retry.reserve(PayInPaymentDescription.of(copy.paymentMethod, copy.options))
+                PayInSubmissionState.Succeeded.Payment(
+                    moneyIn.authorize(entryPoint, copy, PayInEnteredDetails.NONE, key),
+                )
+            }
         }
     }
 
     /**
-     * Stores the instrument in a request a caller built, on the same terms as [capture] for the buffers.
+     * Stores the instrument in a request a caller built, on the same terms as [capture] for the digits.
      * Reads no form, and sends no idempotency key: the store route has none to read.
      *
      * @param entryPoint the partner integration point the method is stored against.
-     * @param request the method to store, its buffers the caller's.
+     * @param request the method to store, left intact.
      * @return the terminal state, or null when a submission was already in flight.
      */
     suspend fun storeMethod(
@@ -226,7 +238,9 @@ internal class PayInSubmission(
             movesMoney = false,
             retry = RetryKey(entryPoint, payment = null),
         ) {
-            PayInSubmissionState.Succeeded.Method(storage.storeMethod(entryPoint, request.instrument, request.options))
+            PayInCallDigits.useCopy(request) { copy ->
+                PayInSubmissionState.Succeeded.Method(storage.storeMethod(entryPoint, copy.instrument, copy.options))
+            }
         }
 
     /**
@@ -304,24 +318,44 @@ internal class PayInSubmission(
             )
             throw cancellation
         } catch (failure: Exception) {
-            val cause =
-                failure as? PayabliException
-                    ?: PayabliGenericException(
-                        PayabliErrorType.UNKNOWN,
-                        REASON_UNEXPECTED,
-                        cause = RedactedCause(failure),
-                    )
-            report(
-                event,
-                outcomeOf(cause),
-                cause.type,
-                failure.javaClass.simpleName,
-                startedAt,
-                entryPoint,
-                fromForm = false,
-            )
-            Result.failure(cause)
+            failure.asReadFailure(event, startedAt, entryPoint)
+        } catch (failure: LinkageError) {
+            failure.asReadFailure(event, startedAt, entryPoint)
         }
+    }
+
+    /**
+     * A read's failure, reported and answered: one the SDK did not classify arrives as the unknown
+     * failure, the original kept as its redacted cause, and the report names the type the entry point
+     * caught.
+     *
+     * @param event the catalog name of the read's completion event.
+     * @param startedAt when the read began, for the duration.
+     * @param entryPoint the partner integration point the read is attributed to.
+     * @return the failure the read answers with.
+     */
+    private fun Throwable.asReadFailure(
+        event: String,
+        startedAt: Long,
+        entryPoint: String,
+    ): Result<PayInTransaction> {
+        val cause =
+            this as? PayabliException
+                ?: PayabliGenericException(
+                    PayabliErrorType.UNKNOWN,
+                    PayabliErrorType.UNKNOWN.message,
+                    cause = RedactedCause(this),
+                )
+        report(
+            event,
+            outcomeOf(cause),
+            cause.type,
+            failureTypeOf(this),
+            startedAt,
+            entryPoint,
+            fromForm = false,
+        )
+        return Result.failure(cause)
     }
 
     /**
@@ -397,6 +431,7 @@ internal class PayInSubmission(
         val startedAt = elapsedRealtimeNanos()
         // Set by the transport as it hands the request over, so a failure before that is known not to have left.
         val sendMark = PayabliSendMark()
+        busy.value = true
         if (publishes) sink.value = PayInSubmissionState.Submitting
         var outcome: PayInSubmissionState? = null
         // The failing type's name, read where the failure is caught: the wrapping below replaces the type
@@ -416,7 +451,10 @@ internal class PayInSubmission(
                 )
             throw cancellation
         } catch (failure: Exception) {
-            failingType = failure.javaClass.simpleName
+            failingType = failureTypeOf(failure)
+            outcome = failure.asFailed(retry, movesMoney, sendMark.mayHaveLeft)
+        } catch (failure: LinkageError) {
+            failingType = failureTypeOf(failure)
             outcome = failure.asFailed(retry, movesMoney, sendMark.mayHaveLeft)
         } finally {
             // Nothing here suspends, so all of it runs on the canceled path as it does on any other. That is
@@ -441,6 +479,9 @@ internal class PayInSubmission(
                     keys.end(retry.entryPoint, environment, payment, key, ending)
                 }
             }
+            // Before the unlock: after it, a submission that took the flight as this one ended would
+            // have its true erased by this clear.
+            busy.value = false
             inFlight.unlock()
         }
         return outcome
@@ -499,30 +540,39 @@ internal class PayInSubmission(
      * @param mayHaveLeft whether this attempt's request passed the hand-off.
      * @return the failed state, with the field it blamed.
      */
-    private fun Exception.asFailed(
+    private fun Throwable.asFailed(
         retry: RetryKey,
         movesMoney: Boolean,
         mayHaveLeft: Boolean,
     ): PayInSubmissionState.Failed {
+        // A key this SDK has not resent names no earlier request, so its refusal lands as the answer it carries.
+        val failure = if (this is PayInKeyRefusal && !retry.reused) answer else this
         val cause =
-            when {
-                this !is PayabliException ->
-                    PayabliGenericException(PayabliErrorType.UNKNOWN, REASON_UNEXPECTED, cause = RedactedCause(this))
+            when (failure) {
+                !is PayabliException ->
+                    PayabliGenericException(
+                        PayabliErrorType.UNKNOWN,
+                        PayabliErrorType.UNKNOWN.message,
+                        cause = RedactedCause(failure),
+                    )
 
-                this is PayInKeyRefusal ->
-                    if (retry.reused) {
-                        PayabliGenericException(PayabliErrorType.RETRY_REFUSED, REASON_RETRY_REFUSED)
-                    } else {
-                        PayabliGenericException(PayabliErrorType.CONFLICT, reason)
-                    }
+                is PayInKeyRefusal ->
+                    PayabliGenericException(
+                        PayabliErrorType.RETRY_REFUSED,
+                        retryRefusedReason(failure.httpStatus),
+                        null,
+                        null,
+                        failure.httpStatus,
+                        null,
+                    )
 
-                else -> this
+                else -> failure
             }
         // A fresh key's send that ended before the hand-off ran nowhere, so its failure is reported as it is.
         val unknown = movesMoney && (retry.reused || mayHaveLeft) && cause.leavesTheOutcomeUnknown(retry.reused)
         return PayInSubmissionState.Failed(
             cause = if (unknown) PayInException.Unsettled(cause, retry.reference) else cause,
-            fieldErrors = PayInRejectedFields.of(this),
+            fieldErrors = PayInRejectedFields.of(failure),
         )
     }
 
@@ -737,8 +787,14 @@ internal class PayInSubmission(
     ): String? = reference?.let { "$route:$it" }
 
     internal companion object {
-        const val REASON_UNEXPECTED = "The payment could not be submitted"
-        const val REASON_RETRY_REFUSED = "Retry refused (409)"
+        /**
+         * The reason a refused retry carries.
+         *
+         * @param httpStatus the status the refusal was answered with.
+         * @return the reason, naming that status.
+         */
+        fun retryRefusedReason(httpStatus: Int?): String = "Retry refused ($httpStatus)"
+
         const val FIELD_PAYMENT_REFERENCE = "paymentReference"
         const val REASON_BLANK_REFERENCE = "The paymentReference cannot be blank."
         const val REASON_RETRY_UNNAMED = "A retry must name the paymentReference of the payment it repeats."
@@ -748,3 +804,17 @@ internal class PayInSubmission(
 /** A new payment reference: a random UUID, lowercase. */
 @OptIn(ExperimentalUuidApi::class)
 internal fun mintedPaymentReference(): String = Uuid.random().toString()
+
+/**
+ * The `failure_type` a report carries for [failure].
+ *
+ * @param failure what the entry point caught.
+ * @return the simple name of the type a redaction stands in for, when [failure] is one or carries one as its
+ *   cause; otherwise [failure]'s own simple name. Never a message.
+ */
+private fun failureTypeOf(failure: Throwable): String {
+    val redaction = failure.takeIf { it is RedactedFailure } ?: failure.cause?.takeIf { it is RedactedFailure }
+    val qualified = redaction?.message?.substringBefore(' ') ?: return failure.javaClass.simpleName
+    // The digits a compiler numbers a local or anonymous class with, which the simple name drops.
+    return qualified.substringAfterLast('.').substringAfterLast('$').trimStart(Char::isDigit)
+}

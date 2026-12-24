@@ -26,9 +26,10 @@ class PayInRedactionTest {
 
     private fun card() =
         PayInCardData(
-            cardNumber = SensitiveDigits.ofString(pan),
-            expiry = ExpiryValue(12, 2030),
-            securityCode = SensitiveDigits.ofString(securityCode),
+            cardNumber = pan,
+            expiryMonth = 12,
+            expiryYear = 2030,
+            securityCode = securityCode,
             holderName = "A Payer",
             postalCode = "22039",
         )
@@ -49,7 +50,7 @@ class PayInRedactionTest {
     fun `bank data carries no account number`() {
         val data =
             PayInBankAccountData(
-                accountNumber = SensitiveDigits.ofString(account),
+                accountNumber = account,
                 routingNumber = "122105278",
                 accountType = PayInAccountType.Checking,
                 holderName = "A Payer",
@@ -87,7 +88,7 @@ class PayInRedactionTest {
     }
 
     @Test
-    fun `a stored method carries neither its identifier nor its text`() {
+    fun `a stored method does not carry its identifier`() {
         // The identifier charges a card, so it is a credential rather than a label.
         val rendered =
             PayInStoredMethod(
@@ -95,11 +96,8 @@ class PayInRedactionTest {
                 PayInStoredMethodType.Card,
                 "tok-77-225810",
                 88L,
-                1,
-                "Approved on file",
             ).toString()
 
-        assertFalse(rendered.contains("Approved on file"))
         assertFalse(rendered.contains("tok-77"))
         assertEquals("PayInStoredMethod", rendered)
     }
@@ -128,7 +126,7 @@ class PayInRedactionTest {
 
     @Test
     fun `a result and a failure carry the code and not the prose`() {
-        // The service text on an approval is displayable and never loggable, exactly as a failure's is, and
+        // The service text on an approval is neither shown nor logged, exactly as a failure's is, and
         // an approval can echo what was submitted just as a refusal can.
         val approval =
             PayInResult(
@@ -212,10 +210,11 @@ class PayInRedactionTest {
             )
         // Both halves, because either can reach a log line on its own: a host holds the options while it
         // configures a screen, and only the SDK ever holds the request.
-        val rendered = PayInRequest(PayInPaymentMethod.Card(card()), options).toString() + " " + options
-
-        listOf(pan, securityCode, "Ada", "ada@example.test", "acct-77", "203.0.113.9", "ref-1")
-            .forEach { assertFalse("$it was rendered", rendered.contains(it)) }
+        assertIdentityRender(
+            PayInRequest::class.java,
+            PayInRequest(PayInPaymentMethod.Card(card()), options).toString(),
+        )
+        assertIdentityRender(PayInTransactionOptions::class.java, options.toString())
     }
 
     @Test
@@ -227,17 +226,19 @@ class PayInRedactionTest {
             )
         val bank =
             PayInBankAccountData(
-                accountNumber = SensitiveDigits.ofString(account),
+                accountNumber = account,
                 routingNumber = "122105278",
                 accountType = PayInAccountType.Checking,
                 holderName = "A Payer",
             )
-        val rendered =
-            PayInStoreRequest(PayInInstrument.Card(card()), options).toString() + " " +
-                PayInStoreRequest(PayInInstrument.BankAccount(bank), options)
-
-        listOf(pan, securityCode, account, "A Payer", "Ada", "ada@example.test", "12-3456789")
-            .forEach { assertFalse("$it was rendered", rendered.contains(it)) }
+        assertIdentityRender(
+            PayInStoreRequest::class.java,
+            PayInStoreRequest(PayInInstrument.Card(card()), options).toString(),
+        )
+        assertIdentityRender(
+            PayInStoreRequest::class.java,
+            PayInStoreRequest(PayInInstrument.BankAccount(bank), options).toString(),
+        )
     }
 
     @Test
@@ -260,8 +261,7 @@ class PayInRedactionTest {
                 methodDescription = "on file",
             ).toString()
 
-        listOf("Ada", "12-3456789", "ap@example.test", "5551234567")
-            .forEach { assertFalse("$it was rendered", rendered.contains(it)) }
+        assertIdentityRender(PayInStoreOptions::class.java, rendered)
     }
 
     @Test
@@ -281,4 +281,21 @@ class PayInRedactionTest {
     }
 
     private fun StackTraceElement.simpleClassName(): String = className.substringAfterLast('.')
+
+    /**
+     * Asserts that [rendered] is the identity `toString`, the class name and a hex hash, which carries no field.
+     * A check for a fixture value would fail whenever the hash happened to contain it.
+     *
+     * @param type the class that rendered.
+     * @param rendered what its `toString` returned.
+     */
+    private fun assertIdentityRender(
+        type: Class<*>,
+        rendered: String,
+    ) {
+        assertTrue(
+            "$rendered is not ${type.name}@<hash>",
+            Regex(Regex.escape(type.name) + "@\\p{XDigit}+").matches(rendered),
+        )
+    }
 }

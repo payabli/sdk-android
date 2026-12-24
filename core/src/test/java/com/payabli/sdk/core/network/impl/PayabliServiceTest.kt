@@ -5,13 +5,11 @@ import com.payabli.sdk.core.logging.LogCategory
 import com.payabli.sdk.core.logging.RecordingLogSink
 import com.payabli.sdk.core.logging.impl.DefaultSdkLogger
 import com.payabli.sdk.core.model.PayabliErrorType
-import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.network.HttpMethod
 import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliSendMark
 import com.payabli.sdk.testutils.network.LoopbackServer
-import com.payabli.sdk.testutils.network.elapsedMillisSince
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -22,7 +20,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Exercises the real `HttpURLConnection` against a loopback server, so URL assembly, header handling,
@@ -344,20 +341,6 @@ class PayabliServiceTest {
     @Test
     fun `a dribbling peer is cut off by the call budget, which a read timeout cannot do`() =
         runTest {
-            LoopbackServer().use { server ->
-                server.respondWith(200, "0123456789").dribbleBody(60)
-
-                val startedAt = System.nanoTime()
-                val thrown =
-                    runCatching {
-                        service(server, callTimeout = 250.milliseconds)
-                            .execute(PayabliRequest(HttpMethod.GET, "/api/ping"))
-                    }.exceptionOrNull()
-                val elapsed = elapsedMillisSince(startedAt)
-
-                assertTrue("expected a PayabliException, got $thrown", thrown is PayabliException)
-                assertEquals(PayabliErrorType.NETWORK_ERROR, (thrown as PayabliException).type)
-                assertTrue("the dribble was never cut off: ${elapsed}ms", elapsed < 1_500)
-            }
+            assertADribbledHeadIsCutOffByTheCallBudget { server, budget -> service(server, callTimeout = budget) }
         }
 }

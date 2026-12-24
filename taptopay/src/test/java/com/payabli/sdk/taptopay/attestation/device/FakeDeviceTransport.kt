@@ -10,17 +10,8 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.KSerializer
 
 /**
- * A scripted [PayabliTransport] for this module.
- *
- * `:core` has one of these and it cannot be borrowed: `FakePayabliTransport` lives in `:core`'s own test
- * source set and `LoopbackServer` in a `sharedTest` directory wired into `:core`'s compilations only, and both
- * are `internal` to that module besides. Widening a published security SDK's surface to share a test double
- * is not the trade, and the cross-module fixtures module is separate work. [PayabliTransport] is public, so
- * the cost of doing without is this file.
- *
- * No decoration chain and no auth. What these tests exercise is a client's own request assembly and response
- * handling, and a fake that stamped an `Authorization` header would let one come to depend on a layer it is
- * not testing.
+ * A scripted [PayabliTransport] that stamps no credential and recovers no 401, so a test exercises only a client's
+ * own request assembly and response handling. It moves the send mark as the authenticated transport does.
  */
 internal class FakeDeviceTransport(
     /** A failure raised before the request is handed over, as one that never left the device is. */
@@ -38,11 +29,8 @@ internal class FakeDeviceTransport(
     val requestBody: String get() = request.body?.toString(Charsets.UTF_8).orEmpty()
 
     /**
-     * Suspends once before answering, which a real transport always does.
-     *
-     * Without it this double completes eagerly, and a suspend call that never suspends never observes
-     * cancellation. That hid a charge whose closing call ran in a cancellable context: the guarantee could
-     * not be shown to fail here, so the test asserting it passed either way.
+     * Suspends once before answering, so a cancelled caller is seen to cancel here as it is over a real transport.
+     * Takes the hand-off back on a 401 the request does not read as an open outcome.
      */
     override suspend fun execute(request: PayabliRequest): PayabliResponse {
         unsent(request)?.let { throw it }
@@ -53,7 +41,11 @@ internal class FakeDeviceTransport(
         }
         requests += request
         yield()
-        return respond(request)
+        val response = respond(request)
+        if (response.statusCode == 401 && !request.isOpenOutcome(response)) {
+            currentCoroutineContext()[PayabliSendMark]?.lower()
+        }
+        return response
     }
 
     /**

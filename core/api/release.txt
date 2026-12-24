@@ -7,7 +7,7 @@ package com.payabli.sdk.core {
     field public static final boolean DEBUG = false;
     field public static final String LIBRARY_PACKAGE_NAME = "com.payabli.sdk.core";
     field public static final String SDK_IDENTIFIER = "com.payabli.sdk";
-    field public static final String SDK_VERSION = "0.2.1";
+    field public static final String SDK_VERSION = "0.3.0";
   }
 
   public final class HostBindings {
@@ -183,17 +183,6 @@ package com.payabli.sdk.core.devicetrust.platform {
 
 }
 
-package com.payabli.sdk.core.event {
-
-  @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public final class EventMulticaster<T> {
-    ctor public EventMulticaster();
-    method public void emit(T event);
-    method @InaccessibleFromKotlin public kotlinx.coroutines.flow.SharedFlow<T> getEvents();
-    property public kotlinx.coroutines.flow.SharedFlow<T> events;
-  }
-
-}
-
 package com.payabli.sdk.core.logging {
 
   @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public enum LogCategory {
@@ -270,12 +259,17 @@ package com.payabli.sdk.core.model {
     enum_constant public static final com.payabli.sdk.core.model.PayabliAttempt Retry;
   }
 
+  public enum PayabliCurrency {
+    method @InaccessibleFromKotlin public String getCode();
+    property public String code;
+    enum_constant public static final com.payabli.sdk.core.model.PayabliCurrency USD;
+  }
+
   public final class PayabliDeclineException extends com.payabli.sdk.core.model.PayabliException {
     ctor public PayabliDeclineException();
     ctor public PayabliDeclineException(optional String? rawCode, optional String reason, optional String? explanation, optional String? action);
     method @InaccessibleFromKotlin public String? getAction();
     method @InaccessibleFromKotlin public String? getExplanation();
-    method @InaccessibleFromKotlin public String? getRawCode();
     property public String? action;
     property public String? explanation;
     property public String? rawCode;
@@ -335,11 +329,11 @@ package com.payabli.sdk.core.model {
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType ENTRY_POINT_REFUSED;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType INVALID_CONFIGURATION;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType INVALID_SIGNATURE;
+    enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType MERCHANT_CREDENTIALS_REFUSED;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType MISSING_TOKEN;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType NETWORK_ERROR;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType PAYMENT_DECLINED;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType PAYMENT_NOT_CLOSED;
-    enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType PAYMENT_NOT_HELD;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType PAYMENT_NOT_OPENED;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType PAYMENT_NOT_TAKEN;
     enum_constant public static final com.payabli.sdk.core.model.PayabliErrorType PAYMENT_OUTCOME_UNKNOWN;
@@ -379,11 +373,15 @@ package com.payabli.sdk.core.model {
     method @InaccessibleFromKotlin public final com.payabli.sdk.core.model.PayabliErrorCategory getCategory();
     method @InaccessibleFromKotlin public final int getCode();
     method @InaccessibleFromKotlin public final String? getDetail();
+    method @InaccessibleFromKotlin public Integer? getHttpStatus();
+    method @InaccessibleFromKotlin public String? getRawCode();
     method @InaccessibleFromKotlin public final String getReason();
     method @InaccessibleFromKotlin public final com.payabli.sdk.core.model.PayabliErrorType getType();
     property public final com.payabli.sdk.core.model.PayabliErrorCategory category;
     property public final int code;
     property public final String? detail;
+    property public Integer? httpStatus;
+    property public String? rawCode;
     property public final String reason;
     property public final com.payabli.sdk.core.model.PayabliErrorType type;
   }
@@ -398,6 +396,7 @@ package com.payabli.sdk.core.model {
 
   public final class PayabliGenericException extends com.payabli.sdk.core.model.PayabliException {
     ctor public PayabliGenericException(com.payabli.sdk.core.model.PayabliErrorType type, String reason, optional String? detail, optional Throwable? cause);
+    ctor @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public PayabliGenericException(com.payabli.sdk.core.model.PayabliErrorType type, String reason, String? detail, Throwable? cause, Integer? httpStatus, String? rawCode);
   }
 
   public final class PayabliRateLimitException extends com.payabli.sdk.core.model.PayabliException implements com.payabli.sdk.core.model.PayabliRetryAfter {
@@ -419,15 +418,9 @@ package com.payabli.sdk.core.model {
   }
 
   public final class PayabliServerException extends com.payabli.sdk.core.model.PayabliException implements com.payabli.sdk.core.model.PayabliRetryAfter {
-    ctor public PayabliServerException(int httpStatus, optional String reason, optional String? detail, optional String? problemType, optional String? instance, optional String? rawCode, optional Long? retryAfterMillis);
-    method @InaccessibleFromKotlin public int getHttpStatus();
-    method @InaccessibleFromKotlin public String? getInstance();
-    method @InaccessibleFromKotlin public String? getProblemType();
-    method @InaccessibleFromKotlin public String? getRawCode();
+    ctor public PayabliServerException(int httpStatus, optional String reason, optional String? detail, optional String? rawCode, optional Long? retryAfterMillis);
     method @InaccessibleFromKotlin public Long? getRetryAfterMillis();
     property public int httpStatus;
-    property public String? instance;
-    property public String? problemType;
     property public String? rawCode;
     property public Long? retryAfterMillis;
     field public static final com.payabli.sdk.core.model.PayabliServerException.Companion Companion;
@@ -439,16 +432,10 @@ package com.payabli.sdk.core.model {
   }
 
   public final class PayabliValidationException extends com.payabli.sdk.core.model.PayabliException {
-    ctor public PayabliValidationException(int httpStatus, optional String reason, optional String? detail, optional String? problemType, optional String? instance, optional String? rawCode, optional java.util.Map<java.lang.String,? extends java.util.List<com.payabli.sdk.core.model.PayabliFieldError>> fieldErrors);
+    ctor public PayabliValidationException(int httpStatus, optional String reason, optional String? detail, optional String? rawCode, optional java.util.Map<java.lang.String,? extends java.util.List<com.payabli.sdk.core.model.PayabliFieldError>> fieldErrors);
     method @InaccessibleFromKotlin public java.util.Map<java.lang.String,java.util.List<com.payabli.sdk.core.model.PayabliFieldError>> getFieldErrors();
-    method @InaccessibleFromKotlin public int getHttpStatus();
-    method @InaccessibleFromKotlin public String? getInstance();
-    method @InaccessibleFromKotlin public String? getProblemType();
-    method @InaccessibleFromKotlin public String? getRawCode();
     property public java.util.Map<java.lang.String,java.util.List<com.payabli.sdk.core.model.PayabliFieldError>> fieldErrors;
     property public int httpStatus;
-    property public String? instance;
-    property public String? problemType;
     property public String? rawCode;
     field public static final com.payabli.sdk.core.model.PayabliValidationException.Companion Companion;
     field public static final String DEFAULT_REASON = "Validation failed";
@@ -547,23 +534,27 @@ package com.payabli.sdk.core.network {
   }
 
   @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public final class PayabliRequest {
-    ctor public PayabliRequest(com.payabli.sdk.core.network.HttpMethod method, String path, optional String? route, optional java.util.List<kotlin.Pair<java.lang.String,java.lang.String>> query, optional java.util.Map<java.lang.String,java.lang.String> headers, optional byte[]? body, optional boolean isCredentialPinned, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal);
+    ctor public PayabliRequest(com.payabli.sdk.core.network.HttpMethod method, String path, optional String? route, optional java.util.List<kotlin.Pair<java.lang.String,java.lang.String>> query, optional java.util.Map<java.lang.String,java.lang.String> headers, optional byte[]? body, optional boolean isCredentialPinned, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal, optional boolean sendsOnHeldCredentialOnly, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isOpenOutcome);
     method @InaccessibleFromKotlin public byte[]? getBody();
     method @InaccessibleFromKotlin public java.util.Map<java.lang.String,java.lang.String> getHeaders();
     method @InaccessibleFromKotlin public com.payabli.sdk.core.network.HttpMethod getMethod();
     method @InaccessibleFromKotlin public String getPath();
     method @InaccessibleFromKotlin public java.util.List<kotlin.Pair<java.lang.String,java.lang.String>> getQuery();
     method @InaccessibleFromKotlin public String? getRoute();
+    method @InaccessibleFromKotlin public boolean getSendsOnHeldCredentialOnly();
     method @InaccessibleFromKotlin public kotlin.jvm.functions.Function1<com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal();
     method @InaccessibleFromKotlin public boolean isCredentialPinned();
+    method @InaccessibleFromKotlin public kotlin.jvm.functions.Function1<com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isOpenOutcome();
     property public byte[]? body;
     property public java.util.Map<java.lang.String,java.lang.String> headers;
     property public kotlin.jvm.functions.Function1<com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal;
     property public boolean isCredentialPinned;
+    property public kotlin.jvm.functions.Function1<com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isOpenOutcome;
     property public com.payabli.sdk.core.network.HttpMethod method;
     property public String path;
     property public java.util.List<kotlin.Pair<java.lang.String,java.lang.String>> query;
     property public String? route;
+    property public boolean sendsOnHeldCredentialOnly;
     field public static final String APPLICATION_JSON = "application/json";
     field public static final String CONTENT_TYPE_HEADER = "Content-Type";
     field public static final com.payabli.sdk.core.network.PayabliRequest.Companion Companion;
@@ -571,7 +562,7 @@ package com.payabli.sdk.core.network {
   }
 
   public static final class PayabliRequest.Companion {
-    method public <T> com.payabli.sdk.core.network.PayabliRequest json(com.payabli.sdk.core.network.HttpMethod method, String path, T body, kotlinx.serialization.KSerializer<T> bodySerializer, optional String? route, optional java.util.Map<java.lang.String,java.lang.String> headers, optional boolean isCredentialPinned, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal);
+    method public <T> com.payabli.sdk.core.network.PayabliRequest json(com.payabli.sdk.core.network.HttpMethod method, String path, T body, kotlinx.serialization.KSerializer<T> bodySerializer, optional String? route, optional java.util.Map<java.lang.String,java.lang.String> headers, optional boolean isCredentialPinned, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isCallerRefusal, optional boolean sendsOnHeldCredentialOnly, optional kotlin.jvm.functions.Function1<? super com.payabli.sdk.core.network.PayabliResponse,java.lang.Boolean> isOpenOutcome);
     property public static String APPLICATION_JSON;
     property public static String CONTENT_TYPE_HEADER;
     property public static String IDEMPOTENCY_KEY_HEADER;
@@ -624,6 +615,28 @@ package com.payabli.sdk.core.network {
     property public boolean isDeclined;
     property @kotlinx.serialization.SerialName("data") public T? payload;
     property public String? reason;
+  }
+
+  @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public abstract sealed exhaustive class PaymentAnswerCode {
+    method @InaccessibleFromKotlin public final String getCode();
+    property public final String code;
+    field public static final com.payabli.sdk.core.network.PaymentAnswerCode.Companion Companion;
+  }
+
+  public static final class PaymentAnswerCode.Companion {
+    method public boolean isApproval(String code);
+    method public boolean isDecline(String code);
+    method public boolean isOpenOutcomeAnswered401(com.payabli.sdk.core.network.PayabliResponse response);
+    method public boolean isPayerRefusalAnswered401(com.payabli.sdk.core.network.PayabliResponse response);
+    method public com.payabli.sdk.core.network.PaymentAnswerCode? of(com.payabli.sdk.core.network.PayabliResponse response);
+  }
+
+  public static final class PaymentAnswerCode.OutcomeOpen extends com.payabli.sdk.core.network.PaymentAnswerCode {
+    method @InaccessibleFromKotlin public com.payabli.sdk.core.model.PayabliErrorType getType();
+    property public com.payabli.sdk.core.model.PayabliErrorType type;
+  }
+
+  public static final class PaymentAnswerCode.PayerRefused extends com.payabli.sdk.core.network.PaymentAnswerCode {
   }
 
   @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public final class PercentEncoding {
@@ -905,6 +918,7 @@ package com.payabli.sdk.core.telemetry {
     method @InaccessibleFromKotlin public String getKey();
     property public String key;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty ATTEMPT;
+    enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty CAPTURE;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty CODE;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty DROPPED;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty DURATION_MS;
@@ -912,6 +926,7 @@ package com.payabli.sdk.core.telemetry {
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty FAILURE_TYPE;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty FIELD;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty FROM;
+    enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty HTTP_STATUS;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty ORIGIN;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty OUTCOME;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty REASON;

@@ -5,7 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Which fields an outcome empties, pinned as a list.
+ * Which fields a refusal empties, pinned as a list.
  *
  * Both halves are written out, so a field added to [PayInField] fails here until somebody has decided whether a
  * payer should have to type it again. Asserting only the cleared half passes on a new card field being kept.
@@ -18,9 +18,6 @@ class PayInSensitiveFieldsTest {
             PayInField.AccountHolder,
             PayInField.AccountType,
             PayInField.AccountHolderType,
-            PayInField.SecCode,
-            PayInField.DeviceId,
-            PayInField.MethodDescription,
             PayInField.FirstName,
             PayInField.LastName,
             PayInField.CustomerNumber,
@@ -32,7 +29,7 @@ class PayInSensitiveFieldsTest {
         )
 
     @Test
-    fun `the instrument is what an outcome empties`() {
+    fun `the instrument is what a refusal empties`() {
         assertEquals(
             setOf(
                 PayInField.CardNumber,
@@ -55,11 +52,10 @@ class PayInSensitiveFieldsTest {
     }
 
     @Test
-    fun `nothing obscured as it is typed is kept`() {
-        // A field the form masks is one the payer cannot read back, so keeping it leaves a value nobody can
-        // check standing in a box after the payment it belonged to.
+    fun `no secret field is kept`() {
+        // Kept, a security code or an account number would stand in clear after the payment it belonged to.
         val secret = PayInField.entries.filter { it.input == PayInFieldInput.Secret }
-        assertTrue("no masked field to check", secret.isNotEmpty())
+        assertTrue("no secret field to check", secret.isNotEmpty())
         assertEquals(
             emptyList<PayInField>(),
             secret.filterNot { it in PayInSensitiveFields.CLEARED_ON_OUTCOME },

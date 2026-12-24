@@ -218,7 +218,7 @@ order.paymentTransId = result.paymentTransId // store it; don't log it
 
 | Parameter | Type | Notes |
 |---|---|---|
-| `paymentDetails` | `TapToPayPaymentDetails` | `amount`, the total charged, is required. `serviceFee` defaults to zero. `serviceFee` is part of `amount`, not added to it: the card is charged `amount`. Leave `currency` out to charge in the paypoint's currency. `paymentDescription` is optional. |
+| `paymentDetails` | `TapToPayPaymentDetails` | `amount`, the total charged, is required. `serviceFee` defaults to zero. `serviceFee` is part of `amount`, not added to it: the card is charged `amount`. `currency` is `PayabliCurrency.USD`, and an omitted one is sent as USD. `paymentDescription` is optional. |
 | `customer` | `TapToPayCustomerData` | Optional, and sent as given, an empty one included. A paypoint that requires customer fields the charge did not carry refuses it before the card is read: `TapToPayException.refusal` is `TapToPayChargeRefusal.CustomerDataRefused`, whose `requiredFields` names every field to set before charging again. |
 | `invoice` | `TapToPayInvoiceData` | Optional. `invoiceNumber`. |
 | `orderDescription` | `String?` | Optional. |
@@ -240,8 +240,8 @@ A `TapToPayException` carries the catalog entry for its cause:
 - `type` names the cause, for a case your app handles on its own, such as `DEVICE_PENDING_ACTIVATION`.
 - `code` is the catalog number Payabli support reads. Give it to them with the failure.
 - `message` is fixed text, safe to show and to log. `reason` is a short summary and `detail` a longer
-  explanation, from the service or the SDK, when there is one. Show them, but don't log them: the service's
-  text can repeat what the request carried.
+  explanation, from the service or the SDK, when there is one. Don't show them or log them: the service's
+  text can repeat what the request carried. Show the operator a message for the `category` instead.
 - `retryAfterMillis` is the wait the service asked for before trying again, in milliseconds, when it asked
   for one and the failure carries it.
 
@@ -259,7 +259,6 @@ These Tap to Pay causes are ones your app handles, with their codes:
 | `PAYMENT_REFERENCE_OPEN` | 1023 | `INVALID_REQUEST` | Another call for this payment is still under way or its outcome is unknown, so this one was not sent. Check that payment's outcome first. |
 | `TERMINAL_NOT_READY` | 3029 | `INVALID_REQUEST` | The terminal is not ready for this call. |
 | `TOO_MANY_OPEN_CHARGES` | 3030 | `INVALID_REQUEST` | Too many charges are waiting to be resolved. |
-| `PAYMENT_NOT_HELD` | 3031 | `INVALID_REQUEST` | No captured payment is held under that identifier. |
 | `CHARGE_NOT_FINISHED` | 3034 | `OUTCOME_UNKNOWN` | An earlier charge on this device hasn't finished. Check that payment before charging again, or wait four minutes. |
 | `PAYMENT_NOT_TAKEN` | 3035 | `RETRY_LATER` | The payment was not taken, and the card was not charged. Try again. |
 | `CONTACTLESS_DISABLED` | 3036 | `CONFIGURATION` | Contactless (NFC) is turned off on this device. Turn it on in Settings. |
@@ -272,10 +271,9 @@ It also carries `capture` and `paymentTransId`:
 | `UNKNOWN` | The outcome isn't known. | Look up `paymentTransId` with [`GET /api/MoneyIn/details/{transId}`](https://docs.payabli.com/developers/api-reference/moneyin/get-details-for-a-processed-transaction) before charging again. When there's no ID, find the transaction in the Payabli portal. To charge for the same sale again, pass `attempt = PayabliAttempt.Retry` to `charge` with the same amount, service fee, currency and invoice number, so it's sent as a repeat of that sale rather than a second one. |
 | `CHARGED` | The card was charged, but the step that confirms it didn't complete. | Don't charge again. Call `closeCapturedCharge(paymentTransId)`, which confirms it without reading the card again. |
 
-Call `closeCapturedCharge` again only while the close is unconfirmed. Once one succeeds, the SDK no longer
-holds the payment, and a further call fails with `capture` `UNKNOWN`. It works only for the payment most
-recently taken for this entry point in this process; for anything else, reconcile with the transaction
-lookup.
+`closeCapturedCharge` takes any `paymentTransId` this entry point produced in the same environment, including one
+kept from before the app restarted. The payment the SDK still holds is closed with the reader's answer; any other is closed
+without one, and a failure carries `capture` `UNKNOWN`. A close that already succeeded can be sent again.
 
 One charge runs at a time across every `PayabliTTP` in the process. A charge made while another runs is refused
 before anything is sent. A retry fails with `PAYMENT_REFERENCE_OPEN` (1023) while the key it would be handed, the

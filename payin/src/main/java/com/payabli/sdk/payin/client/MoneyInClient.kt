@@ -16,6 +16,7 @@ import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliTransport
 import com.payabli.sdk.core.network.PayabliV2Envelope
+import com.payabli.sdk.core.network.PaymentAnswerCode
 import com.payabli.sdk.payin.model.PayInAuthorizedRequest
 import com.payabli.sdk.payin.model.PayInException
 import com.payabli.sdk.payin.model.PayInFailure
@@ -31,8 +32,8 @@ import java.net.HttpURLConnection
 
 /**
  * The MoneyIn calls: capture, authorize, capture an authorization, and void. Stateless and never wrapped in `Retry`;
- * the flow reserves an idempotency key per attempt, and the transport replays a request refused with an exact 401.
- * A refused input can arrive as a 401, which the transport treats as a rejected credential before this class sees it.
+ * the flow reserves an idempotency key per attempt. The transport refreshes and replays on a 401, a refused input
+ * included, unless its code refuses the payer or leaves the outcome open.
  */
 internal class MoneyInClient(
     private val transport: PayabliTransport,
@@ -125,6 +126,8 @@ internal class MoneyInClient(
                 bodySerializer = AuthorizedCaptureBody.serializer(),
                 route = PayInRoutes.CAPTURE_AUTHORIZED,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
+                isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                isOpenOutcome = PaymentAnswerCode.Companion::isOpenOutcomeAnswered401,
             )
         return read(PayInRoutes.CAPTURE_AUTHORIZED, transport.execute(payabliRequest))
     }
@@ -152,6 +155,8 @@ internal class MoneyInClient(
                 path = PayInRoutes.void(transId.trim()),
                 route = PayInRoutes.VOID,
                 headers = payInHeaders { idempotencyKey(idempotencyKey) },
+                isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                isOpenOutcome = PaymentAnswerCode.Companion::isOpenOutcomeAnswered401,
             )
         return read(PayInRoutes.VOID, transport.execute(payabliRequest))
     }
@@ -262,6 +267,8 @@ internal class MoneyInClient(
                         query = request.options.query(allowsAchValidation),
                         headers = request.options.headers(idempotencyKey),
                         body = body,
+                        isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                        isOpenOutcome = PaymentAnswerCode.Companion::isOpenOutcomeAnswered401,
                     ),
                 )
             } finally {
@@ -271,9 +278,7 @@ internal class MoneyInClient(
     }
 
     /**
-     * Reads the outcome: a code that leaves it open, whatever the status; then the status; then the
-     * envelope, because a decline behind a 2xx otherwise reads as an approval; then the payload. A success
-     * is a 201 as often as a 200.
+     * Reads a money route's answer: by its code, then by its status, then by its body.
      *
      * @param route the route template a log may carry.
      * @param response the answered request.
@@ -285,14 +290,59 @@ internal class MoneyInClient(
     ): PayInResult {
         val text = response.bodyAsText()
         val said = AnswerFields.of(text)
-        OPEN_OUTCOME_CODES[said.code]?.let { type ->
+        return when (val decided = PaymentAnswerCode.of(response)) {
+            is PaymentAnswerCode.PayerRefused -> {
+                logger.warn(
+                    LogField.safe("event", "payin_transaction_not_approved"),
+                    LogField.safe("route", route),
+                    LogField.safe("statusCode", response.statusCode),
+                    LogField.safe("errorCode", decided.code),
+                ) { "the service refused the payer" }
+                throw PayInException.Refused(said.failure(response.statusCode, decided.code))
+            }
+
+            is PaymentAnswerCode.OutcomeOpen -> {
+                logger.warn(
+                    LogField.safe("event", "payin_transaction_not_approved"),
+                    LogField.safe("route", route),
+                    LogField.safe("statusCode", response.statusCode),
+                    LogField.safe("errorCode", decided.code),
+                ) { "the service left the transaction's outcome open" }
+                throw PayInException.ServiceError(said.failure(response.statusCode, decided.code), decided.type)
+            }
+
+            null -> {
+                readByStatus(route, response, text, said)
+            }
+        }
+    }
+
+    /**
+     * Reads an answer no code decided: a 402 as a decline, then any other failed status, then the envelope, since a
+     * 2xx can carry an error, then the payload. A success is a 201 as often as a 200.
+     *
+     * @param route the route template a log may carry.
+     * @param response an answer that names no [PaymentAnswerCode].
+     * @param text the response body.
+     * @param said the response body's fields.
+     * @return the outcome the service reported.
+     */
+    private fun readByStatus(
+        route: String,
+        response: PayabliResponse,
+        text: String,
+        said: AnswerFields,
+    ): PayInResult {
+        if (response.statusCode == HttpURLConnection.HTTP_PAYMENT_REQUIRED) {
             logger.warn(
                 LogField.safe("event", "payin_transaction_not_approved"),
                 LogField.safe("route", route),
                 LogField.safe("statusCode", response.statusCode),
                 LogField.safe("errorCode", said.code),
-            ) { "the service left the transaction's outcome open" }
-            throw PayInException.ServiceError(said.failure(response.statusCode), type)
+            ) { "the service declined the transaction" }
+            throw PayInException.Refused(
+                said.failure(response.statusCode, said.code ?: legacyCode(response)?.toString()),
+            )
         }
         PayabliHttpErrors.from(response)?.let { failure ->
             logger.warn(
@@ -301,15 +351,16 @@ internal class MoneyInClient(
                 LogField.safe("statusCode", response.statusCode),
                 LogField.safe("errorCode", failure.type),
             ) { "the transaction call failed at the transport" }
-            // A 409 whose body is not a JSON object is the idempotency check refusing the key. Any other open
-            // outcome keeps the transaction its body names, which the status mapping cannot carry.
-            throw if (failure.type == PayabliErrorType.CONFLICT && !text.isJsonObject()) {
-                PayInKeyRefusal()
-            } else if (failure.type.leavesThePaymentOpen && said.paymentTransId != null) {
-                PayInException.ServiceError(said.failure(response.statusCode), failure.type)
-            } else {
-                failure
-            }
+            // An open outcome keeps the transaction its body names, which the status mapping cannot carry.
+            val answer =
+                if (failure.type.leavesThePaymentOpen && said.paymentTransId != null) {
+                    val code = said.code ?: failure.rawCode
+                    PayInException.ServiceError(said.failure(response.statusCode, code), failure.type)
+                } else {
+                    failure
+                }
+            // Only a 409 naming the earlier payment lets a held key go. Any other 409, and any 422, keeps it.
+            throw if (refusesTheKey(response.statusCode, said)) PayInKeyRefusal(answer) else answer
         }
         val (envelope, parties) =
             try {
@@ -343,13 +394,7 @@ internal class MoneyInClient(
                 LogField.safe("route", route),
                 LogField.safe("errorCode", envelope.code),
             ) { "the service did not approve the transaction" }
-            // Only a `D` is a decline. An `E`, or a family this SDK does not know, is the service reporting a
-            // problem rather than the payment being refused, and a caller acts on the two differently.
-            throw if (envelope.isDeclined) {
-                PayInException.Refused(failure)
-            } else {
-                PayInException.ServiceError(failure)
-            }
+            throw PayInException.ServiceError(failure)
         }
         logger.debug(
             LogField.safe("event", "payin_call_succeeded"),
@@ -376,24 +421,16 @@ internal class MoneyInClient(
             LogField.safe("route", route),
             LogField.safe("statusCode", statusCode),
         ) { "the transaction response could not be read" }
-        return PayInException.Undecodable(cause, paymentTransId)
+        return PayInException.Undecodable(cause, paymentTransId, statusCode)
     }
 }
-
-/**
- * The codes that leave a payment's outcome open whatever status carries them, and the type each lands as.
- * The status carrying them differs between environments, so it cannot decide these.
- */
-private val OPEN_OUTCOME_CODES: Map<String?, PayabliErrorType> =
-    mapOf(
-        "E9060" to PayabliErrorType.UNKNOWN,
-        "E9999" to PayabliErrorType.SERVER_ERROR,
-    )
 
 /**
  * The v2 envelope's fields, each read on its own, so a missing or malformed field costs only itself.
  *
  * @property paymentTransId the transaction the body names, trimmed, or null when absent or blank once trimmed.
+ * @property earlierPayment the earlier payment a duplicate-payment refusal names at `responseData.referenceId`,
+ *   trimmed, or null when absent or blank once trimmed.
  */
 private class AnswerFields(
     val code: String?,
@@ -401,15 +438,19 @@ private class AnswerFields(
     val explanation: String?,
     val action: String?,
     val paymentTransId: String?,
+    val earlierPayment: String?,
 ) {
     /**
      * The failure these fields describe.
      *
      * @param httpStatus the status the answer arrived with.
+     * @param code the code to report. Defaults to the body's own `code`.
      * @return the failure, naming the transaction where the answer named one.
      */
-    fun failure(httpStatus: Int): PayInFailure =
-        PayInFailure(code, reason, explanation, action, httpStatus, paymentTransId)
+    fun failure(
+        httpStatus: Int,
+        code: String? = this.code,
+    ): PayInFailure = PayInFailure(code, reason, explanation, action, httpStatus, paymentTransId)
 
     companion object {
         /**
@@ -425,15 +466,14 @@ private class AnswerFields(
                 } catch (_: SerializationException) {
                     null
                 }
+            val earlierPayment = (root?.get("responseData") as? JsonObject).identifier("referenceId")
             return AnswerFields(
                 code = root.string("code"),
                 reason = root.string("reason"),
                 explanation = root.string("explanation"),
                 action = root.string("action"),
-                // The duplicate-payment 409 is the older shape, naming the earlier payment.
-                paymentTransId =
-                    (root?.get("data") as? JsonObject).identifier("paymentTransId")
-                        ?: (root?.get("responseData") as? JsonObject).identifier("referenceId"),
+                paymentTransId = (root?.get("data") as? JsonObject).identifier("paymentTransId") ?: earlierPayment,
+                earlierPayment = earlierPayment,
             )
         }
 
@@ -457,24 +497,40 @@ private class AnswerFields(
 }
 
 /**
- * The service refused the request's idempotency key because it had already seen it.
+ * An answer that refuses the request's idempotency key rather than answering the request, so the key stays held.
  *
- * A conflict like any other until the flow reads it, which tells a resent held key from a new one.
+ * Only a resent key can be refused this way. The flow reads which one it sent: a resent key is a refused retry,
+ * and a new key lands as [answer].
+ *
+ * @property answer the failure this response is when the key was new, whose type, status and code this carries.
  */
-internal class PayInKeyRefusal : PayabliException(PayabliErrorType.CONFLICT, "Conflict (409)")
+internal class PayInKeyRefusal(
+    val answer: PayabliException,
+) : PayabliException(answer.type, answer.reason, answer.detail, answer) {
+    override val httpStatus: Int? get() = answer.httpStatus
+
+    override val rawCode: String? get() = answer.rawCode
+}
 
 /**
- * Whether this body is a JSON object, which the idempotency check's refusal never is. No field is read, so
- * an envelope in any spelling keeps its own mapping, and text that is not an object keeps the key.
+ * Whether an answer refuses the request's idempotency key rather than answering the request. Only a 409 naming
+ * the earlier payment lets a held key go.
  *
- * @return true when the body parses as a JSON object.
+ * @param statusCode the response's status.
+ * @param said the response body's fields.
+ * @return true for a 422, and for a 409 that names no earlier payment.
  */
-private fun String.isJsonObject(): Boolean =
-    try {
-        PayabliJson.format.parseToJsonElement(this) is JsonObject
-    } catch (unreadable: SerializationException) {
-        false
+private fun refusesTheKey(
+    statusCode: Int,
+    said: AnswerFields,
+): Boolean =
+    when (statusCode) {
+        HTTP_UNPROCESSABLE_ENTITY -> true
+        HttpURLConnection.HTTP_CONFLICT -> said.earlierPayment == null
+        else -> false
     }
+
+private const val HTTP_UNPROCESSABLE_ENTITY = 422
 
 /**
  * The wire body for a transaction, without `paymentMethod`, which the writer adds.
@@ -548,20 +604,25 @@ private fun isNotPermitted(response: PayabliResponse): Boolean =
  * Maps the two refusals specific to a read. Any other failure goes to the shared status mapping.
  *
  * @param response the answered request.
- * @return the refusal, or null when the response is neither.
+ * @return the refusal, carrying the response's status and code, or null when the response is neither.
  */
-private fun readRefusal(response: PayabliResponse): PayabliGenericException? =
-    when {
-        isNotPermitted(response) ->
-            PayabliGenericException(PayabliErrorType.PERMISSION_DENIED, PayabliErrorType.PERMISSION_DENIED.message)
-        response.statusCode == HttpURLConnection.HTTP_BAD_REQUEST &&
-            legacyCode(response) == LegacyRefusal.NOT_VISIBLE ->
-            PayabliGenericException(
-                PayabliErrorType.TRANSACTION_NOT_FOUND,
-                PayabliErrorType.TRANSACTION_NOT_FOUND.message,
-            )
-        else -> null
-    }
+private fun readRefusal(response: PayabliResponse): PayabliGenericException? {
+    val type =
+        when {
+            isNotPermitted(response) -> PayabliErrorType.PERMISSION_DENIED
+            response.statusCode == HttpURLConnection.HTTP_BAD_REQUEST &&
+                legacyCode(response) == LegacyRefusal.NOT_VISIBLE -> PayabliErrorType.TRANSACTION_NOT_FOUND
+            else -> return null
+        }
+    return PayabliGenericException(
+        type,
+        type.message,
+        null,
+        null,
+        response.statusCode,
+        AnswerFields.of(response.bodyAsText()).code ?: legacyCode(response)?.toString(),
+    )
+}
 
 /**
  * Only the flags that were set: an absent flag and a false one are different statements to the service.

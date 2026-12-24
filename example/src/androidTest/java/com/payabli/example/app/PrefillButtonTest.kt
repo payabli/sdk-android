@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.payabli.example.app.demo.ui.nav.PayabliDemoNavHost
@@ -20,7 +21,6 @@ import com.payabli.example.app.demo.ui.nav.TopLevelDestination
 import com.payabli.example.app.demo.ui.theme.PayabliDemoTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -98,9 +98,7 @@ class PrefillButtonTest {
         assertFilledWith("First name", identity.firstName)
         assertFilledWith("Last name", identity.lastName)
         assertFilledWith("Billing email", identity.billingEmail)
-        // Obscured as it is typed, so what it holds is not readable off the screen and only that it holds
-        // something can be asserted.
-        assertFilled("CVV")
+        assertFilledWith("CVV", "999")
     }
 
     @Test
@@ -118,7 +116,7 @@ class PrefillButtonTest {
         assertFilledWith("First name", identity.firstName)
         assertFilledWith("Last name", identity.lastName)
         assertFilledWith("Billing email", identity.billingEmail)
-        assertFilled("Account number")
+        assertFilledWith("Account number", "1234567890")
     }
 
     @Test
@@ -137,12 +135,8 @@ class PrefillButtonTest {
     @Test
     fun theSheetCarriesItsOwnButtonAndFillingFromItFillsTheSheetsBoxes() {
         // The screen's button is behind the sheet and cannot be reached, so without one here a sheet demo has
-        // no prefill at all.
-        //
-        // Only the sheet's boxes are asserted on. The form behind shows the same values, because both are
-        // mounted on the one flow this screen holds and the values are the flow's: `PayabliPayInForm` says so
-        // in as many words. So there is one draft, and which form the fill was aimed at is not a difference
-        // this screen can show.
+        // no prefill at all. The screen's form leaves while the sheet is open, as a flow is drawn by one form
+        // at a time, so the boxes filled are the sheet's.
         openTheForm()
         compose.onNodeWithText("Open as a sheet instead").performScrollTo().performClick()
         compose.waitUntil(timeoutMillis = APPEARS_WITHIN_MILLIS) {
@@ -153,6 +147,32 @@ class PrefillButtonTest {
         compose.waitForIdle()
 
         compose.onNode(hasText(GROUPED_PAN) and hasAnyAncestor(isDialog())).assertExists()
+    }
+
+    @Test
+    fun bankDetailsEnteredInlineAreStillThereInTheSheetAndBackInline() {
+        // The inline form and the sheet are two forms over one flow, and each opens on its own method.
+        openTheForm()
+        chooseTheBankAccount()
+        prefill()
+        val holder = container.sampleIdentity.holderName
+
+        compose.onNodeWithText("Open as a sheet instead").performScrollTo().performClick()
+        compose.waitUntil(timeoutMillis = APPEARS_WITHIN_MILLIS) {
+            compose
+                .onAllNodes(
+                    hasText("ACH Information") and hasAnyAncestor(isDialog()),
+                ).fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertFilledWith("Account holder", holder)
+
+        Espresso.pressBack()
+        compose.waitUntil(timeoutMillis = APPEARS_WITHIN_MILLIS) {
+            compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty()
+        }
+        awaitExists("ACH Information")
+        assertFilledWith("Account holder", holder)
     }
 
     private fun openTheForm() {
@@ -184,7 +204,7 @@ class PrefillButtonTest {
         awaitExists("ACH Information")
     }
 
-    /** What a box holds, read off the field rather than off the screen, so an obscured one still answers. */
+    /** What a box holds, read off the field rather than off the screen. */
     private fun typedInto(label: String): String {
         val node = compose.onNode(hasSetTextAction() and hasText(label)).fetchSemanticsNode()
         // Two properties, because which one carries a text field's value has changed across Compose versions
@@ -193,8 +213,6 @@ class PrefillButtonTest {
             ?: node.config.getOrNull(SemanticsProperties.EditableText)?.text
             ?: error("$label carries neither InputText nor EditableText, so nothing here reads its value")
     }
-
-    private fun assertFilled(label: String) = assertTrue("the prefill left $label empty", typedInto(label).isNotBlank())
 
     private fun assertFilledWith(
         label: String,

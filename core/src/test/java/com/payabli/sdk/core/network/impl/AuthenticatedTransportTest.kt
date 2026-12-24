@@ -19,6 +19,7 @@ import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliSendMark
 import com.payabli.sdk.core.network.PayabliTransport
 import com.payabli.sdk.core.network.PayabliV2Envelope
+import com.payabli.sdk.core.network.PaymentAnswerCode
 import com.payabli.sdk.core.network.Retry
 import com.payabli.sdk.core.network.RetryPolicy
 import com.payabli.sdk.testutils.logging.RecordingSdkLogger
@@ -62,6 +63,8 @@ private const val WIDENED = 419
 /** Distinctive so a log assertion can tell a resolved path apart from the route template. */
 private const val ID_SENTINEL = "PAY-9f3c1d-SENTINEL"
 private const val ROUTE = "/api/pay/{id}"
+private const val DECLINED_BODY = """{"code":"D0101","reason":"Declined"}"""
+private const val OPEN_BODY = """{"code":"OPEN"}"""
 private const val BODY_SENTINEL = """{"amount":"1.00","pan":"SENTINEL-NEVER-LOG"}"""
 
 /**
@@ -140,6 +143,15 @@ class AuthenticatedTransportTest {
             path = "/api/pay/$ID_SENTINEL",
             route = ROUTE,
             isCallerRefusal = isCallerRefusal,
+        )
+
+    /** A payment-shaped request that reads a 401 carrying [OPEN_BODY] as an open outcome, and no other answer. */
+    private fun openOutcomeRequest(): PayabliRequest =
+        PayabliRequest(
+            method = HttpMethod.POST,
+            path = "/api/pay/$ID_SENTINEL",
+            route = ROUTE,
+            isOpenOutcome = { it.statusCode == UNAUTHORIZED && it.bodyAsText() == OPEN_BODY },
         )
 
     /**
@@ -312,6 +324,40 @@ class AuthenticatedTransportTest {
 
                 assertEquals(PayabliErrorType.TOKEN_EXPIRED, failure.type)
                 assertEquals("retry once, so two attempts and no more", 2, server.recorded.size)
+            }
+        }
+
+    @Test
+    fun `a second 401 reports the status and code it was answered with`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(
+                    UNAUTHORIZED to """{"responseCode":9001}""",
+                    UNAUTHORIZED to """{"responseCode":9002}""",
+                )
+                val auth = testAuth(tokenProvider = { REFRESHED })
+
+                val failure = failureFrom { stack(server, auth).execute(ping()) }
+
+                assertEquals(PayabliErrorType.TOKEN_EXPIRED, failure.type)
+                assertEquals(401, failure.httpStatus)
+                assertEquals("9002", failure.rawCode)
+            }
+        }
+
+    @Test
+    fun `a refresh refused by the finished session carries no other request's answer`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to """{"responseCode":9001}""")
+                val auth = testAuth(tokenProvider = { REFRESHED })
+                failureFrom { stack(server, auth).execute(ping()) }
+
+                val later = runCatching { auth.invalidateAndRefresh(REFRESHED) }.exceptionOrNull() as? PayabliException
+
+                assertEquals(PayabliErrorType.TOKEN_EXPIRED, later?.type)
+                assertNull(later?.httpStatus)
+                assertNull(later?.rawCode)
             }
         }
 
@@ -777,6 +823,84 @@ class AuthenticatedTransportTest {
                 }
 
                 assertFalse(mark.mayHaveLeft)
+            }
+        }
+
+    @Test
+    fun `a 401 carrying a D code is sent once and refreshes nothing`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to DECLINED_BODY, OK to "{}")
+                val refreshes = AtomicInteger()
+                val auth = authWithCountingRefresh(refreshes)
+                val request =
+                    callerRefusalRequest(
+                        HttpMethod.POST,
+                        isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                    )
+
+                val answer = stack(server, auth).execute(request)
+
+                assertEquals(DECLINED_BODY, answer.bodyAsText())
+                assertEquals("no replay", 1, server.recorded.size)
+                assertEquals("no refresh", 0, refreshes.get())
+                assertNull("the session is untouched", auth.terminalFailure)
+            }
+        }
+
+    /** A 401 the route reads as an open outcome was written after the service acted, so it may have taken effect. */
+    @Test
+    fun `a 401 the route reads as an open outcome keeps the send mark and is not recovered`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to OPEN_BODY)
+                val refreshes = AtomicInteger()
+                val auth = authWithCountingRefresh(refreshes)
+                val mark = PayabliSendMark()
+
+                val answer = withContext(mark) { stack(server, auth).execute(openOutcomeRequest()) }
+
+                assertEquals(UNAUTHORIZED, answer.statusCode)
+                assertEquals(OPEN_BODY, answer.bodyAsText())
+                assertTrue("the send may have taken effect", mark.mayHaveLeft)
+                assertEquals("no replay", 1, server.recorded.size)
+                assertEquals("no refresh", 0, refreshes.get())
+                assertNull("the session is untouched", auth.terminalFailure)
+            }
+        }
+
+    /** The same answer on the replay keeps the mark the replay raised, and ends nothing. */
+    @Test
+    fun `an open outcome on the replay keeps the send mark and leaves the session running`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to "", UNAUTHORIZED to OPEN_BODY)
+                val refreshes = AtomicInteger()
+                val auth = authWithCountingRefresh(refreshes)
+                val mark = PayabliSendMark()
+
+                val answer = withContext(mark) { stack(server, auth).execute(openOutcomeRequest()) }
+
+                assertEquals(OPEN_BODY, answer.bodyAsText())
+                assertTrue("the replay may have taken effect", mark.mayHaveLeft)
+                assertEquals("one replay", 2, server.recorded.size)
+                assertEquals("the first 401 alone was refreshed", 1, refreshes.get())
+                assertNull("the session is untouched", auth.terminalFailure)
+            }
+        }
+
+    /** The declaration reads each answer: a 401 it does not name is the credential's, and recovers. */
+    @Test
+    fun `a 401 the open-outcome declaration does not name still recovers`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            LoopbackServer().use { server ->
+                server.respondInOrder(UNAUTHORIZED to "", OK to "{}")
+                val refreshes = AtomicInteger()
+
+                val answer = stack(server, authWithCountingRefresh(refreshes)).execute(openOutcomeRequest())
+
+                assertEquals(OK, answer.statusCode)
+                assertEquals(1, refreshes.get())
             }
         }
 
@@ -1308,10 +1432,11 @@ class AuthenticatedTransportTest {
         runTest(timeout = TEST_TIMEOUT) {
             val base = UnauthorizedUntilReplayed()
             val calls = AtomicInteger()
+            val auth = authWithCountingRefresh(calls)
             val subject =
                 AuthenticatedTransport(
                     base = base,
-                    auth = authWithCountingRefresh(calls),
+                    auth = auth,
                     recovery = AuthRecoveryPolicy(),
                     logger = DefaultSdkLogger(LogCategory.NETWORK, sink),
                 )
@@ -1321,6 +1446,7 @@ class AuthenticatedTransportTest {
             assertEquals("the rejection arrives as it came", UNAUTHORIZED, response.statusCode)
             assertEquals("no refresh", 0, calls.get())
             assertEquals("no replay", 1, base.sends.size)
+            assertNull("the session is not finished", auth.terminalFailure)
         }
 
     /** An expired credential is refreshed first, and the refusal only arrives on the replay. */

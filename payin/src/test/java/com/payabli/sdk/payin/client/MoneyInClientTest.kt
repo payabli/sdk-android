@@ -1,7 +1,9 @@
 package com.payabli.sdk.payin.client
 
 import com.payabli.sdk.core.model.PayabliErrorType
+import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliValidationException
+import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.payin.model.ExpiryValue
 import com.payabli.sdk.payin.model.PayInAuthorizedRequest
 import com.payabli.sdk.payin.model.PayInCustomerData
@@ -125,6 +127,28 @@ class MoneyInClientTest {
             assertTrue(body, body.contains(""""achHolder":"Integration Test""""))
             // The default is sent, so the request states which authorization applies.
             assertTrue(body, body.contains(""""achCode":"WEB""""))
+        }
+
+    @Test
+    fun `a fee and a surcharge that reach the total are sent, for the service to decide`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering(approved)
+            val request =
+                PayInRequest(
+                    paymentMethod = PayInPaymentMethod.Card(testCard()),
+                    options =
+                        PayInTransactionOptions(
+                            paymentDetails = testDetails("1.00", fee = "0.50", surcharge = "0.50"),
+                        ),
+                )
+
+            val refused = refusal { MoneyInClient(transport, RecordingSdkLogger()).capture("merchant-entry", request) }
+
+            assertNull("refused on the device: ${refused?.message}", refused)
+            val body = transport.bodyText()
+            assertTrue(body, body.contains(""""totalAmount":1.00"""))
+            assertTrue(body, body.contains(""""serviceFee":0.50"""))
+            assertTrue(body, body.contains(""""surchargeFee":0.50"""))
         }
 
     private suspend fun refusal(block: suspend () -> Unit): PayInException.InvalidInput? =
@@ -568,6 +592,138 @@ class MoneyInClientTest {
         }
 
     @Test
+    fun `a refusal of the payer is a decline on every route, carrying the status and code it was answered with`() =
+        runTest(timeout = timeout) {
+            listOf("E9005", "E9051").forEach { code ->
+                listOf(400, 401, 403).forEach { status ->
+                    routes.forEach { (name, call) ->
+                        val body = """{"code":"$code","reason":"Blocked","data":{"paymentTransId":null}}"""
+                        val failure = failureOf(body, status, call) as? PayInException.Refused
+
+                        assertEquals("$name $code $status", PayabliErrorType.PAYMENT_DECLINED, failure?.type)
+                        assertEquals("$name $code $status", status, failure?.httpStatus)
+                        assertEquals("$name $code $status", code, failure?.rawCode)
+                        assertEquals("$name $code $status", "Blocked", failure?.failure?.reason)
+                    }
+                }
+            }
+        }
+
+    @Test
+    fun `a D code is a decline on every route at every status, naming the transaction`() =
+        runTest(timeout = timeout) {
+            val body = """{"code":"D0101","reason":"Declined","data":{"paymentTransId":"101-dcl"}}"""
+            listOf(200, 400, 401, 402, 409, 422, 500).forEach { status ->
+                routes.forEach { (name, call) ->
+                    val failure = failureOf(body, status, call) as? PayInException.Refused
+
+                    assertEquals("$name $status", PayabliErrorType.PAYMENT_DECLINED, failure?.type)
+                    assertEquals("$name $status", status, failure?.httpStatus)
+                    assertEquals("$name $status", "D0101", failure?.rawCode)
+                    assertEquals("$name $status", "101-dcl", failure?.failure?.paymentTransId)
+                }
+            }
+        }
+
+    @Test
+    fun `a 402 is a decline on every route, a D code or not, naming the transaction`() =
+        runTest(timeout = timeout) {
+            val answers =
+                mapOf(
+                    "D0101" to """{"code":"D0101","reason":"Declined","data":{"paymentTransId":"101-dcl"}}""",
+                    "E1001" to """{"code":"E1001","reason":"Declined","data":{"paymentTransId":"101-dcl"}}""",
+                    "5017" to """{"responseCode":5017,"data":{"paymentTransId":"101-dcl"}}""",
+                    null to "",
+                )
+            answers.forEach { (code, body) ->
+                routes.forEach { (name, call) ->
+                    val failure = failureOf(body, 402, call) as? PayInException.Refused
+
+                    assertEquals("$name $code", PayabliErrorType.PAYMENT_DECLINED, failure?.type)
+                    assertEquals("$name $code", 402, failure?.httpStatus)
+                    assertEquals("$name $code", code, failure?.rawCode)
+                    assertEquals("$name $code", code?.let { "101-dcl" }, failure?.failure?.paymentTransId)
+                }
+            }
+        }
+
+    @Test
+    fun `a 402 carrying a code that leaves the outcome open stays open on every route`() =
+        runTest(timeout = timeout) {
+            mapOf(
+                PROCESSOR_TIMEOUT to PayabliErrorType.UNKNOWN,
+                PROCESSOR_UNRECOGNISED to PayabliErrorType.SERVER_ERROR,
+            ).forEach { (body, type) ->
+                routes.forEach { (name, call) ->
+                    val failure = failureOf(body, 402, call) as? PayInException.ServiceError
+
+                    assertEquals("$name $type", type, failure?.type)
+                }
+            }
+        }
+
+    @Test
+    fun `every money route declares a 401 payer refusal as its caller's refusal, and no other 401`() =
+        runTest(timeout = timeout) {
+            routes.forEach { (name, call) ->
+                val transport = FakePayInTransport.answering(approved)
+                MoneyInClient(transport, RecordingSdkLogger()).call()
+                val isCallerRefusal = transport.request!!.isCallerRefusal
+
+                listOf("D0101", "E9005", "E9051").forEach { code ->
+                    assertTrue("$name $code", isCallerRefusal(response(401, """{"code":"$code"}""")))
+                    assertFalse("$name $code on 400", isCallerRefusal(response(400, """{"code":"$code"}""")))
+                }
+                assertFalse("$name: a 401 with no body is the credential's", isCallerRefusal(response(401, "")))
+                assertFalse("$name: another code", isCallerRefusal(response(401, """{"code":"E9001"}""")))
+            }
+        }
+
+    @Test
+    fun `every money route declares a 401 open-outcome code as an open outcome, and no other 401`() =
+        runTest(timeout = timeout) {
+            routes.forEach { (name, call) ->
+                val transport = FakePayInTransport.answering(approved)
+                MoneyInClient(transport, RecordingSdkLogger()).call()
+                val isOpenOutcome = transport.request!!.isOpenOutcome
+
+                listOf("E9060", "E9999").forEach { code ->
+                    assertTrue("$name $code", isOpenOutcome(response(401, """{"code":"$code"}""")))
+                    assertFalse("$name $code on 400", isOpenOutcome(response(400, """{"code":"$code"}""")))
+                }
+                assertFalse("$name: a 401 with no body is the credential's", isOpenOutcome(response(401, "")))
+                assertFalse(
+                    "$name: a refusal of the payer is not an open outcome",
+                    isOpenOutcome(response(401, """{"code":"E9005"}""")),
+                )
+                assertFalse("$name: another code", isOpenOutcome(response(401, """{"code":"E9001"}""")))
+            }
+        }
+
+    @Test
+    fun `a 401 carrying a code that leaves the outcome open lands open on every route, naming the transaction`() =
+        runTest(timeout = timeout) {
+            mapOf(
+                PROCESSOR_TIMEOUT to (PayabliErrorType.UNKNOWN to "101-tmo"),
+                PROCESSOR_UNRECOGNISED to (PayabliErrorType.SERVER_ERROR to "101-unk"),
+            ).forEach { (body, expected) ->
+                val (type, transId) = expected
+                routes.forEach { (name, call) ->
+                    val failure = failureOf(body, 401, call) as? PayInException.ServiceError
+
+                    assertEquals("$name $type", type, failure?.type)
+                    assertEquals("$name $type", 401, failure?.failure?.httpStatus)
+                    assertEquals("$name $type", transId, failure?.failure?.paymentTransId)
+                }
+            }
+        }
+
+    private fun response(
+        status: Int,
+        body: String,
+    ) = PayabliResponse(status, emptyMap(), body.toByteArray(Charsets.UTF_8))
+
+    @Test
     fun `any other code on a 400 is still the field refusal the status says`() =
         runTest(timeout = timeout) {
             val body = """{"code":"E9001","reason":"Bad entry","data":{"paymentTransId":"101-abc"}}"""
@@ -638,6 +794,16 @@ class MoneyInClientTest {
         }
 
     @Test
+    fun `a repeated key reports the 409 it was answered with and no code`() =
+        runTest(timeout = timeout) {
+            val failure = failureOf("Duplicated idempotencyKey", 409) as? PayabliException
+
+            assertTrue("$failure", failure is PayInKeyRefusal)
+            assertEquals(409, failure?.httpStatus)
+            assertNull(failure?.rawCode)
+        }
+
+    @Test
     fun `an answer that cannot be read still names its transaction`() =
         runTest(timeout = timeout) {
             // A malformed sibling field fails the envelope, and must not take the identifier with it.
@@ -689,6 +855,20 @@ class MoneyInClientTest {
         }
 
     @Test
+    fun `an answer that will not decode reports its status and no code`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering("<html>502</html>", statusCode = 202)
+
+            val failure: PayabliException? =
+                runCatching { MoneyInClient(transport, RecordingSdkLogger()).capture("e", cardRequest()) }
+                    .exceptionOrNull() as? PayabliException
+
+            assertTrue("$failure", failure is PayInException.Undecodable)
+            assertEquals(202, failure?.httpStatus)
+            assertNull(failure?.rawCode)
+        }
+
+    @Test
     fun `a 401 reaches the caller as an expired token, whatever the body says`() =
         runTest(timeout = timeout) {
             // Behind a session this never runs: the authenticated transport consumes a 401, refreshes, replays,
@@ -721,9 +901,54 @@ class MoneyInClientTest {
             }
         }
 
-    /** Any JSON object passed the idempotency check, so it keeps the conflict's own mapping in any spelling. */
+    /**
+     * A JSON 409 that names no earlier payment is the key refused too, and so is a 422, which answers a key resent
+     * under a different request.
+     */
     @Test
-    fun `a 409 carrying a JSON object stays a conflict`() =
+    fun `a 409 naming no earlier payment, and any 422, is the key refused`() =
+        runTest(timeout = timeout) {
+            val bodies =
+                listOf(
+                    409 to """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}""",
+                    409 to "{}",
+                    409 to """{"isSuccess":false,"responseData":{"referenceId":"   "}}""",
+                    409 to """{"isSuccess":false,"responseData":{"referenceId":101}}""",
+                    409 to """{"isSuccess":false,"responseData":"101-first"}""",
+                    // The earlier payment is named under `responseData.referenceId` and nowhere else.
+                    409 to """{"code":"E0409","data":{"paymentTransId":"101-first"}}""",
+                    422 to """{"code":"IDEMPOTENCY_KEY_REUSED","reason":"Different request"}""",
+                    422 to "",
+                )
+            for ((status, body) in bodies) {
+                val transport = FakePayInTransport.answering(body, statusCode = status)
+
+                val failure =
+                    runCatching { MoneyInClient(transport, RecordingSdkLogger()).capture("e", cardRequest()) }
+                        .exceptionOrNull()
+
+                assertTrue("$status $body: $failure", failure is PayInKeyRefusal)
+                assertEquals("$status $body", status, (failure as PayabliException).httpStatus)
+            }
+        }
+
+    @Test
+    fun `a refused key carries the answer a new key would have been given`() =
+        runTest(timeout = timeout) {
+            val inProgress = failureOf("""{"code":"IDEMPOTENCY_IN_PROGRESS"}""", 409) as PayInKeyRefusal
+            val reused = failureOf("""{"code":"IDEMPOTENCY_KEY_REUSED"}""", 422) as PayInKeyRefusal
+            val named = failureOf("""{"code":"E0409","data":{"paymentTransId":"101-first"}}""", 409) as PayInKeyRefusal
+
+            assertEquals(PayabliErrorType.CONFLICT, inProgress.answer.type)
+            assertEquals("IDEMPOTENCY_IN_PROGRESS", inProgress.answer.rawCode)
+            assertEquals(PayabliErrorType.UNKNOWN, reused.answer.type)
+            assertEquals(422, reused.answer.httpStatus)
+            assertEquals("101-first", (named.answer as? PayInException.ServiceError)?.failure?.paymentTransId)
+        }
+
+    /** A body naming the earlier payment is the duplicate-payment refusal, whatever its other fields are called. */
+    @Test
+    fun `a 409 naming the earlier payment stays a conflict`() =
         runTest(timeout = timeout) {
             for (field in listOf("isSuccess", "IsSuccess", "issuccess", "message")) {
                 val duplicate =
@@ -737,6 +962,33 @@ class MoneyInClientTest {
                 assertFalse("$field: $failure", failure is PayInKeyRefusal)
                 assertEquals(PayabliErrorType.CONFLICT, (failure as com.payabli.sdk.core.model.PayabliException).type)
             }
+        }
+
+    @Test
+    fun `a 409 naming a transaction keeps the older body's code beside it`() =
+        runTest(timeout = timeout) {
+            val duplicate = """{"isSuccess":false,"responseCode":9005,"responseData":{"referenceId":"101-first"}}"""
+            val transport = FakePayInTransport.answering(duplicate, statusCode = 409)
+
+            val failure =
+                runCatching { MoneyInClient(transport, RecordingSdkLogger()).capture("e", cardRequest()) }
+                    .exceptionOrNull() as? com.payabli.sdk.core.model.PayabliException
+
+            assertTrue("$failure", failure is PayInException.ServiceError)
+            assertEquals("101-first", (failure as PayInException.ServiceError).failure.paymentTransId)
+            assertEquals(409, failure.httpStatus)
+            assertEquals("9005", failure.rawCode)
+        }
+
+    @Test
+    fun `a 5xx naming a transaction keeps its code when another field will not decode`() =
+        runTest(timeout = timeout) {
+            val body = """{"code":"E0001","title":{},"data":{"paymentTransId":"101-abc"}}"""
+
+            val failure = failureOf(body, 503) as? PayInException.ServiceError
+
+            assertEquals("101-abc", failure?.failure?.paymentTransId)
+            assertEquals("E0001", failure?.rawCode)
         }
 
     @Test
@@ -829,8 +1081,8 @@ class MoneyInClientTest {
     @Test
     fun `a refusal's reason is not logged either`() =
         runTest(timeout = timeout) {
-            // A refusal message can quote what was submitted, so the reason is displayable and never
-            // loggable.
+            // A refusal message can quote what was submitted, so the reason is neither shown nor
+            // logged.
             val echoing = "Card 4111111111111111 was refused"
             val declined = """{"code":"D0001","reason":"$echoing"}"""
             val logger = RecordingSdkLogger()

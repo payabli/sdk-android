@@ -45,7 +45,6 @@ token in memory while the session runs.
 | `minSdk` | 23. Tap to Pay needs 31, and so does `com.payabli:sdk-android`, which includes it |
 | `compileSdk` | 31 or higher. The card-not-present form's Compose dependencies require a higher `compileSdk` of their own, and Gradle names it if yours is lower |
 | Tap to Pay | Android 12 on a 64-bit phone with NFC. See the [Tap to Pay guide](taptopay/README.md#requirements) |
-| Building from source | JDK 17 or newer to run Gradle. The build runs on JDK 21 and downloads it when it isn't installed. |
 
 ## Installation
 
@@ -172,6 +171,11 @@ Each operation needs its own permission on those credentials:
 | Activate a phone with its code | `pos_create` |
 | Take a Tap to Pay payment | `inboundpayments_create` |
 | Register an authorized app through the API | `pos_create` |
+| List authorized apps through the API | `pos_read` |
+
+Your backend's credentials need every permission your app uses, because the token they mint can only carry
+permissions the credentials have. Mint the token your app receives with only the permissions it needs. Never
+give it `pos_read` or a `device_` permission.
 
 ### Build your token endpoint
 
@@ -301,6 +305,21 @@ Two kinds of 1002 leave the session usable:
 reinstalls; a factory reset gives it a new one, and on Android 8.0 and later so does a new app signing key. It
 is `null` when the platform gives no device identifier.
 
+### Diagnostic logs
+
+The SDK writes no logs until your app calls `PayabliSession.setLogLevel(level)`, which you can call before
+`PayabliSession.initialize`. The one exception is a debuggable build: there the SDK logs at `LogLevel.DEBUG` once
+your app calls `initialize`, without calling `setLogLevel`. A level your app sets always wins, whether it's set
+before or after `initialize`.
+
+Turn logging on only in your app's own debug build. Records go to logcat under six tags: `PayabliCore`,
+`PayabliAuth`, `PayabliNetwork`, `PayabliTokenization`, `PayabliTapToPay` and `PayabliTelemetry`. The SDK writes
+a record only when the tag's platform log level allows it, which by default is info and above. To see debug
+records, also lower the level of each tag you want, for example `adb shell setprop log.tag.PayabliNetwork DEBUG`.
+`LogLevel.NONE` turns the SDK's logs off. It doesn't turn off telemetry, the events described under
+[Privacy and data collection](#privacy-and-data-collection). The log level doesn't apply to the libraries the SDK
+uses, such as Google Play Integrity, which log under their own tags.
+
 ## Take a payment
 
 ### Card-not-present
@@ -308,12 +327,12 @@ is `null` when the platform gives no device identifier.
 `PayabliPayIn` runs on the session `initialize` returned. Show its form, or call it from your own UI:
 
 ```kotlin
+import com.payabli.sdk.payin.PayInFormSuccess
 import com.payabli.sdk.payin.PayabliPayIn
 import com.payabli.sdk.payin.PayabliPayInForm
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.model.PayInPaymentDetails
 import com.payabli.sdk.payin.model.PayInTransactionOptions
-import com.payabli.sdk.payin.payment.PayInSubmissionState
 import com.payabli.sdk.payin.payment.PayabliPayInOperation
 import java.math.BigDecimal
 
@@ -328,11 +347,11 @@ PayabliPayInForm(
     configuration = PayInFormConfiguration(),
     onCompleted = { succeeded ->
         when (succeeded) { // store the ID; don't log it
-            is PayInSubmissionState.Succeeded.Payment -> order.paymentTransId = succeeded.result.transaction?.paymentTransId
-            is PayInSubmissionState.Succeeded.Method -> order.storedMethodId = succeeded.storedMethod.storedMethodId
+            is PayInFormSuccess.Payment -> order.paymentTransId = succeeded.result.transaction?.paymentTransId
+            is PayInFormSuccess.Method -> order.storedMethodId = succeeded.storedMethod.storedMethodId
         }
     },
-    onFailed = { failed -> /* failed.cause says why; see Handle the outcome */ },
+    onFailed = { error -> /* error.type says why it failed; see Handle the outcome */ },
     onMethodChanged = { },
 )
 ```
@@ -379,8 +398,11 @@ When the outcome is unknown, look the transaction up before you charge again. On
 `readTransaction(transId)` and check its `status`. From your backend, use
 [`GET /api/MoneyIn/details/{transId}`](https://docs.payabli.com/developers/api-reference/moneyin/get-details-for-a-processed-transaction).
 `PayInException.Unsettled` and `TapToPayException` carry the `paymentTransId` to
-look up when there is one. When there isn't, find the transaction in the Payabli portal before you charge
-again. On card-not-present, setting `orderId` on each request lets you find it by your own reference.
+look up when there is one. When there isn't one, on card-not-present, read the transaction back from your backend
+by the `orderId` you set on the request, with
+[`GET /api/Query/transactions/{entry}?orderId(eq)=<orderId>`](https://docs.payabli.com/developers/api-reference/query/get-list-of-transactions-for-an-entrypoint); on Tap
+to Pay, find it in the Payabli portal. Do this before you charge again, and after your app restarts mid-payment
+too: the SDK holds no key across a relaunch, so a retry there can charge twice.
 Store the transaction ID with your order every time you get one.
 
 If you then try the same payment again, say so: pass `attempt = PayabliAttempt.Retry`, in
@@ -403,6 +425,29 @@ retry that describes a different payment fails with `RETRY_NOT_SAME_PAYMENT` and
 Each guide lists its errors in full: [card-not-present](payin/README.md#outcomes-and-errors) and
 [Tap to Pay](taptopay/README.md#outcomes-and-errors).
 
+### What an error carries
+
+Every error the SDK reports is a `PayabliException`, whichever way you take the payment, and it carries three
+fields:
+
+- `type` says what to do. Switch on it.
+- `httpStatus` is the status of the response the error came from. It's absent when no response came, such as a
+  network failure or a check the SDK made before sending anything.
+- `rawCode` is Payabli's code for the condition, such as `D0329`, `E1001` or `9005`. It's absent when the service
+  named no condition, as on Tap to Pay setup and activation refusals, where `type` already says which one it was.
+
+Two declined card-not-present charges have the same `type` and the same `httpStatus`. Only `rawCode` tells them
+apart:
+
+```kotlin
+// One decline                      // Another decline
+e.type        // PAYMENT_DECLINED      PAYMENT_DECLINED
+e.httpStatus  // 402                   402
+e.rawCode     // "D0329"               "D0583"
+```
+
+Act on `type`. Log `httpStatus` and `rawCode`, and quote them when you contact support.
+
 ## Go live
 
 - A **production** entry point, and production OAuth2 credentials with the permissions in
@@ -411,6 +456,14 @@ Each guide lists its errors in full: [card-not-present](payin/README.md#outcomes
 - Your token endpoint deployed and authenticating its callers.
 - The checklists for what you use: [card-not-present](payin/README.md#go-live) and
   [Tap to Pay](taptopay/README.md#go-live).
+
+The SDK uses the platform trust store and offers no pinning. Your app may pin its own servers, but not
+Payabli's. A `<pin-set>` in your app's network security config (`res/xml/network_security_config.xml`)
+also applies to the SDK's connections, so do not add one for a Payabli host or for a parent domain that
+covers it. Payabli rotates its certificates without notice to apps, and a pin on them stops payments.
+
+If the device trusts a certificate authority that an attacker controls, such as a rogue enterprise root,
+the attacker could read or alter SDK traffic, including card and bank data.
 
 ## Reference
 
@@ -421,6 +474,7 @@ Each guide lists its errors in full: [card-not-present](payin/README.md#outcomes
 | [Card-not-present](payin/README.md) | The form, the direct API, stored methods, authorize and capture, void, configuration and styling |
 | [Tap to Pay](taptopay/README.md) | Phone and build requirements, enrollment, authorized apps, activation, states and errors |
 | [Sample app](example/README.md) and [token server](example-server/README.md) | Running both ways to pay against your sandbox paypoint |
+| [Other technologies](Documentation/OtherTechnologies.md) | Taking payments from a React Native or Flutter app through your own native module |
 | [Payabli developer documentation](https://docs.payabli.com) | The API, OAuth, test accounts and the portal |
 
 ### Language support
@@ -457,8 +511,7 @@ A value that's missing, blank or isn't printable ASCII is left out. The header c
 
 - **Depend on the latest version** as [Installation](#installation) describes. Each version and its notes are
   on the [Releases](https://github.com/payabli/sdk-android/releases) page.
-- **`main` holds the latest release.** Work toward the next release isn't published for integration; depend on a
-  released version.
+- **Depend on a tagged version, not a branch.** Branches carry unreleased work.
 - **When a stable version is released,** this section says so.
 
 ## Support

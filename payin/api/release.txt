@@ -1,15 +1,30 @@
 // Signature format: 4.0
 package com.payabli.sdk.payin {
 
+  public abstract sealed exhaustive class PayInFormSuccess {
+  }
+
+  public static final class PayInFormSuccess.Method extends com.payabli.sdk.payin.PayInFormSuccess {
+    ctor public PayInFormSuccess.Method(com.payabli.sdk.payin.model.PayInStoredMethod storedMethod);
+    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInStoredMethod getStoredMethod();
+    property public com.payabli.sdk.payin.model.PayInStoredMethod storedMethod;
+  }
+
+  public static final class PayInFormSuccess.Payment extends com.payabli.sdk.payin.PayInFormSuccess {
+    ctor public PayInFormSuccess.Payment(com.payabli.sdk.payin.model.PayInResult result);
+    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInResult getResult();
+    property public com.payabli.sdk.payin.model.PayInResult result;
+  }
+
   public abstract sealed nonexhaustive class PayabliPayIn {
     method @KotlinOnly public abstract suspend Object? authorize(com.payabli.sdk.payin.model.PayInRequest request, kotlin.coroutines.Continuation<? super kotlin.Result<com.payabli.sdk.payin.model.PayInResult>>);
     method @KotlinOnly public abstract suspend Object? capture(com.payabli.sdk.payin.model.PayInRequest request, kotlin.coroutines.Continuation<? super kotlin.Result<com.payabli.sdk.payin.model.PayInResult>>);
     method @KotlinOnly public abstract suspend Object? captureAuthorizedTransaction(com.payabli.sdk.payin.model.PayInAuthorizedRequest request, kotlin.coroutines.Continuation<? super kotlin.Result<com.payabli.sdk.payin.model.PayInResult>>);
-    method @InaccessibleFromKotlin public abstract kotlinx.coroutines.flow.StateFlow<com.payabli.sdk.payin.payment.PayInSubmissionState> getState();
+    method @InaccessibleFromKotlin public abstract kotlinx.coroutines.flow.StateFlow<java.lang.Boolean> isSubmitting();
     method @KotlinOnly public abstract suspend Object? readTransaction(String transId, kotlin.coroutines.Continuation<? super kotlin.Result<com.payabli.sdk.payin.model.PayInTransaction>>);
     method @KotlinOnly public abstract suspend Object? storeMethod(com.payabli.sdk.payin.model.PayInStoreRequest request, kotlin.coroutines.Continuation<? super kotlin.Result<com.payabli.sdk.payin.model.PayInStoredMethod>>);
     method @KotlinOnly public abstract suspend Object? voidTransaction(String transId, kotlin.coroutines.Continuation<? super kotlin.Result<com.payabli.sdk.payin.model.PayInResult>>);
-    property public abstract kotlinx.coroutines.flow.StateFlow<com.payabli.sdk.payin.payment.PayInSubmissionState> state;
+    property public abstract kotlinx.coroutines.flow.StateFlow<java.lang.Boolean> isSubmitting;
     field public static final com.payabli.sdk.payin.PayabliPayIn.Companion Companion;
   }
 
@@ -18,7 +33,7 @@ package com.payabli.sdk.payin {
   }
 
   public final class PayabliPayInFormKt {
-    method @KotlinOnly @androidx.compose.runtime.Composable public static void PayabliPayInForm(com.payabli.sdk.payin.PayabliPayIn payIn, com.payabli.sdk.payin.payment.PayabliPayInOperation operation, com.payabli.sdk.payin.form.PayInFormConfiguration configuration, optional androidx.compose.ui.Modifier modifier, optional com.payabli.sdk.payin.form.PayInFormLabels labels, optional com.payabli.sdk.payin.form.PayInFormStyle? style, kotlin.jvm.functions.Function1<com.payabli.sdk.payin.payment.PayInSubmissionState.Succeeded,kotlin.Unit> onCompleted, kotlin.jvm.functions.Function1<com.payabli.sdk.payin.payment.PayInSubmissionState.Failed,kotlin.Unit> onFailed, kotlin.jvm.functions.Function1<com.payabli.sdk.payin.form.PayInMethodType,kotlin.Unit> onMethodChanged);
+    method @KotlinOnly @androidx.compose.runtime.Composable public static void PayabliPayInForm(com.payabli.sdk.payin.PayabliPayIn payIn, com.payabli.sdk.payin.payment.PayabliPayInOperation operation, com.payabli.sdk.payin.form.PayInFormConfiguration configuration, optional androidx.compose.ui.Modifier modifier, optional com.payabli.sdk.payin.form.PayInFormLabels labels, optional com.payabli.sdk.payin.form.PayInFormStyle? style, kotlin.jvm.functions.Function1<com.payabli.sdk.payin.PayInFormSuccess,kotlin.Unit> onCompleted, kotlin.jvm.functions.Function1<com.payabli.sdk.core.model.PayabliException,kotlin.Unit> onFailed, kotlin.jvm.functions.Function1<com.payabli.sdk.payin.form.PayInMethodType,kotlin.Unit> onMethodChanged);
   }
 
 }
@@ -41,13 +56,15 @@ package com.payabli.sdk.payin.form {
     method public com.payabli.sdk.payin.form.CardBrand of(String digits);
   }
 
-  public final class ExpiryChoices {
-    method public int coerceMonth(int month, java.util.List<java.lang.Integer> available);
-    method public java.util.List<java.lang.Integer> months(com.payabli.sdk.payin.model.ExpiryValue today, int selectedYear);
-    method public java.util.List<java.lang.Integer> years(com.payabli.sdk.payin.model.ExpiryValue today);
-    property public static int YEARS_AHEAD;
-    field public static final com.payabli.sdk.payin.form.ExpiryChoices INSTANCE;
-    field public static final int YEARS_AHEAD = 20; // 0x14
+  public enum PayInCardBrandIconPlacement {
+    enum_constant public static final com.payabli.sdk.payin.form.PayInCardBrandIconPlacement Hidden;
+    enum_constant public static final com.payabli.sdk.payin.form.PayInCardBrandIconPlacement Leading;
+    enum_constant public static final com.payabli.sdk.payin.form.PayInCardBrandIconPlacement Trailing;
+  }
+
+  public enum PayInFailureMessagePlacement {
+    enum_constant public static final com.payabli.sdk.payin.form.PayInFailureMessagePlacement AboveSubmitButton;
+    enum_constant public static final com.payabli.sdk.payin.form.PayInFailureMessagePlacement Top;
   }
 
   public enum PayInField {
@@ -70,88 +87,11 @@ package com.payabli.sdk.payin.form {
     enum_constant public static final com.payabli.sdk.payin.form.PayInField CardSecurityCode;
     enum_constant public static final com.payabli.sdk.payin.form.PayInField CardholderName;
     enum_constant public static final com.payabli.sdk.payin.form.PayInField CustomerNumber;
-    enum_constant public static final com.payabli.sdk.payin.form.PayInField DeviceId;
     enum_constant public static final com.payabli.sdk.payin.form.PayInField FirstName;
     enum_constant public static final com.payabli.sdk.payin.form.PayInField LastName;
-    enum_constant public static final com.payabli.sdk.payin.form.PayInField MethodDescription;
     enum_constant public static final com.payabli.sdk.payin.form.PayInField RoutingNumber;
-    enum_constant public static final com.payabli.sdk.payin.form.PayInField SecCode;
     enum_constant public static final com.payabli.sdk.payin.form.PayInField ServiceFee;
     enum_constant public static final com.payabli.sdk.payin.form.PayInField SurchargeFee;
-  }
-
-  public sealed exhaustive interface PayInFieldError {
-  }
-
-  public static final class PayInFieldError.CardNumberNotValid implements com.payabli.sdk.payin.form.PayInFieldError {
-    field public static final com.payabli.sdk.payin.form.PayInFieldError.CardNumberNotValid INSTANCE;
-  }
-
-  public static final class PayInFieldError.DigitsOnly implements com.payabli.sdk.payin.form.PayInFieldError {
-    field public static final com.payabli.sdk.payin.form.PayInFieldError.DigitsOnly INSTANCE;
-  }
-
-  public static final class PayInFieldError.EmailNotValid implements com.payabli.sdk.payin.form.PayInFieldError {
-    field public static final com.payabli.sdk.payin.form.PayInFieldError.EmailNotValid INSTANCE;
-  }
-
-  public static final class PayInFieldError.ExpiryIncomplete implements com.payabli.sdk.payin.form.PayInFieldError {
-    field public static final com.payabli.sdk.payin.form.PayInFieldError.ExpiryIncomplete INSTANCE;
-  }
-
-  public static final class PayInFieldError.ExpiryPast implements com.payabli.sdk.payin.form.PayInFieldError {
-    field public static final com.payabli.sdk.payin.form.PayInFieldError.ExpiryPast INSTANCE;
-  }
-
-  public static final class PayInFieldError.LongerThan implements com.payabli.sdk.payin.form.PayInFieldError {
-    ctor public PayInFieldError.LongerThan(int maximum);
-    method public int component1();
-    method public com.payabli.sdk.payin.form.PayInFieldError.LongerThan copy(optional int maximum);
-    method @InaccessibleFromKotlin public int getMaximum();
-    property public int maximum;
-  }
-
-  public static final class PayInFieldError.NotAccepted implements com.payabli.sdk.payin.form.PayInFieldError {
-    field public static final com.payabli.sdk.payin.form.PayInFieldError.NotAccepted INSTANCE;
-  }
-
-  public static final class PayInFieldError.NotExactly implements com.payabli.sdk.payin.form.PayInFieldError {
-    ctor public PayInFieldError.NotExactly(int length);
-    method public int component1();
-    method public com.payabli.sdk.payin.form.PayInFieldError.NotExactly copy(optional int length);
-    method @InaccessibleFromKotlin public int getLength();
-    property public int length;
-  }
-
-  public static final class PayInFieldError.OutsideRange implements com.payabli.sdk.payin.form.PayInFieldError {
-    ctor public PayInFieldError.OutsideRange(int minimum, int maximum);
-    method public int component1();
-    method public int component2();
-    method public com.payabli.sdk.payin.form.PayInFieldError.OutsideRange copy(optional int minimum, optional int maximum);
-    method @InaccessibleFromKotlin public int getMaximum();
-    method @InaccessibleFromKotlin public int getMinimum();
-    property public int maximum;
-    property public int minimum;
-  }
-
-  public static final class PayInFieldError.RoutingNumberNotValid implements com.payabli.sdk.payin.form.PayInFieldError {
-    field public static final com.payabli.sdk.payin.form.PayInFieldError.RoutingNumberNotValid INSTANCE;
-  }
-
-  public static final class PayInFieldError.ShorterThan implements com.payabli.sdk.payin.form.PayInFieldError {
-    ctor public PayInFieldError.ShorterThan(int minimum);
-    method public int component1();
-    method public com.payabli.sdk.payin.form.PayInFieldError.ShorterThan copy(optional int minimum);
-    method @InaccessibleFromKotlin public int getMinimum();
-    property public int minimum;
-  }
-
-  public static final class PayInFieldError.TooManyCharacters implements com.payabli.sdk.payin.form.PayInFieldError {
-    ctor public PayInFieldError.TooManyCharacters(int maximum);
-    method public int component1();
-    method public com.payabli.sdk.payin.form.PayInFieldError.TooManyCharacters copy(optional int maximum);
-    method @InaccessibleFromKotlin public int getMaximum();
-    property public int maximum;
   }
 
   public enum PayInFieldInput {
@@ -163,52 +103,42 @@ package com.payabli.sdk.payin.form {
     enum_constant public static final com.payabli.sdk.payin.form.PayInFieldInput Text;
   }
 
-  public final class PayInFieldRules {
-    method public com.payabli.sdk.payin.form.PayInFieldError? error(com.payabli.sdk.payin.form.PayInField field, char[] value, optional com.payabli.sdk.payin.model.ExpiryValue? today);
-    method public com.payabli.sdk.payin.form.PayInFieldError? error(com.payabli.sdk.payin.form.PayInField field, String value, optional com.payabli.sdk.payin.model.ExpiryValue? today);
-    method public String filter(com.payabli.sdk.payin.form.PayInField field, String raw);
-    method public java.util.Set<com.payabli.sdk.payin.form.PayInField> instrumentFields(com.payabli.sdk.payin.form.PayInMethodType method);
-    method public boolean isDigitsOnly(com.payabli.sdk.payin.form.PayInField field);
-    method public Integer? maxLength(com.payabli.sdk.payin.form.PayInField field);
-    method public boolean missing(com.payabli.sdk.payin.form.PayInField field, String value);
-    method public boolean passesAbaChecksum(char[] digits);
-    method public boolean passesAbaChecksum(String digits);
-    method public boolean passesLuhn(char[] digits);
-    method public boolean passesLuhn(String digits);
-    field public static final com.payabli.sdk.payin.form.PayInFieldRules INSTANCE;
-  }
-
   @androidx.compose.runtime.Immutable public final class PayInFormConfiguration {
     ctor public PayInFormConfiguration();
-    ctor public PayInFormConfiguration(optional java.util.List<? extends com.payabli.sdk.payin.form.PayInMethodType> allowedMethods, optional com.payabli.sdk.payin.form.PayInMethodType defaultMethod, optional java.util.List<com.payabli.sdk.payin.form.PayInFormSection> cardSections, optional java.util.List<com.payabli.sdk.payin.form.PayInFormSection> bankSections, optional java.util.Set<? extends com.payabli.sdk.payin.form.PayInField> requiredFields, optional com.payabli.sdk.payin.form.PayInLabelLayout labelLayout, optional java.util.Set<? extends com.payabli.sdk.payin.form.PayInField> hiddenFieldLabels, optional com.payabli.sdk.payin.form.PayInFormatting formatting, optional boolean showsBaseAmount);
-    method public com.payabli.sdk.payin.form.PayInFormConfiguration copy(optional java.util.List<? extends com.payabli.sdk.payin.form.PayInMethodType> allowedMethods, optional com.payabli.sdk.payin.form.PayInMethodType defaultMethod, optional java.util.List<com.payabli.sdk.payin.form.PayInFormSection> cardSections, optional java.util.List<com.payabli.sdk.payin.form.PayInFormSection> bankSections, optional java.util.Set<? extends com.payabli.sdk.payin.form.PayInField> requiredFields, optional com.payabli.sdk.payin.form.PayInLabelLayout labelLayout, optional java.util.Set<? extends com.payabli.sdk.payin.form.PayInField> hiddenFieldLabels, optional com.payabli.sdk.payin.form.PayInFormatting formatting, optional boolean showsBaseAmount);
+    ctor public PayInFormConfiguration(optional java.util.List<? extends com.payabli.sdk.payin.form.PayInMethodType> allowedMethods, optional com.payabli.sdk.payin.form.PayInMethodType defaultMethod, optional java.util.List<com.payabli.sdk.payin.form.PayInFormSection> cardSections, optional java.util.List<com.payabli.sdk.payin.form.PayInFormSection> bankSections, optional java.util.Set<? extends com.payabli.sdk.payin.form.PayInField> requiredFields, optional com.payabli.sdk.payin.form.PayInLabelLayout labelLayout, optional java.util.Set<? extends com.payabli.sdk.payin.form.PayInField> hiddenFieldLabels, optional com.payabli.sdk.payin.form.PayInFormatting formatting, optional com.payabli.sdk.payin.form.PayInCardBrandIconPlacement cardBrandIconPlacement, optional com.payabli.sdk.payin.form.PayInFailureMessagePlacement failureMessagePlacement, optional boolean showsFailureMessage, optional com.payabli.sdk.payin.model.PayInAccountHolderType? accountHolderType);
+    method public com.payabli.sdk.payin.form.PayInFormConfiguration copy(optional java.util.List<? extends com.payabli.sdk.payin.form.PayInMethodType> allowedMethods, optional com.payabli.sdk.payin.form.PayInMethodType defaultMethod, optional java.util.List<com.payabli.sdk.payin.form.PayInFormSection> cardSections, optional java.util.List<com.payabli.sdk.payin.form.PayInFormSection> bankSections, optional java.util.Set<? extends com.payabli.sdk.payin.form.PayInField> requiredFields, optional com.payabli.sdk.payin.form.PayInLabelLayout labelLayout, optional java.util.Set<? extends com.payabli.sdk.payin.form.PayInField> hiddenFieldLabels, optional com.payabli.sdk.payin.form.PayInFormatting formatting, optional com.payabli.sdk.payin.form.PayInCardBrandIconPlacement cardBrandIconPlacement, optional com.payabli.sdk.payin.form.PayInFailureMessagePlacement failureMessagePlacement, optional boolean showsFailureMessage, optional com.payabli.sdk.payin.model.PayInAccountHolderType? accountHolderType);
+    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInAccountHolderType? getAccountHolderType();
     method @InaccessibleFromKotlin public java.util.List<com.payabli.sdk.payin.form.PayInMethodType> getAllowedMethods();
     method @InaccessibleFromKotlin public java.util.List<com.payabli.sdk.payin.form.PayInFormSection> getBankSections();
+    method @InaccessibleFromKotlin public com.payabli.sdk.payin.form.PayInCardBrandIconPlacement getCardBrandIconPlacement();
     method @InaccessibleFromKotlin public java.util.List<com.payabli.sdk.payin.form.PayInFormSection> getCardSections();
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.form.PayInMethodType getDefaultMethod();
+    method @InaccessibleFromKotlin public com.payabli.sdk.payin.form.PayInFailureMessagePlacement getFailureMessagePlacement();
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.form.PayInFormatting getFormatting();
     method @InaccessibleFromKotlin public java.util.Set<com.payabli.sdk.payin.form.PayInField> getHiddenFieldLabels();
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.form.PayInLabelLayout getLabelLayout();
     method @InaccessibleFromKotlin public java.util.List<com.payabli.sdk.payin.form.PayInMethodType> getMethodsOffered();
     method @InaccessibleFromKotlin public java.util.Set<com.payabli.sdk.payin.form.PayInField> getRequiredFields();
-    method @InaccessibleFromKotlin public boolean getShowsBaseAmount();
+    method @InaccessibleFromKotlin public boolean getShowsFailureMessage();
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.form.PayInMethodType getStartingMethod();
     method public java.util.List<com.payabli.sdk.payin.form.PayInField> inputFieldsFor(com.payabli.sdk.payin.form.PayInMethodType method);
     method public boolean isRequired(com.payabli.sdk.payin.form.PayInField field);
-    method public boolean masks(com.payabli.sdk.payin.form.PayInField field);
     method public java.util.List<com.payabli.sdk.payin.form.PayInFormSection> sectionsFor(com.payabli.sdk.payin.form.PayInMethodType method);
     method public boolean showsFloatingLabelFor(com.payabli.sdk.payin.form.PayInField field);
     method public boolean showsLabelFor(com.payabli.sdk.payin.form.PayInField field);
+    property public com.payabli.sdk.payin.model.PayInAccountHolderType? accountHolderType;
     property public java.util.List<com.payabli.sdk.payin.form.PayInMethodType> allowedMethods;
     property public java.util.List<com.payabli.sdk.payin.form.PayInFormSection> bankSections;
+    property public com.payabli.sdk.payin.form.PayInCardBrandIconPlacement cardBrandIconPlacement;
     property public java.util.List<com.payabli.sdk.payin.form.PayInFormSection> cardSections;
     property public com.payabli.sdk.payin.form.PayInMethodType defaultMethod;
+    property public com.payabli.sdk.payin.form.PayInFailureMessagePlacement failureMessagePlacement;
     property public com.payabli.sdk.payin.form.PayInFormatting formatting;
     property public java.util.Set<com.payabli.sdk.payin.form.PayInField> hiddenFieldLabels;
     property public com.payabli.sdk.payin.form.PayInLabelLayout labelLayout;
     property public java.util.List<com.payabli.sdk.payin.form.PayInMethodType> methodsOffered;
     property public java.util.Set<com.payabli.sdk.payin.form.PayInField> requiredFields;
-    property public boolean showsBaseAmount;
+    property public boolean showsFailureMessage;
     property public com.payabli.sdk.payin.form.PayInMethodType startingMethod;
     field public static final com.payabli.sdk.payin.form.PayInFormConfiguration.Companion Companion;
   }
@@ -220,18 +150,26 @@ package com.payabli.sdk.payin.form {
 
   @androidx.compose.runtime.Immutable public final class PayInFormLabels {
     ctor public PayInFormLabels();
-    ctor public PayInFormLabels(optional String? title, optional String? subtitle, optional String? submitButton, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldLabels, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldPlaceholders, optional String? total);
-    method public com.payabli.sdk.payin.form.PayInFormLabels copy(optional String? title, optional String? subtitle, optional String? submitButton, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldLabels, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldPlaceholders, optional String? total);
+    ctor public PayInFormLabels(optional String? title, optional String? subtitle, optional String? submitButton, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldLabels, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldPlaceholders, optional String? total, optional String? declinedMessage, optional String? retryLaterMessage, optional String? outcomeUnknownMessage, optional String? otherMessage);
+    method public com.payabli.sdk.payin.form.PayInFormLabels copy(optional String? title, optional String? subtitle, optional String? submitButton, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldLabels, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldPlaceholders, optional String? total, optional String? declinedMessage, optional String? retryLaterMessage, optional String? outcomeUnknownMessage, optional String? otherMessage);
+    method @InaccessibleFromKotlin public String? getDeclinedMessage();
     method @InaccessibleFromKotlin public java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> getFieldLabels();
     method @InaccessibleFromKotlin public java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> getFieldPlaceholders();
+    method @InaccessibleFromKotlin public String? getOtherMessage();
+    method @InaccessibleFromKotlin public String? getOutcomeUnknownMessage();
+    method @InaccessibleFromKotlin public String? getRetryLaterMessage();
     method @InaccessibleFromKotlin public String? getSubmitButton();
     method @InaccessibleFromKotlin public String? getSubtitle();
     method @InaccessibleFromKotlin public String? getTitle();
     method @InaccessibleFromKotlin public String? getTotal();
     method public String? labelFor(com.payabli.sdk.payin.form.PayInField field);
     method public String? placeholderFor(com.payabli.sdk.payin.form.PayInField field);
+    property public String? declinedMessage;
     property public java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldLabels;
     property public java.util.Map<com.payabli.sdk.payin.form.PayInField,java.lang.String> fieldPlaceholders;
+    property public String? otherMessage;
+    property public String? outcomeUnknownMessage;
+    property public String? retryLaterMessage;
     property public String? submitButton;
     property public String? subtitle;
     property public String? title;
@@ -359,17 +297,14 @@ package com.payabli.sdk.payin.form {
 
   @androidx.compose.runtime.Immutable public final class PayInFormatting {
     ctor public PayInFormatting();
-    ctor public PayInFormatting(optional boolean groupsCardNumber, optional String expirySeparator, optional boolean masksAccountNumber);
+    ctor public PayInFormatting(optional boolean groupsCardNumber, optional String expirySeparator);
     method public boolean component1();
     method public String component2();
-    method public boolean component3();
-    method public com.payabli.sdk.payin.form.PayInFormatting copy(optional boolean groupsCardNumber, optional String expirySeparator, optional boolean masksAccountNumber);
+    method public com.payabli.sdk.payin.form.PayInFormatting copy(optional boolean groupsCardNumber, optional String expirySeparator);
     method @InaccessibleFromKotlin public String getExpirySeparator();
     method @InaccessibleFromKotlin public boolean getGroupsCardNumber();
-    method @InaccessibleFromKotlin public boolean getMasksAccountNumber();
     property public String expirySeparator;
     property public boolean groupsCardNumber;
-    property public boolean masksAccountNumber;
   }
 
   public enum PayInLabelLayout {
@@ -390,11 +325,11 @@ package com.payabli.sdk.payin.form {
   }
 
   public final class PayInSummaryRows {
-    method public String formattedAmount(java.math.BigDecimal amount, String? currency);
+    method public String formattedAmount(java.math.BigDecimal amount, com.payabli.sdk.core.model.PayabliCurrency? currency);
     method public String labelText(com.payabli.sdk.payin.form.PayInField field, com.payabli.sdk.payin.form.PayInFormLabels labels, android.content.Context context);
-    method public java.math.BigDecimal? rowAmount(com.payabli.sdk.payin.form.PayInField field, com.payabli.sdk.payin.model.PayInPaymentDetails? details);
+    method public java.math.BigDecimal? rowAmount(com.payabli.sdk.payin.form.PayInField field, com.payabli.sdk.payin.model.PayInPaymentDetails? paymentDetails);
     method public String totalLabelText(com.payabli.sdk.payin.form.PayInFormLabels labels, android.content.Context context);
-    method public java.math.BigDecimal? totalRowAmount(com.payabli.sdk.payin.model.PayInPaymentDetails? details);
+    method public java.math.BigDecimal? totalRowAmount(com.payabli.sdk.payin.model.PayInPaymentDetails? paymentDetails);
     field public static final com.payabli.sdk.payin.form.PayInSummaryRows INSTANCE;
   }
 
@@ -435,27 +370,6 @@ package com.payabli.sdk.payin.form {
 
 package com.payabli.sdk.payin.model {
 
-  public final class ExpiryValue {
-    ctor public ExpiryValue(int month, int year);
-    method public int component1();
-    method public int component2();
-    method public com.payabli.sdk.payin.model.ExpiryValue copy(optional int month, optional int year);
-    method public String format(optional String separator);
-    method @InaccessibleFromKotlin public int getMonth();
-    method @InaccessibleFromKotlin public int getYear();
-    method public boolean isExpired(int currentYear, int currentMonth);
-    property public int month;
-    property public int year;
-    field public static final com.payabli.sdk.payin.model.ExpiryValue.Companion Companion;
-  }
-
-  public static final class ExpiryValue.Companion {
-    method @InaccessibleFromKotlin public kotlin.ranges.IntRange getSUPPORTED_YEARS();
-    method public com.payabli.sdk.payin.model.ExpiryValue? parse(String text);
-    method public com.payabli.sdk.payin.model.ExpiryValue today();
-    property public kotlin.ranges.IntRange SUPPORTED_YEARS;
-  }
-
   public enum PayInAccountHolderType {
     method @InaccessibleFromKotlin public String getWireName();
     property public String wireName;
@@ -479,17 +393,13 @@ package com.payabli.sdk.payin.model {
   }
 
   public final class PayInBankAccountData {
-    ctor public PayInBankAccountData(com.payabli.sdk.payin.model.SensitiveDigits accountNumber, String routingNumber, com.payabli.sdk.payin.model.PayInAccountType accountType, String holderName, optional com.payabli.sdk.payin.model.PayInAccountHolderType? holderType, optional com.payabli.sdk.payin.model.PayInSecCode? secCode, optional String? deviceId);
-    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.SensitiveDigits getAccountNumber();
+    ctor public PayInBankAccountData(String accountNumber, String routingNumber, com.payabli.sdk.payin.model.PayInAccountType accountType, String holderName, optional com.payabli.sdk.payin.model.PayInAccountHolderType? holderType, optional com.payabli.sdk.payin.model.PayInSecCode? secCode);
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInAccountType getAccountType();
-    method @InaccessibleFromKotlin public String? getDeviceId();
     method @InaccessibleFromKotlin public String getHolderName();
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInAccountHolderType? getHolderType();
     method @InaccessibleFromKotlin public String getRoutingNumber();
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInSecCode? getSecCode();
-    property public com.payabli.sdk.payin.model.SensitiveDigits accountNumber;
     property public com.payabli.sdk.payin.model.PayInAccountType accountType;
-    property public String? deviceId;
     property public String holderName;
     property public com.payabli.sdk.payin.model.PayInAccountHolderType? holderType;
     property public String routingNumber;
@@ -497,17 +407,15 @@ package com.payabli.sdk.payin.model {
   }
 
   public final class PayInCardData {
-    ctor public PayInCardData(com.payabli.sdk.payin.model.SensitiveDigits cardNumber, com.payabli.sdk.payin.model.ExpiryValue expiry, com.payabli.sdk.payin.model.SensitiveDigits securityCode, String holderName, String postalCode);
-    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.SensitiveDigits getCardNumber();
-    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.ExpiryValue getExpiry();
+    ctor public PayInCardData(String cardNumber, int expiryMonth, int expiryYear, String securityCode, String holderName, String postalCode);
+    method @InaccessibleFromKotlin public int getExpiryMonth();
+    method @InaccessibleFromKotlin public int getExpiryYear();
     method @InaccessibleFromKotlin public String getHolderName();
     method @InaccessibleFromKotlin public String getPostalCode();
-    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.SensitiveDigits getSecurityCode();
-    property public com.payabli.sdk.payin.model.SensitiveDigits cardNumber;
-    property public com.payabli.sdk.payin.model.ExpiryValue expiry;
+    property public int expiryMonth;
+    property public int expiryYear;
     property public String holderName;
     property public String postalCode;
-    property public com.payabli.sdk.payin.model.SensitiveDigits securityCode;
   }
 
   public final class PayInCustomerData {
@@ -580,25 +488,32 @@ package com.payabli.sdk.payin.model {
     ctor public PayInException.Refused(com.payabli.sdk.payin.model.PayInFailure failure);
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInFailure getFailure();
     property public com.payabli.sdk.payin.model.PayInFailure failure;
+    property public Integer? httpStatus;
+    property public String? rawCode;
   }
 
   public static final class PayInException.ServiceError extends com.payabli.sdk.payin.model.PayInException {
     ctor public PayInException.ServiceError(com.payabli.sdk.payin.model.PayInFailure failure);
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInFailure getFailure();
     property public com.payabli.sdk.payin.model.PayInFailure failure;
+    property public Integer? httpStatus;
+    property public String? rawCode;
   }
 
   public static final class PayInException.Undecodable extends com.payabli.sdk.payin.model.PayInException {
     ctor public PayInException.Undecodable();
     ctor public PayInException.Undecodable(optional Throwable? cause);
+    property public Integer? httpStatus;
   }
 
   public static final class PayInException.Unsettled extends com.payabli.sdk.payin.model.PayInException {
     ctor public PayInException.Unsettled(com.payabli.sdk.core.model.PayabliException cause, optional String? paymentReference);
     method @InaccessibleFromKotlin public String? getPaymentReference();
     method @InaccessibleFromKotlin public String? getPaymentTransId();
+    property public Integer? httpStatus;
     property public String? paymentReference;
     property public String? paymentTransId;
+    property public String? rawCode;
   }
 
   public final class PayInFailure {
@@ -633,16 +548,16 @@ package com.payabli.sdk.payin.model {
   }
 
   public final class PayInPaymentDetails {
-    ctor public PayInPaymentDetails(java.math.BigDecimal totalAmount, optional java.math.BigDecimal? serviceFee, optional java.math.BigDecimal? surchargeFee, optional String? currency, optional String? checkNumber, optional String? checkUniqueId);
+    ctor public PayInPaymentDetails(java.math.BigDecimal totalAmount, optional java.math.BigDecimal? serviceFee, optional java.math.BigDecimal? surchargeFee, optional com.payabli.sdk.core.model.PayabliCurrency? currency, optional String? checkNumber, optional String? checkUniqueId);
     method @InaccessibleFromKotlin public String? getCheckNumber();
     method @InaccessibleFromKotlin public String? getCheckUniqueId();
-    method @InaccessibleFromKotlin public String? getCurrency();
+    method @InaccessibleFromKotlin public com.payabli.sdk.core.model.PayabliCurrency? getCurrency();
     method @InaccessibleFromKotlin public java.math.BigDecimal? getServiceFee();
     method @InaccessibleFromKotlin public java.math.BigDecimal? getSurchargeFee();
     method @InaccessibleFromKotlin public java.math.BigDecimal getTotalAmount();
     property public String? checkNumber;
     property public String? checkUniqueId;
-    property public String? currency;
+    property public com.payabli.sdk.core.model.PayabliCurrency? currency;
     property public java.math.BigDecimal? serviceFee;
     property public java.math.BigDecimal? surchargeFee;
     property public java.math.BigDecimal totalAmount;
@@ -759,18 +674,14 @@ package com.payabli.sdk.payin.model {
   }
 
   public final class PayInStoredMethod {
-    ctor public PayInStoredMethod(String storedMethodId, com.payabli.sdk.payin.model.PayInStoredMethodType method, String? methodReferenceId, Long? customerId, Integer? resultCode, String? resultText);
+    ctor public PayInStoredMethod(String storedMethodId, com.payabli.sdk.payin.model.PayInStoredMethodType method, String? methodReferenceId, Long? customerId);
     method @InaccessibleFromKotlin public Long? getCustomerId();
     method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInStoredMethodType getMethod();
     method @InaccessibleFromKotlin public String? getMethodReferenceId();
-    method @InaccessibleFromKotlin public Integer? getResultCode();
-    method @InaccessibleFromKotlin public String? getResultText();
     method @InaccessibleFromKotlin public String getStoredMethodId();
     property public Long? customerId;
     property public com.payabli.sdk.payin.model.PayInStoredMethodType method;
     property public String? methodReferenceId;
-    property public Integer? resultCode;
-    property public String? resultText;
     property public String storedMethodId;
   }
 
@@ -904,55 +815,9 @@ package com.payabli.sdk.payin.model {
     property public String? vendorNumber;
   }
 
-  public final class SensitiveDigits implements java.lang.AutoCloseable {
-    method public void close();
-    method @InaccessibleFromKotlin public int getLength();
-    property public int length;
-    field public static final com.payabli.sdk.payin.model.SensitiveDigits.Companion Companion;
-  }
-
-  public static final class SensitiveDigits.Companion {
-    method public com.payabli.sdk.payin.model.SensitiveDigits of(char[] source);
-    method public com.payabli.sdk.payin.model.SensitiveDigits ofString(String source);
-  }
-
 }
 
 package com.payabli.sdk.payin.payment {
-
-  @androidx.compose.runtime.Immutable public abstract sealed exhaustive class PayInSubmissionState {
-  }
-
-  public static final class PayInSubmissionState.Failed extends com.payabli.sdk.payin.payment.PayInSubmissionState {
-    ctor public PayInSubmissionState.Failed(com.payabli.sdk.core.model.PayabliException cause, optional java.util.Map<com.payabli.sdk.payin.form.PayInField,? extends com.payabli.sdk.payin.form.PayInFieldError> fieldErrors);
-    method @InaccessibleFromKotlin public com.payabli.sdk.core.model.PayabliException getCause();
-    method @InaccessibleFromKotlin public java.util.Map<com.payabli.sdk.payin.form.PayInField,com.payabli.sdk.payin.form.PayInFieldError> getFieldErrors();
-    property public com.payabli.sdk.core.model.PayabliException cause;
-    property public java.util.Map<com.payabli.sdk.payin.form.PayInField,com.payabli.sdk.payin.form.PayInFieldError> fieldErrors;
-  }
-
-  public static final class PayInSubmissionState.Idle extends com.payabli.sdk.payin.payment.PayInSubmissionState {
-    field public static final com.payabli.sdk.payin.payment.PayInSubmissionState.Idle INSTANCE;
-  }
-
-  public static final class PayInSubmissionState.Submitting extends com.payabli.sdk.payin.payment.PayInSubmissionState {
-    field public static final com.payabli.sdk.payin.payment.PayInSubmissionState.Submitting INSTANCE;
-  }
-
-  public abstract static sealed exhaustive class PayInSubmissionState.Succeeded extends com.payabli.sdk.payin.payment.PayInSubmissionState {
-  }
-
-  public static final class PayInSubmissionState.Succeeded.Method extends com.payabli.sdk.payin.payment.PayInSubmissionState.Succeeded {
-    ctor public PayInSubmissionState.Succeeded.Method(com.payabli.sdk.payin.model.PayInStoredMethod storedMethod);
-    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInStoredMethod getStoredMethod();
-    property public com.payabli.sdk.payin.model.PayInStoredMethod storedMethod;
-  }
-
-  public static final class PayInSubmissionState.Succeeded.Payment extends com.payabli.sdk.payin.payment.PayInSubmissionState.Succeeded {
-    ctor public PayInSubmissionState.Succeeded.Payment(com.payabli.sdk.payin.model.PayInResult result);
-    method @InaccessibleFromKotlin public com.payabli.sdk.payin.model.PayInResult getResult();
-    property public com.payabli.sdk.payin.model.PayInResult result;
-  }
 
   public abstract sealed exhaustive class PayabliPayInOperation {
   }

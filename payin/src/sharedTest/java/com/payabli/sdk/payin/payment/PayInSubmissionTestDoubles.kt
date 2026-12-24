@@ -22,7 +22,6 @@ import com.payabli.sdk.payin.model.PayInPaymentMethod
 import com.payabli.sdk.payin.model.PayInRequest
 import com.payabli.sdk.payin.model.PayInStoreRequest
 import com.payabli.sdk.payin.model.PayInTransactionOptions
-import com.payabli.sdk.payin.model.SensitiveDigits
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.serialization.KSerializer
@@ -103,10 +102,10 @@ internal fun cardForm(
     )
 
 /**
- * The bank fields, with the three choices empty by default.
+ * The bank fields, with the two choices empty by default.
  *
  * Empty is what a choice field holds until the payer picks from it, and the form's own bank section offers only
- * the account type of the three.
+ * the account type of the two.
  */
 internal fun bankForm(
     account: String = TEST_ACCOUNT,
@@ -114,8 +113,6 @@ internal fun bankForm(
     holderName: String = "Integration Test",
     accountType: String = "",
     holderType: String = "",
-    secCode: String = "",
-    deviceId: String = "",
 ): PayInFormValues =
     PayInFormValues(
         PayInMethodType.BankAccount,
@@ -125,8 +122,6 @@ internal fun bankForm(
             PayInField.AccountNumber to account,
             PayInField.AccountType to accountType,
             PayInField.AccountHolderType to holderType,
-            PayInField.SecCode to secCode,
-            PayInField.DeviceId to deviceId,
         ),
     )
 
@@ -267,9 +262,10 @@ internal fun cardStoreRequest(cardData: PayInCardData = testCardData()): PayInSt
 /** The same card [cardForm] describes, in the public type a host builds. */
 internal fun testCardData(): PayInCardData =
     PayInCardData(
-        cardNumber = SensitiveDigits.ofString(TEST_PAN),
-        expiry = TEST_EXPIRY,
-        securityCode = SensitiveDigits.ofString(TEST_SECURITY_CODE),
+        cardNumber = TEST_PAN,
+        expiryMonth = TEST_EXPIRY.month,
+        expiryYear = TEST_EXPIRY.year,
+        securityCode = TEST_SECURITY_CODE,
         holderName = "Integration Test",
         postalCode = "22039",
     )

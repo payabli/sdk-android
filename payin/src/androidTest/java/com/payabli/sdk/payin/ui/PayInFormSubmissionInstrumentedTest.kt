@@ -101,7 +101,7 @@ class PayInFormSubmissionInstrumentedTest {
         )
 
     @Test
-    fun aSuccessEmptiesTheInstrumentAndKeepsTheRest() {
+    fun aCardSuccessEmptiesEveryField() {
         showCardForm()
         fillCard()
         submit()
@@ -110,16 +110,16 @@ class PayInFormSubmissionInstrumentedTest {
         rule.waitForIdle()
 
         rule.onNodeWithText(groupedPan).assertDoesNotExist()
-        rule.onNodeWithText("Ada Lovelace").assertExists()
-        rule.onNodeWithText("22039").assertExists()
-        // The instrument is gone, so the form has nothing to send until the payer enters one.
+        rule.onNodeWithText("Ada Lovelace").assertDoesNotExist()
+        rule.onNodeWithText("22039").assertDoesNotExist()
+        // The payment is over, so the form has nothing to send until the next payer fills it.
         rule.onNodeWithText(string(R.string.payabli_payin_submit_capture)).assertIsNotEnabled()
     }
 
     @Test
-    fun aRefusalEmptiesTheInstrumentAsAnApprovalDoes() {
-        // The instrument was submitted either way, and a security code has no reason to outlive the attempt
-        // it authenticated.
+    fun aRefusalEmptiesTheInstrumentAndKeepsTheRest() {
+        // The instrument was submitted, and a security code has no reason to outlive the attempt it authenticated.
+        // The payer retries the same payment, so what identifies them stays.
         showCardForm()
         fillCard()
         submit()
@@ -128,11 +128,13 @@ class PayInFormSubmissionInstrumentedTest {
         rule.waitForIdle()
 
         rule.onNodeWithText(groupedPan).assertDoesNotExist()
+        rule.onNodeWithText("Ada Lovelace").assertExists()
+        rule.onNodeWithText("22039").assertExists()
         rule.onNodeWithText(string(R.string.payabli_payin_submit_capture)).assertIsNotEnabled()
     }
 
     @Test
-    fun aBankSuccessEmptiesTheAccountAndTheRoutingNumber() {
+    fun aBankSuccessEmptiesEveryField() {
         showBankForm()
         fillBank()
         type(R.string.payabli_payin_field_first_name, "Ada")
@@ -142,7 +144,8 @@ class PayInFormSubmissionInstrumentedTest {
         rule.waitForIdle()
 
         rule.onNodeWithText(TEST_ROUTING).assertDoesNotExist()
-        rule.onNodeWithText("Ada Lovelace").assertExists()
+        rule.onNodeWithText("Ada Lovelace").assertDoesNotExist()
+        rule.onNodeWithText("Ada").assertDoesNotExist()
         rule.onNodeWithText(string(R.string.payabli_payin_submit_capture)).assertIsNotEnabled()
     }
 

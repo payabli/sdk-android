@@ -15,14 +15,14 @@ public enum class PayInMethodType(
 }
 
 /**
- * What kind of input a field needs: the keyboard it asks for, and whether it is obscured.
+ * What kind of input a field needs, which decides the keyboard it asks for.
  */
 public enum class PayInFieldInput {
     Text,
     Number,
     Email,
 
-    /** Obscured as it is typed, with a control to reveal it. */
+    /** Digits typed on a keyboard told not to learn them. */
     Secret,
 
     /** Chosen from a fixed set. */
@@ -52,10 +52,7 @@ public enum class PayInField(
     AccountNumber(PayInFieldInput.Secret),
     AccountType(PayInFieldInput.Choice),
     AccountHolderType(PayInFieldInput.Choice),
-    SecCode(PayInFieldInput.Choice),
-    DeviceId(PayInFieldInput.Text),
 
-    MethodDescription(PayInFieldInput.Text),
     FirstName(PayInFieldInput.Text, isNarrow = true),
     LastName(PayInFieldInput.Text, isNarrow = true),
     CustomerNumber(PayInFieldInput.Text),

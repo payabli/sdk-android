@@ -14,7 +14,11 @@ import com.fiserv.commercehub.ttp.provider.exception.FSSDKNFCNotSupportedInterna
 import com.fiserv.commercehub.ttp.provider.exception.FiservTTPCardReaderException
 import com.fiserv.commercehub.ttp.provider.model.ChargesResponse
 import com.fiserv.commercehub.ttp.provider.model.FiservTTPConfig
+import com.fiserv.commercehub.ttp.provider.model.GatewayResponse
+import com.fiserv.commercehub.ttp.provider.model.PaymentReceipt
+import com.fiserv.commercehub.ttp.provider.model.ReferenceTransactionDetails
 import com.fiserv.commercehub.ttp.provider.model.TransactionDetailsRequest
+import com.fiserv.commercehub.ttp.provider.model.VoidResponse
 import com.payabli.sdk.taptopay.adapters.CardReaderFailure
 import com.payabli.sdk.taptopay.adapters.CardReaderGateway
 import com.payabli.sdk.taptopay.adapters.ChargeRecord
@@ -30,8 +34,12 @@ import com.payabli.sdk.taptopay.adapters.TransactionProcessingRecord
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.math.BigDecimal
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * The gateway against the real card reader, and all of the vendor surface this SDK has.
@@ -44,6 +52,7 @@ import kotlinx.coroutines.withContext
 internal class FiservCardReaderGateway(
     context: Context,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val calls: ReaderCalls = FiservReaderCalls,
 ) : CardReaderGateway {
     private val context = context.applicationContext
 
@@ -64,28 +73,164 @@ internal class FiservCardReaderGateway(
     }
 
     override suspend fun startReading(request: ReaderCharge): ChargeRecord =
-        withContext(dispatcher) {
-            mappingFailures {
-                FiservTTPCardReader
-                    .charges(
-                        request.amount,
-                        PaymentTransactionType.SALE,
-                        TransactionDetailsRequest(
-                            // A sale is captured as it is authorized. The reader refuses one that is not.
-                            true,
-                            request.merchantTransactionId,
-                            request.merchantOrderId,
-                            // Nothing here stores an instrument. A token is the card-not-present path's to mint.
-                            false,
-                        ),
-                        null,
-                        null,
-                    ).first()
-                    .getOrThrow()
-                    .toRecord()
+        withContext(dispatcher) { readingCard(request, calls) }
+}
+
+/** The reader's two processor calls for a sale, as the SDK sends them. */
+internal interface ReaderCalls {
+    /**
+     * Sends the sale.
+     *
+     * @param amount what the payer is charged.
+     * @param details the sale's own ids and how it is captured.
+     * @return what the processor answered.
+     */
+    suspend fun sale(
+        amount: BigDecimal,
+        details: TransactionDetailsRequest,
+    ): ChargeRecord
+
+    /**
+     * Sends one cancel.
+     *
+     * @param amount the amount of the sale it cancels.
+     * @param reference the sale it cancels.
+     * @return what the processor answered, a refusal included.
+     */
+    suspend fun cancel(
+        amount: BigDecimal,
+        reference: ReferenceTransactionDetails,
+    ): VoidResponse?
+}
+
+private object FiservReaderCalls : ReaderCalls {
+    override suspend fun sale(
+        amount: BigDecimal,
+        details: TransactionDetailsRequest,
+    ): ChargeRecord =
+        FiservTTPCardReader
+            .charges(amount, PaymentTransactionType.SALE, details, null, null)
+            .first()
+            .getOrThrow()
+            .toRecord()
+
+    override suspend fun cancel(
+        amount: BigDecimal,
+        reference: ReferenceTransactionDetails,
+    ): VoidResponse? = FiservTTPCardReader.cancels(amount, reference).first().getOrThrow()
+}
+
+/**
+ * Reads a card for [request] through [calls], cancelling the sale when its processor request timed out or its
+ * stream was reset.
+ *
+ * @param request the sale and the ids it is sent with.
+ * @param calls the reader's processor calls.
+ * @return the sale's record, or the cancel's when the sale was reversed.
+ * @throws CardReaderFailure for every failure the reader raises.
+ */
+internal suspend fun readingCard(
+    request: ReaderCharge,
+    calls: ReaderCalls,
+): ChargeRecord =
+    mappingFailures {
+        reversingTimeout(
+            charge = { calls.sale(request.amount, request.saleDetails()) },
+            cancel = { calls.cancel(request.amount, request.cancelReference()) },
+        )
+    }
+
+private fun ReaderCharge.saleDetails(): TransactionDetailsRequest =
+    TransactionDetailsRequest(
+        // A sale is captured as it is authorized. The reader refuses one that is not.
+        true,
+        merchantTransactionId,
+        merchantOrderId,
+        // Nothing here stores an instrument. A token is the card-not-present path's to mint.
+        false,
+    )
+
+/**
+ * Runs [charge], and cancels the sale by its own ids when its processor request timed out or its stream was reset.
+ * Up to [REVERSAL_ATTEMPTS] cancels are sent, another only after one timed out or passed [CANCEL_DEADLINE], and
+ * the reversal runs to the end whether or not the caller is still waiting.
+ *
+ * @param charge sends the sale. A failure other than a timeout or a stream reset passes on unchanged.
+ * @param cancel sends one cancel for the same sale.
+ * @return the sale's record, or the cancel's when the sale was reversed.
+ * @throws CardReaderFailure of kind [ReaderFailureKind.TIMED_OUT] when no cancel reversed a timed-out sale.
+ * @throws FSSDKInternalSDKException the reset itself when no cancel reversed a reset sale.
+ */
+internal suspend fun reversingTimeout(
+    charge: suspend () -> ChargeRecord,
+    cancel: suspend () -> VoidResponse?,
+): ChargeRecord {
+    val unreversed: Exception =
+        try {
+            return charge()
+        } catch (internal: FSSDKInternalSDKException) {
+            when {
+                internal.additionalInfo.namesATimeout() -> CardReaderFailure(ReaderFailureKind.TIMED_OUT)
+                internal.additionalInfo.namesALostConnection() -> internal
+                else -> throw internal
             }
         }
+    return withContext(NonCancellable) { reversing(cancel) } ?: throw unreversed
 }
+
+/** @return the cancel's record, or null when no cancel reversed the sale. */
+private suspend fun reversing(cancel: suspend () -> VoidResponse?): ChargeRecord? {
+    repeat(REVERSAL_ATTEMPTS) {
+        val answer =
+            try {
+                (withTimeoutOrNull(CANCEL_DEADLINE) { Answered(cancel()) } ?: return@repeat).response
+            } catch (internal: FSSDKInternalSDKException) {
+                if (internal.additionalInfo.namesATimeout()) return@repeat
+                return null
+            } catch (vendor: FiservTTPCardReaderException) {
+                return null
+            }
+        // The vendor hands back a refused cancel as an answer too, so only the state says it reversed the sale.
+        if (answer != null && answer.gatewayResponse?.transactionState.equals("VOIDED", ignoreCase = true)) {
+            return answer.toRecord()
+        }
+        return null
+    }
+    return null
+}
+
+private const val REVERSAL_ATTEMPTS = 3
+
+/**
+ * How long one cancel may run. The reader's own timeouts restart on every byte, so they do not bound a slow answer.
+ * Its cancel suspends rather than blocking a thread, so passing this deadline also closes the request it has open.
+ */
+private val CANCEL_DEADLINE = 10.seconds
+
+/** Tells a cancel that answered nothing apart from one that ran out of time. */
+private class Answered(
+    val response: VoidResponse?,
+)
+
+/**
+ * Whether a vendor internal failure's text says its request ran out of time, the only thing that names one.
+ * The client's own timer reports `timeout`; over HTTP/1.1 the socket's can fire first and pass its text through.
+ */
+private fun String?.namesATimeout(): Boolean =
+    this == "timeout" || this?.contains("timed out", ignoreCase = true) == true
+
+/**
+ * Whether a vendor internal failure's text says the processor request's stream was reset. The text does not say
+ * whether the request arrived, and a cancel for one that did not is refused.
+ */
+private fun String?.namesALostConnection(): Boolean = this?.startsWith("stream was reset") == true
+
+/** The sale a cancel reverses, named by the ids the charge was sent with. Internal so a test can read them. */
+internal fun ReaderCharge.cancelReference(): ReferenceTransactionDetails =
+    ReferenceTransactionDetails(
+        referenceMerchantTransactionId = merchantTransactionId,
+        referenceMerchantOrderId = merchantOrderId,
+    )
 
 /** Internal so the diagnostic tier arms the reader through the same mapping the SDK ships. */
 internal fun ReaderArming.toVendorConfig(): FiservTTPConfig =
@@ -102,60 +247,64 @@ internal fun ReaderArming.toVendorConfig(): FiservTTPConfig =
 
 private fun ReaderEnvironment.toVendorEnvironment(): Environment =
     when (this) {
-        ReaderEnvironment.DEV -> Environment.DEV
-        ReaderEnvironment.QA -> Environment.QA
-        ReaderEnvironment.INT -> Environment.INT
-        ReaderEnvironment.CAT -> Environment.CAT
         ReaderEnvironment.CERT -> Environment.CERT
-        ReaderEnvironment.PERF -> Environment.PERF
         ReaderEnvironment.PROD -> Environment.PROD
     }
 
 private fun ReaderCurrency.toVendorCurrency(): Currency =
     when (this) {
         ReaderCurrency.USD -> Currency.USD
-        ReaderCurrency.AUD -> Currency.AUD
     }
 
 /** A list of fields, so the card the same object carries cannot travel with them. */
 private fun ChargesResponse.toRecord(): ChargeRecord =
     ChargeRecord(
-        gatewayResponse =
-            gatewayResponse?.let { response ->
-                GatewayResponseRecord(
-                    transactionType = response.transactionType,
-                    transactionState = response.transactionState,
-                    transactionOrigin = response.transactionOrigin,
-                    gatewayTransactionId = response.gatewayTransactionId,
-                    gatewayName = response.gatewayName,
-                    gatewayOrderId = response.gatewayOrderId,
-                    transactionProcessingDetails =
-                        response.transactionProcessingDetails?.let { details ->
-                            TransactionProcessingRecord(
-                                orderId = details.orderId,
-                                transactionTimestamp = details.transactionTimestamp,
-                                apiTraceId = details.apiTraceId,
-                                clientRequestId = details.clientRequestId,
-                                transactionId = details.transactionId,
-                            )
-                        },
-                )
-            },
-        paymentReceipt =
-            paymentReceipt?.processorResponseDetails?.let { processor ->
-                PaymentReceiptRecord(
-                    ProcessorResponseRecord(
-                        approvalStatus = processor.approvalStatus,
-                        approvalCode = processor.approvalCode,
-                        responseCode = processor.responseCode,
-                        responseMessage = processor.responseMessage,
-                        referenceNumber = processor.referenceNumber,
-                        schemeTransactionId = processor.schemeTransactionId,
-                    ),
-                )
-            },
+        gatewayResponse = gatewayResponse?.toRecord(),
+        paymentReceipt = paymentReceipt?.toRecord(),
         cardNetwork = source?.card?.scheme,
     )
+
+/** The same fields from a cancel that reversed the sale. */
+private fun VoidResponse.toRecord(): ChargeRecord =
+    ChargeRecord(
+        gatewayResponse = gatewayResponse?.toRecord(),
+        paymentReceipt = paymentReceipt?.toRecord(),
+        cardNetwork = source?.card?.scheme,
+    )
+
+private fun GatewayResponse.toRecord(): GatewayResponseRecord =
+    GatewayResponseRecord(
+        transactionType = transactionType,
+        transactionState = transactionState,
+        transactionOrigin = transactionOrigin,
+        gatewayTransactionId = gatewayTransactionId,
+        gatewayName = gatewayName,
+        gatewayOrderId = gatewayOrderId,
+        transactionProcessingDetails =
+            transactionProcessingDetails?.let { details ->
+                TransactionProcessingRecord(
+                    orderId = details.orderId,
+                    transactionTimestamp = details.transactionTimestamp,
+                    apiTraceId = details.apiTraceId,
+                    clientRequestId = details.clientRequestId,
+                    transactionId = details.transactionId,
+                )
+            },
+    )
+
+private fun PaymentReceipt.toRecord(): PaymentReceiptRecord? =
+    processorResponseDetails?.let { processor ->
+        PaymentReceiptRecord(
+            ProcessorResponseRecord(
+                approvalStatus = processor.approvalStatus,
+                approvalCode = processor.approvalCode,
+                responseCode = processor.responseCode,
+                responseMessage = processor.responseMessage,
+                referenceNumber = processor.referenceNumber,
+                schemeTransactionId = processor.schemeTransactionId,
+            ),
+        )
+    }
 
 /**
  * Runs [block], converting every failure the vendor raises into a [CardReaderFailure].

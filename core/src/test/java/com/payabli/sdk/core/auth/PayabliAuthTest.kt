@@ -2,6 +2,7 @@
 
 package com.payabli.sdk.core.auth
 
+import com.payabli.sdk.core.SessionWiring
 import com.payabli.sdk.core.config.PayabliConfig
 import com.payabli.sdk.core.config.PayabliEnvironment
 import com.payabli.sdk.core.config.PayabliTokenProvider
@@ -20,13 +21,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,15 +82,88 @@ class PayabliAuthTest {
             .also { it.accessToken() }
     }
 
+    @Test
+    fun `the held token is nothing before a mint, and reading it calls no provider`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val calls = AtomicInteger()
+            val subject = auth { "minted".also { calls.incrementAndGet() } }
+
+            assertNull(subject.heldToken())
+            assertEquals(0, calls.get())
+        }
+
+    @Test
+    fun `the held token is the one minted`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val subject = holding("held-token") { "refreshed-token" }
+
+            assertEquals("held-token", subject.heldToken())
+        }
+
+    @Test
+    fun `the held token is nothing while a refresh replaces it`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val gate = CompletableDeferred<Unit>()
+            val subject =
+                holding("held-token") {
+                    gate.await()
+                    "refreshed-token"
+                }
+            val refresh = async { subject.invalidateAndRefresh("held-token") }
+            repeat(3) { yield() }
+
+            assertNull("the token under refresh is not offered", subject.heldToken())
+            gate.complete(Unit)
+            refresh.await()
+            assertEquals("refreshed-token", subject.heldToken())
+        }
+
+    @Test
+    fun `the held token is nothing once the holder is finished`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val subject = holding("held-token") { "refreshed-token" }
+            subject.finish(terminal())
+
+            assertNull(subject.heldToken())
+        }
+
+    @Test
+    fun `no method hands out the lock`() {
+        val returningTheLock = PayabliAuth::class.java.declaredMethods.filter { it.returnType == Mutex::class.java }
+
+        assertEquals(emptyList<String>(), returningTheLock.map { it.name })
+    }
+
+    @Test
+    fun `a holder takes the lock its wiring hands in`() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val lock = Mutex()
+            val subject = auth(lock) { "initial-token" }
+            lock.lock()
+
+            val read = async { subject.accessToken() }
+            yield()
+            assertFalse("the read went through a lock the test holds", read.isCompleted)
+
+            lock.unlock()
+            assertEquals("initial-token", read.await())
+        }
+
     private fun auth(tokenProvider: PayabliTokenProvider = PayabliTokenProvider { "initial-token" }) =
-        PayabliAuth(
-            PayabliConfig(
-                entryPoint = "entry",
-                environment = PayabliEnvironment.SANDBOX,
-                tokenProvider = tokenProvider,
-            ),
-            DefaultSdkLogger(LogCategory.AUTH, sink),
-        )
+        auth(Mutex(), tokenProvider)
+
+    private fun auth(
+        lock: Mutex,
+        tokenProvider: PayabliTokenProvider,
+    ) = PayabliAuth(
+        PayabliConfig(
+            entryPoint = "entry",
+            environment = PayabliEnvironment.SANDBOX,
+            tokenProvider = tokenProvider,
+        ),
+        DefaultSdkLogger(LogCategory.AUTH, sink),
+        wiring = SessionWiring(authLock = lock),
+    )
 
     /**
      * Bounded so a stranded claim fails with what went wrong, rather than hanging until the test
@@ -874,8 +948,9 @@ class PayabliAuthTest {
         runTest(timeout = TEST_TIMEOUT) {
             val calls = AtomicInteger()
             val gate = CompletableDeferred<Unit>()
+            val lock = Mutex()
             val subject =
-                auth {
+                auth(lock) {
                     if (calls.incrementAndGet() == 1) {
                         gate.await()
                         "fresh-token"
@@ -887,14 +962,14 @@ class PayabliAuthTest {
             val job = launch { runCatching { subject.invalidateAndRefresh("initial-token") } }
             while (calls.get() == 0) yield()
 
-            subject.mutex.lock()
+            lock.lock()
             gate.complete(Unit)
             // One yield is enough on the test dispatcher: the provider's continuation runs to the
             // refresh's next suspension point, which is the lock the test is holding.
             yield()
 
             job.cancel()
-            subject.mutex.unlock()
+            lock.unlock()
             job.join()
 
             // Rejecting what the commit installed, so this is a genuine second refresh rather than the
@@ -912,8 +987,9 @@ class PayabliAuthTest {
         runTest(timeout = TEST_TIMEOUT) {
             val calls = AtomicInteger()
             val gate = CompletableDeferred<Unit>()
+            val lock = Mutex()
             val subject =
-                auth {
+                auth(lock) {
                     if (calls.incrementAndGet() == 1) {
                         gate.await()
                         throw IOException("the provider failed")
@@ -925,14 +1001,14 @@ class PayabliAuthTest {
             val job = launch { runCatching { subject.invalidateAndRefresh("initial-token") } }
             while (calls.get() == 0) yield()
 
-            subject.mutex.lock()
+            lock.lock()
             gate.complete(Unit)
             // One yield is enough on the test dispatcher: the provider's continuation runs to the
             // refresh's next suspension point, which is the lock the test is holding.
             yield()
 
             job.cancel()
-            subject.mutex.unlock()
+            lock.unlock()
             job.join()
 
             assertEquals(
@@ -1058,23 +1134,6 @@ class PayabliAuthTest {
         }
 
     @Test
-    fun `reset revives a finished instance, so one test cannot poison the next`() =
-        runTest(timeout = TEST_TIMEOUT) {
-            val subject = holding("initial-token") { "refreshed-token" }
-            assertTrue(subject.finishIfSettledOn("initial-token", terminal()))
-            assertNotNull(subject.terminalFailure)
-
-            subject.reset()
-
-            assertNull("reset must clear the terminal failure", subject.terminalFailure)
-            assertEquals(
-                "a revived instance refreshes normally",
-                "refreshed-token",
-                completing("the refresh after reset") { subject.invalidateAndRefresh("initial-token") },
-            )
-        }
-
-    @Test
     fun `a late refusal of a replaced token leaves the current token's refusal to be renewed`() =
         runTest(timeout = TEST_TIMEOUT) {
             val calls = AtomicInteger()
@@ -1122,10 +1181,11 @@ class PayabliAuthTest {
         // to resolve a synthetic method, which is what makes the annotation the enforcement.
         val carrying =
             PayabliAuth::class.java.declaredMethods.filter {
-                it.name.substringBefore('$') in setOf("accessToken", "invalidateAndRefresh", "getTokenChanges")
+                it.name.substringBefore('$') in
+                    setOf("accessToken", "heldToken", "invalidateAndRefresh", "getTokenChanges")
             }
 
-        assertEquals(3, carrying.size)
+        assertEquals(4, carrying.size)
         carrying.forEach { assertTrue("${it.name} is reachable from Java", it.isSynthetic) }
     }
 }

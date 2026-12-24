@@ -1,5 +1,6 @@
 // The Tap to Pay device list and the activation challenge.
 
+import { chooseDevice, reportedActivationId } from "./activation-ids.mjs";
 import { LocalTokenServerError } from "./errors.mjs";
 import { defaultEntry, envFilePath, stringValue } from "./settings.mjs";
 import { payabliApi } from "./payabli-api.mjs";
@@ -9,6 +10,30 @@ import { payabliApi } from "./payabli-api.mjs";
 const DEVICE_STATUS_ACTIVE = 1;
 
 const DEVICE_STATUS_PENDING = 2;
+
+/**
+ * Runs a challenge request, naming the device and how it was chosen in any refusal it throws, as a declined
+ * envelope is named.
+ *
+ * @param {string} deviceId the device the challenge is for.
+ * @param {string} resolvedFrom how that device was chosen.
+ * @param {() => Promise<object>} request the challenge request.
+ * @returns {Promise<object>} the envelope the request answered with.
+ * @throws {LocalTokenServerError} the request's refusal, with the device and how it was chosen in front.
+ */
+async function challengeNaming(deviceId, resolvedFrom, request) {
+  try {
+    return await request();
+  } catch (error) {
+    if (!(error instanceof LocalTokenServerError)) {
+      throw error;
+    }
+    throw new LocalTokenServerError(
+      error.statusCode,
+      `Activation challenge for ${deviceId} (resolvedFrom ${resolvedFrom}): ${error.message}`
+    );
+  }
+}
 
 function envelopeDecline(payload) {
   if (!payload || payload.isSuccess !== false) {
@@ -95,39 +120,44 @@ export async function requestActivationCode(options = {}) {
     );
   }
 
-  let deviceId = stringValue(options.deviceId);
-  let resolvedFrom = "request";
+  const requested = stringValue(options.deviceId);
+  const reported = reportedActivationId(entry);
 
   // A serial number is the app's identifierForVendor and is shared by every
   // record a reinstall leaves behind, so it cannot pick one device out. Only a
   // deviceId does. Falling back to the newest pending device is a convenience
-  // for a single-device test setup, and reports itself as such.
-  if (!deviceId) {
+  // for a single-device test setup, and reports itself as such. A reported device
+  // that is declined answers the decline rather than falling back to another.
+  let pending = [];
+  if (!requested && !reported) {
     const { devices } = await listTapToPayDevices(entry, options);
-    const pending = devices.filter((device) => device.deviceStatus === DEVICE_STATUS_PENDING);
-
-    if (pending.length === 0) {
-      throw new LocalTokenServerError(
-        404,
-        `No pending Tap to Pay devices on ${entry}. Pass deviceId to target a specific device.`
-      );
-    }
-
-    deviceId = stringValue(pending[0].deviceId);
-    resolvedFrom = pending.length === 1 ? "onlyPendingDevice" : `newestOf${pending.length}Pending`;
+    pending = devices.filter((device) => device.deviceStatus === DEVICE_STATUS_PENDING);
   }
 
-  const payload = await payabliApi("/v2/device/taptopay/activate/challenge", {
-    method: "POST",
-    body: { entry, deviceId },
-    options
-  });
+  const choice = chooseDevice({ requested, reported, pending });
+  if (!choice) {
+    throw new LocalTokenServerError(
+      404,
+      `No pending Tap to Pay devices on ${entry}. Pass deviceId to target a specific device.`
+    );
+  }
+  const deviceId = stringValue(choice.deviceId);
+  const { resolvedFrom } = choice;
+
+  const payload = await challengeNaming(deviceId, resolvedFrom, () =>
+    payabliApi("/v2/device/taptopay/activate/challenge", {
+      method: "POST",
+      body: { entry, deviceId },
+      options
+    })
+  );
 
   const decline = envelopeDecline(payload);
   if (decline) {
     throw new LocalTokenServerError(
       decline.code === 404 ? 404 : 400,
-      `Activation challenge declined (${decline.code}): ${decline.text}`
+      `Activation challenge for ${deviceId} (resolvedFrom ${resolvedFrom}) declined (${decline.code}): ` +
+        decline.text
     );
   }
 

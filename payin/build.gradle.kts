@@ -112,6 +112,10 @@ dependencies {
     api(project(":core"))
     // Every payment artifact brings telemetry, so an app cannot leave it out. Nothing in it is public.
     implementation(project(":telemetry"))
+    // ComponentActivity and registerForActivityResult, for the SDK-owned Activity that receives a contract's result.
+    implementation(libs.androidx.activity)
+    // The form's record of the flow it last drew, which outlives the form's composition as the screen does.
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
 
     // api: the public composables take a Modifier and carry @Composable in their signatures.
     // :payabli-android depends on this module, so the umbrella carries Compose.
@@ -135,9 +139,6 @@ dependencies {
     // ComponentActivity, which the retention tests launch and recreate. ui-test-manifest declares it
     // in the test APK's manifest; this is what puts the class on the compile classpath.
     androidTestImplementation(libs.androidx.activity.compose)
-    // The retention tests hold the flow in a ViewModel, which is how the KDoc tells a host to hold it.
-    // Nothing in main needs it: the flow takes the host's scope, so no lifecycle type reaches the AAR.
-    androidTestImplementation(libs.androidx.lifecycle.viewmodel)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.test.runner)
     // Compose's idle waiting calls Espresso.onIdle, and the version ui-test-junit4 asks for throws on a
@@ -145,6 +146,8 @@ dependencies {
     androidTestImplementation(libs.androidx.espresso.core)
     // runTest, as the unit tests use it: the holder's submit suspends.
     androidTestImplementation(libs.kotlinx.coroutines.test)
+    // A real NavHost, for the one-form test across an animated navigation.
+    androidTestImplementation(libs.androidx.navigation.compose)
 
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)

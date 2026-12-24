@@ -73,7 +73,6 @@ class PayabliTransportContractTest {
 
             val response = transport.execute(PayabliRequest(HttpMethod.GET, "/x"))
 
-            // Status-to-error mapping is the caller's job, deliberately not the transport's.
             assertEquals(402, response.statusCode)
             assertEquals("declined", response.bodyAsText())
         }

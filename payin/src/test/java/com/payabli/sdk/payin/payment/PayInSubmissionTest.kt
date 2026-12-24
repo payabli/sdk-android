@@ -3,6 +3,7 @@ package com.payabli.sdk.payin.payment
 import com.payabli.sdk.core.config.PayabliEnvironment
 import com.payabli.sdk.core.logging.LogLevel
 import com.payabli.sdk.core.model.PayabliAttempt
+import com.payabli.sdk.core.model.PayabliCurrency
 import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
@@ -24,11 +25,14 @@ import com.payabli.sdk.payin.client.testDetails
 import com.payabli.sdk.payin.form.PayInField
 import com.payabli.sdk.payin.form.PayInFieldError
 import com.payabli.sdk.payin.form.PayInFormValues
+import com.payabli.sdk.payin.form.PayInMethodType
+import com.payabli.sdk.payin.model.PayInAccountHolderType
 import com.payabli.sdk.payin.model.PayInAuthorizedRequest
 import com.payabli.sdk.payin.model.PayInException
 import com.payabli.sdk.payin.model.PayInPaymentDetails
 import com.payabli.sdk.payin.model.PayInPaymentMethod
 import com.payabli.sdk.payin.model.PayInRequest
+import com.payabli.sdk.payin.model.PayInStoreOptions
 import com.payabli.sdk.payin.model.PayInStoredMethodType
 import com.payabli.sdk.payin.model.PayInTransactionOptions
 import com.payabli.sdk.testutils.logging.RecordingSdkLogger
@@ -131,12 +135,72 @@ class PayInSubmissionTest {
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(approved)
 
-            // The three values PayInStrings.choices puts behind those dropdowns.
-            val values = bankForm(accountType = "Savings", holderType = "business", secCode = "web")
+            // The two values PayInStrings.choices puts behind those dropdowns. The SEC code is never asked, and a
+            // business holder type still sends `WEB`.
+            val values = bankForm(accountType = "Savings", holderType = "business")
             assertNotNull(submissionOver(transport).submit(TEST_ENTRY_POINT, captureOf(), values))
 
             val body = transport.bodyText()
             assertTrue(body, body.contains(""""achAccountType":"Savings""""))
+            assertTrue(body, body.contains(""""achHolderType":"business""""))
+            assertTrue(body, body.contains(""""achCode":"WEB""""))
+        }
+
+    @Test
+    fun `the payer's holder type wins over the configured one while the field is shown`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering(approved)
+
+            val values = bankForm(holderType = "personal")
+            assertNotNull(
+                submissionOver(
+                    transport,
+                ).submit(TEST_ENTRY_POINT, captureOf(), values, PayInAccountHolderType.Business),
+            )
+
+            assertTrue(transport.bodyText(), transport.bodyText().contains(""""achHolderType":"personal""""))
+        }
+
+    @Test
+    fun `the configured holder type is sent when the form doesn't ask`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering(stored)
+
+            val operation = PayabliPayInOperation.StoreMethod()
+            assertNotNull(
+                submissionOver(
+                    transport,
+                ).submit(TEST_ENTRY_POINT, operation, bankFormWithoutHolderType(), PayInAccountHolderType.Business),
+            )
+
+            assertTrue(transport.bodyText(), transport.bodyText().contains(""""achHolderType":"business""""))
+        }
+
+    @Test
+    fun `with neither the field nor a configured holder type, none is sent`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering(approved)
+
+            assertNotNull(submissionOver(transport).submit(TEST_ENTRY_POINT, captureOf(), bankFormWithoutHolderType()))
+
+            assertTrue(transport.bodyText(), !transport.bodyText().contains("achHolderType"))
+        }
+
+    /** The bank values as a form that doesn't show the holder type hands them over: no key for it at all. */
+    private fun bankFormWithoutHolderType(): PayInFormValues =
+        PayInFormValues(PayInMethodType.BankAccount, bankForm().values - PayInField.AccountHolderType)
+
+    @Test
+    fun `a bank account stored through the form is sent as WEB, whatever its holder type`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering(stored)
+
+            val values = bankForm(holderType = "business")
+            assertNotNull(
+                submissionOver(transport).submit(TEST_ENTRY_POINT, PayabliPayInOperation.StoreMethod(), values),
+            )
+
+            val body = transport.bodyText()
             assertTrue(body, body.contains(""""achHolderType":"business""""))
             assertTrue(body, body.contains(""""achCode":"WEB""""))
         }
@@ -445,14 +509,14 @@ class PayInSubmissionTest {
         runTest(timeout = timeout) {
             val transport = HandOffTransport(handsOff = true)
             val submission = submissionOver(transport)
-            val reachingTheTotal =
+            val negativeSurcharge =
                 PayabliPayInOperation.Capture(
                     PayInTransactionOptions(
-                        paymentDetails = PayInPaymentDetails(BigDecimal("0.30"), surchargeFee = BigDecimal("0.50")),
+                        paymentDetails = PayInPaymentDetails(BigDecimal("0.30"), surchargeFee = BigDecimal("-0.50")),
                     ),
                 )
 
-            val refused = requireNotNull(submission.submit(TEST_ENTRY_POINT, reachingTheTotal, cardForm()))
+            val refused = requireNotNull(submission.submit(TEST_ENTRY_POINT, negativeSurcharge, cardForm()))
 
             assertTrue("${failed(refused).cause}", failed(refused).cause is PayInException.InvalidInput)
             assertFalse(submission.sent(refused))
@@ -834,6 +898,68 @@ class PayInSubmissionTest {
             submission.captureAuthorized(TEST_ENTRY_POINT, request)
 
             assertEquals("$MINTED_KEY-2", sentKey(transport))
+        }
+
+    @Test
+    fun `a refusal of the payer on the held key's repeat settles the payment, at 400 and at 401`() =
+        runTest(timeout = timeout) {
+            listOf("E9005", "E9051").forEach { code ->
+                listOf(400, 401).forEach { status ->
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(status, """{"code":"$code","reason":"Blocked"}"""),
+                            ),
+                        )
+                    // The authenticated transport takes the hand-off back on every 401, the declared ones too.
+                    val submission = submissionOver(LowersTheMarkOn401(transport))
+                    val request = PayInAuthorizedRequest("101-abc", testDetails())
+
+                    submission.captureAuthorized(TEST_ENTRY_POINT, request)
+                    val held = sentKey(transport)
+                    submission.captureAuthorized(TEST_ENTRY_POINT, request)
+                    assertEquals("$code $status: the repeat carries the held key", held, sentKey(transport))
+                    submission.captureAuthorized(TEST_ENTRY_POINT, request)
+
+                    assertNotEquals("$code $status: the next capture is a new attempt", held, sentKey(transport))
+                }
+            }
+        }
+
+    /** The processor answered behind that 401, so the payment may have gone through and its key is kept. */
+    @Test
+    fun `a 401 carrying a code that leaves the outcome open keeps the held key for the repeat`() =
+        runTest(timeout = timeout) {
+            listOf(PROCESSOR_TIMEOUT, PROCESSOR_UNRECOGNISED).forEach { body ->
+                val transport = FakePayInTransport.answering(body, statusCode = 401)
+                val submission = submissionOver(LowersTheMarkOn401(transport))
+                val request = PayInAuthorizedRequest("101-abc", testDetails())
+
+                submission.captureAuthorized(TEST_ENTRY_POINT, request)
+                val held = transport.request?.headers?.get("idempotencyKey")
+                submission.captureAuthorized(TEST_ENTRY_POINT, request)
+                assertEquals("captureAuthorized", held, transport.request?.headers?.get("idempotencyKey"))
+
+                submission.void(TEST_ENTRY_POINT, "101-abc")
+                val voidKey = transport.request?.headers?.get("idempotencyKey")
+                submission.void(TEST_ENTRY_POINT, "101-abc")
+                assertEquals("void", voidKey, transport.request?.headers?.get("idempotencyKey"))
+            }
+        }
+
+    /** A form payment answered so is reported as one that may have gone through, so the form keeps its outcome. */
+    @Test
+    fun `a payment answered 401 with a code that leaves the outcome open is marked sent`() =
+        runTest(timeout = timeout) {
+            listOf(PROCESSOR_TIMEOUT, PROCESSOR_UNRECOGNISED).forEach { body ->
+                val transport = FakePayInTransport.answering(body, statusCode = 401)
+                val submission = submissionOver(LowersTheMarkOn401(transport))
+
+                val outcome = requireNotNull(submission.submit(TEST_ENTRY_POINT, captureOf(), cardForm()))
+
+                assertTrue(body, submission.sent(outcome))
+            }
         }
 
     /** Two form submissions of equal value are two payments, so nothing is held across them. */
@@ -1319,6 +1445,8 @@ class PayInSubmissionTest {
             assertTrue("$cause", cause is PayInException.Unsettled)
             assertEquals(PayabliErrorType.RETRY_REFUSED, cause.type)
             assertEquals("order-1", (cause as PayInException.Unsettled).paymentReference)
+            assertEquals(409, cause.httpStatus)
+            assertNull(cause.rawCode)
         }
 
     /** A refused retry does not keep the key past the window, so a later retry is a new payment. */
@@ -1365,7 +1493,6 @@ class PayInSubmissionTest {
                     Triple("service fee", described(), described(fee = "0.50")),
                     Triple("surcharge", described(surcharge = "1"), described(surcharge = "2")),
                     Triple("surcharge dropped", described(surcharge = "1"), described()),
-                    Triple("currency", described(), described(currency = "CAD")),
                     Triple("rail", described(), described(method = PayInPaymentMethod.Check("Ada"))),
                     Triple("order", described(orderId = "order-1"), described(orderId = "order-2")),
                 )
@@ -1418,20 +1545,25 @@ class PayInSubmissionTest {
         runTest(timeout = timeout) {
             val cases =
                 listOf(
-                    "rounding" to described(total = "10.001"),
-                    "absent fee as zero" to described(fee = "0"),
-                    "absent surcharge as zero" to described(surcharge = "0"),
-                    "currency spelling" to described(currency = " usd "),
-                    "order set only on the retry" to described(orderId = "order-9"),
-                    "stored card" to described(method = PayInPaymentMethod.Stored(PayInStoredMethodType.Card, "s-1")),
-                    "cloud device" to described(method = PayInPaymentMethod.CloudDevice("device-1")),
+                    Triple("rounding", described(), described(total = "10.001")),
+                    Triple("currency omitted on the retry", described(), described(currency = null)),
+                    Triple("currency set only on the retry", described(currency = null), described()),
+                    Triple("absent fee as zero", described(), described(fee = "0")),
+                    Triple("absent surcharge as zero", described(), described(surcharge = "0")),
+                    Triple("order set only on the retry", described(), described(orderId = "order-9")),
+                    Triple(
+                        "stored card",
+                        described(),
+                        described(method = PayInPaymentMethod.Stored(PayInStoredMethodType.Card, "s-1")),
+                    ),
+                    Triple("cloud device", described(), described(method = PayInPaymentMethod.CloudDevice("device-1"))),
                 )
-            for ((field, retry) in cases) {
+            for ((field, first, retry) in cases) {
                 minted.set(0)
                 PayInKeyStore.forgetHeld()
                 val transport = FakePayInTransport.failingWith(dropped())
                 val submission = submissionOver(transport)
-                submission.capture(TEST_ENTRY_POINT, described().asNewPayment())
+                submission.capture(TEST_ENTRY_POINT, first.asNewPayment())
 
                 assertSentUnderTheHeldKey(field, submission, transport, retry)
             }
@@ -1528,6 +1660,179 @@ class PayInSubmissionTest {
             assertEquals("$MINTED_KEY-2", sentKey(transport))
         }
 
+    /** The refusals a resent key is answered with, each a status and a body naming no earlier payment. */
+    private val keyRefusals =
+        listOf(
+            409 to """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}""",
+            422 to """{"code":"IDEMPOTENCY_KEY_REUSED","reason":"Different request"}""",
+        )
+
+    /** Each route that resends a held key, sending once and returning the state it ended in. */
+    private val resendingRoutes: List<Pair<String, suspend (PayInSubmission) -> PayInSubmissionState?>> =
+        listOf(
+            "capture" to { submission ->
+                submission.reset()
+                submission.submit(TEST_ENTRY_POINT, captureOf("order-1", PayabliAttempt.Retry), cardForm())
+                submission.state.value
+            },
+            "capture of an authorization" to { submission ->
+                submission.captureAuthorized(TEST_ENTRY_POINT, PayInAuthorizedRequest("101-abc", testDetails()))
+            },
+            "void" to { submission -> submission.void(TEST_ENTRY_POINT, "101-abc") },
+        )
+
+    @Test
+    fun `a resent key refused without naming the earlier payment is a refused retry and is kept, on every route`() =
+        runTest(timeout = timeout) {
+            for ((status, body) in keyRefusals) {
+                for ((route, send) in resendingRoutes) {
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(status, body),
+                            ),
+                        )
+                    val submission = submissionOver(transport)
+                    val case = "$route, $status"
+
+                    send(submission)
+                    val first = sentKey(transport)
+                    val cause = failed(send(submission)!!).cause
+                    send(submission)
+
+                    assertTrue("$case: $cause", cause is PayInException.Unsettled)
+                    assertEquals(case, PayabliErrorType.RETRY_REFUSED, cause.type)
+                    assertEquals(case, status, cause.httpStatus)
+                    assertEquals(case, "Retry refused ($status)", cause.detail)
+                    assertEquals(case, first, sentKey(transport))
+                }
+            }
+        }
+
+    /** The refusal restarts nothing, so the key still ages out on the first send's clock. */
+    @Test
+    fun `a resent key refused without naming the earlier payment keeps its clock, on every route`() =
+        runTest(timeout = timeout) {
+            for ((status, body) in keyRefusals) {
+                for ((route, send) in resendingRoutes) {
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(status, body),
+                            ),
+                        )
+                    val submission = submissionOver(transport)
+
+                    send(submission)
+                    val first = sentKey(transport)
+                    clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds / 2)
+                    send(submission)
+                    assertEquals("$route, $status: the refusal was not a resend", first, sentKey(transport))
+                    clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds / 2)
+                    send(submission)
+
+                    assertNotEquals("$route, $status: the refusal restarted the clock", first, sentKey(transport))
+                }
+            }
+        }
+
+    /** A code that leaves the outcome open is read before the 409, so it never lands as the key's refusal. */
+    @Test
+    fun `a resent key answered 409 with an open-outcome code stays open and restarts its clock, on every route`() =
+        runTest(timeout = timeout) {
+            val openOutcomes =
+                mapOf("E9060" to PayabliErrorType.UNKNOWN, "E9999" to PayabliErrorType.SERVER_ERROR)
+            val authorize: suspend (PayInSubmission) -> PayInSubmissionState? = { submission ->
+                submission.authorize(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+            }
+            for ((code, type) in openOutcomes) {
+                for ((route, send) in resendingRoutes + ("authorize" to authorize)) {
+                    PayInKeyStore.forgetHeld()
+                    val body = """{"code":"$code","reason":"Processor","data":{"paymentTransId":"101-open"}}"""
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(409, body),
+                            ),
+                        )
+                    val submission = submissionOver(transport)
+                    val case = "$route, $code"
+
+                    send(submission)
+                    val first = sentKey(transport)
+                    clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds / 2)
+                    val cause = unsettled(send(submission))
+                    assertEquals("$case: the answered send was not a resend", first, sentKey(transport))
+                    // The first send's window closes here, so only a restarted clock still holds the key.
+                    clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds / 2)
+                    send(submission)
+
+                    assertEquals(case, type, cause.type)
+                    assertEquals(case, 409, cause.httpStatus)
+                    assertEquals(case, code, cause.rawCode)
+                    assertEquals(case, "101-open", cause.paymentTransId)
+                    assertEquals("$case: the key was let go", first, sentKey(transport))
+                }
+            }
+        }
+
+    /** A code that refuses the payer is read before the status, so it never lands as the key's refusal. */
+    @Test
+    fun `a resent key answered with a D code is a decline and lets the key go, on every route`() =
+        runTest(timeout = timeout) {
+            val authorize: suspend (PayInSubmission) -> PayInSubmissionState? = { submission ->
+                submission.authorize(TEST_ENTRY_POINT, cardRequest("order-1", attempt = PayabliAttempt.Retry))
+            }
+            for (status in listOf(400, 401, 402, 409, 422, 500)) {
+                for ((route, send) in resendingRoutes + ("authorize" to authorize)) {
+                    PayInKeyStore.forgetHeld()
+                    val transport =
+                        ScriptedPayInTransport(
+                            listOf(
+                                ScriptedPayInTransport.failingWith(dropped()),
+                                ScriptedPayInTransport.answering(status, """{"code":"D0001","reason":"Declined"}"""),
+                            ),
+                        )
+                    // The authenticated transport takes the hand-off back on every 401, the declared ones too.
+                    val submission = submissionOver(LowersTheMarkOn401(transport))
+                    val case = "$route, $status"
+
+                    send(submission)
+                    val held = sentKey(transport)
+                    val cause = failed(send(submission)!!).cause
+                    assertEquals("$case: the retry carries the held key", held, sentKey(transport))
+                    send(submission)
+
+                    assertEquals(case, PayabliErrorType.PAYMENT_DECLINED, cause.type)
+                    assertEquals(case, status, cause.httpStatus)
+                    assertEquals(case, "D0001", cause.rawCode)
+                    assertNotEquals("$case: the key was kept", held, sentKey(transport))
+                }
+            }
+        }
+
+    /** A key this SDK has not resent names no earlier request, so a 422 on it lands as its status. */
+    @Test
+    fun `a 422 on a new key lands as the status it is, not as a refused retry`() =
+        runTest(timeout = timeout) {
+            val submission =
+                submissionOver(
+                    ScriptedPayInTransport(
+                        listOf(ScriptedPayInTransport.answering(422, """{"code":"IDEMPOTENCY_KEY_REUSED"}""")),
+                    ),
+                )
+
+            submission.submit(TEST_ENTRY_POINT, captureOf("order-1", PayabliAttempt.Retry), cardForm())
+
+            val cause = failed(submission.state.value).cause
+            assertEquals(PayabliErrorType.UNKNOWN, cause.type)
+            assertEquals(422, cause.httpStatus)
+            assertEquals("IDEMPOTENCY_KEY_REUSED", cause.rawCode)
+        }
+
     /** A refused retry is reported only for a key the SDK resent; a new key the check refuses stays a conflict. */
     @Test
     fun `the idempotency check refusing a new key stays a conflict`() =
@@ -1539,7 +1844,10 @@ class PayInSubmissionTest {
 
             submission.submit(TEST_ENTRY_POINT, captureOf("order-1", PayabliAttempt.Retry), cardForm())
 
-            assertEquals(PayabliErrorType.CONFLICT, failed(submission.state.value).cause.type)
+            val cause = failed(submission.state.value).cause
+            assertEquals(PayabliErrorType.CONFLICT, cause.type)
+            assertEquals(409, cause.httpStatus)
+            assertNull(cause.rawCode)
         }
 
     /** The single flight is still shared, so a void cannot slip past a submission the form started. */
@@ -1739,12 +2047,12 @@ class PayInSubmissionTest {
             val transport = FakePayInTransport.answering(approved)
             val submission = submissionOver(transport)
 
-            submission.submit(TEST_ENTRY_POINT, captureOf(), bankForm(secCode = "iat"))
+            submission.submit(TEST_ENTRY_POINT, captureOf(), bankForm(holderType = "trust"))
 
             assertNull("a request was sent for a form that was refused", transport.request)
             val state = failed(submission.state.value)
             assertTrue("${state.cause}", state.cause is PayInException.InvalidInput)
-            assertEquals(mapOf(PayInField.SecCode to PayInFieldError.NotAccepted), state.fieldErrors)
+            assertEquals(mapOf(PayInField.AccountHolderType to PayInFieldError.NotAccepted), state.fieldErrors)
         }
 
     @Test
@@ -1771,12 +2079,34 @@ class PayInSubmissionTest {
 
             val state = failed(submission.state.value)
             assertEquals(PayabliErrorType.UNKNOWN, state.cause.type)
+            // The send ended with the outcome unknown, so the converted reason travels as the Unsettled detail.
+            assertEquals(PayabliErrorType.UNKNOWN.message, state.cause.detail)
             val carried =
                 state.cause.cause
                     ?.message
                     .orEmpty()
             assertFalse("the cause carried its message: $carried", carried.contains(TEST_PAN))
             assertTrue("the cause lost the type that raised it: $carried", carried.contains("IllegalStateException"))
+        }
+
+    @Test
+    fun `a linkage failure arrives classified, with its own message withheld`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.failingWith(NoClassDefFoundError("could not load $TEST_PAN"))
+            val submission = submissionOver(transport)
+
+            submission.submit(TEST_ENTRY_POINT, captureOf(), cardForm())
+
+            val state = failed(submission.state.value)
+            assertEquals(PayabliErrorType.UNKNOWN, state.cause.type)
+            // The send ended with the outcome unknown, so the converted reason travels as the Unsettled detail.
+            assertEquals(PayabliErrorType.UNKNOWN.message, state.cause.detail)
+            val carried =
+                state.cause.cause
+                    ?.message
+                    .orEmpty()
+            assertFalse("the cause carried its message: $carried", carried.contains(TEST_PAN))
+            assertTrue("the cause lost the type that raised it: $carried", carried.contains("NoClassDefFoundError"))
         }
 
     // --- what an unknown outcome says, on each route that can leave one ---
@@ -1861,6 +2191,20 @@ class PayInSubmissionTest {
             val cause = failed(submission.state.value).cause
             assertTrue("$cause", cause is PayInException.Unsettled)
             assertEquals("101-abc", (cause as PayInException.Unsettled).paymentTransId)
+        }
+
+    @Test
+    fun `a 5xx that leaves the outcome open reports its status and code through the base type`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering(SERVICE_ERROR_NAMING_TRANSACTION, statusCode = 503)
+            val submission = submissionOver(transport)
+
+            submission.submit(TEST_ENTRY_POINT, captureOf(), cardForm())
+
+            val cause: PayabliException = failed(submission.state.value).cause
+            assertTrue("$cause", cause is PayInException.Unsettled)
+            assertEquals(503, cause.httpStatus)
+            assertEquals("E0001", cause.rawCode)
         }
 
     @Test
@@ -2066,13 +2410,13 @@ class PayInSubmissionTest {
         }
 
     @Test
-    fun `a stored method carries the customer and the description the payer typed`() =
+    fun `a stored method carries the customer the payer typed and the description the host set`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(stored)
             val submission = submissionOver(transport)
 
-            val values = cardForm().withCustomer(methodDescription = "card on file")
-            assertNotNull(submission.submit(TEST_ENTRY_POINT, PayabliPayInOperation.StoreMethod(), values))
+            val operation = PayabliPayInOperation.StoreMethod(PayInStoreOptions(methodDescription = " card on file "))
+            assertNotNull(submission.submit(TEST_ENTRY_POINT, operation, cardForm().withCustomer()))
 
             val body = transport.bodyText()
             assertTrue(body, body.contains(""""firstName":"Ada""""))
@@ -2093,7 +2437,7 @@ class PayInSubmissionTest {
         }
 
     /** The same card values with the customer section filled in, which is what the demo's form collects. */
-    private fun PayInFormValues.withCustomer(methodDescription: String? = null): PayInFormValues =
+    private fun PayInFormValues.withCustomer(): PayInFormValues =
         PayInFormValues(
             method,
             values +
@@ -2102,7 +2446,6 @@ class PayInSubmissionTest {
                     put(PayInField.LastName, "Lovelace")
                     put(PayInField.BillingEmail, "ada@example.test")
                     put(PayInField.BillingPostalCode, "90001")
-                    methodDescription?.let { put(PayInField.MethodDescription, it) }
                 },
         )
 
@@ -2181,6 +2524,20 @@ class PayInSubmissionTest {
         }
 
     @Test
+    fun `a read that fails with a linkage error arrives classified`() =
+        runTest(timeout = timeout) {
+            val submission =
+                submissionOver(
+                    FakePayInTransport.failingWith(NoClassDefFoundError("a class the reader needs")),
+                )
+
+            val failure = submission.readTransaction(TEST_ENTRY_POINT, "101-abc").exceptionOrNull()
+
+            assertEquals(PayabliErrorType.UNKNOWN, (failure as? PayabliException)?.type)
+            assertEquals(PayabliErrorType.UNKNOWN.message, (failure as? PayabliException)?.reason)
+        }
+
+    @Test
     fun `a read leaves the form's state alone`() =
         runTest(timeout = timeout) {
             val submission = submissionOver(FakePayInTransport.answering(READ_RECORD))
@@ -2227,7 +2584,7 @@ class PayInSubmissionTest {
         total: String = "10",
         fee: String? = null,
         surcharge: String? = null,
-        currency: String? = "USD",
+        currency: PayabliCurrency? = PayabliCurrency.USD,
         orderId: String? = null,
         method: PayInPaymentMethod = PayInPaymentMethod.Card(testCardData()),
         reference: String? = "order-1",
@@ -2272,6 +2629,26 @@ class PayInSubmissionTest {
             this.request = request
             throw PayabliGenericException(PayabliErrorType.NETWORK_ERROR, "the link dropped")
         }
+
+        override suspend fun <T> execute(
+            request: PayabliRequest,
+            payloadSerializer: KSerializer<T>,
+        ): PayabliV2Envelope<T> = throw UnsupportedOperationException("the PayIn clients decode their own envelopes")
+    }
+
+    /**
+     * Takes the hand-off back on a 401 the request does not read as an open outcome, as the authenticated transport
+     * does, around [base].
+     */
+    private class LowersTheMarkOn401(
+        private val base: PayabliTransport,
+    ) : PayabliTransport {
+        override suspend fun execute(request: PayabliRequest): PayabliResponse =
+            base.execute(request).also {
+                if (it.statusCode == 401 && !request.isOpenOutcome(it)) {
+                    currentCoroutineContext()[PayabliSendMark]?.lower()
+                }
+            }
 
         override suspend fun <T> execute(
             request: PayabliRequest,

@@ -5,13 +5,20 @@ import com.payabli.example.app.demo.config.TokenServerTarget
 import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * The socket path, against a real server on the loopback interface.
@@ -234,4 +241,35 @@ class TokenServerClientTest {
                     "✗ ${TokenServerProbe.HEALTH_LABEL} unreachable: ".length,
             )
         }
+
+    @Test
+    fun `a token request cancelled while the server holds its answer ends at once, not at the read timeout`() {
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val target =
+            serve { exchange ->
+                arrived.countDown()
+                release.await(HOLD_SECONDS, TimeUnit.SECONDS)
+                exchange.close()
+            }
+        val client = client(target)
+
+        val ended =
+            runBlocking {
+                val call = launch(Dispatchers.IO) { client.mintAccessToken() }
+                assertTrue("the request never reached the server", arrived.await(HOLD_SECONDS, TimeUnit.SECONDS))
+                val joined = withTimeoutOrNull(CANCEL_BOUND_MILLIS) { call.cancelAndJoin() }
+                // Answers the held request, so a failing run ends now rather than at the read timeout.
+                release.countDown()
+                joined
+            }
+
+        assertNotNull("the cancelled request waited in its read", ended)
+    }
+
+    private companion object {
+        /** Under half the 5 s this client reads for, and far over what a disconnect takes. */
+        const val CANCEL_BOUND_MILLIS = 2_000L
+        const val HOLD_SECONDS = 30L
+    }
 }

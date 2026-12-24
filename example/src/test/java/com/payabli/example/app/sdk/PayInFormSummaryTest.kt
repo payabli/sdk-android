@@ -1,10 +1,8 @@
 package com.payabli.example.app.sdk
 
 import com.payabli.sdk.payin.form.PayInField
-import com.payabli.sdk.payin.form.PayInFieldInput
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInFormSection
-import com.payabli.sdk.payin.form.PayInFormatting
 import com.payabli.sdk.payin.form.PayInMethodType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -93,36 +91,6 @@ class PayInFormSummaryTest {
     }
 
     @Test
-    fun `the masked row names exactly the fields the form hides`() {
-        val configuration = capture.configuration
-        val masked = rowsOf(configuration)["Masked"]!!
-        configuration.methodsOffered
-            .flatMap { configuration.inputFieldsFor(it) }
-            .distinct()
-            .forEach { field ->
-                assertEquals(
-                    "${field.name}: the readout disagrees with configuration.masks",
-                    configuration.masks(field),
-                    masked.contains(field.fieldName),
-                )
-            }
-    }
-
-    @Test
-    fun `turning off account masking takes the account number out of the readout`() {
-        // The readout is what a reader checks the form against, so naming a field as masked while
-        // the form shows it in clear text is the one thing it must not do.
-        val open =
-            capture.configuration.copy(
-                formatting = PayInFormatting(masksAccountNumber = false),
-            )
-        val masked = rowsOf(open)["Masked"]!!
-
-        assertTrue("the account number is still named", !masked.contains(PayInField.AccountNumber.fieldName))
-        assertTrue("the security code stopped being named", masked.contains(PayInField.CardSecurityCode.fieldName))
-    }
-
-    @Test
     fun `a method the form will not offer is not described`() {
         // The readout is what a reader checks the form against, so an inputs list for a method no
         // payer can select reads as fields that are there and are not.
@@ -135,24 +103,6 @@ class PayInFormSummaryTest {
 
         assertTrue(rows.containsKey("Card fields"))
         assertTrue(!rows.containsKey("Bank account fields"))
-    }
-
-    @Test
-    fun `masked names no field the form does not render`() {
-        val cardOnly =
-            storeMethod.copy(
-                allowedMethods = listOf(PayInMethodType.Card),
-                defaultMethod = PayInMethodType.Card,
-            )
-        val cardFields = cardOnly.inputFieldsFor(PayInMethodType.Card)
-        val bankOnlySecrets =
-            PayInField.entries.filter { it.input == PayInFieldInput.Secret && it !in cardFields }
-
-        // Without this the test passes on an empty list, which reads the same as passing on the
-        // property it is here for.
-        assertTrue("no secret field is bank-only, so this proves nothing", bankOnlySecrets.isNotEmpty())
-        val masked = rowsOf(cardOnly)["Masked"]!!
-        bankOnlySecrets.forEach { assertTrue("${it.name} is named", !masked.contains(it.fieldName)) }
     }
 
     @Test

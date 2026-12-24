@@ -8,7 +8,6 @@ import com.payabli.sdk.payin.model.PayInStoreRequest
 import com.payabli.sdk.payin.model.PayInStoredMethod
 import com.payabli.sdk.payin.model.PayInTransaction
 import com.payabli.sdk.payin.model.PayInTransactionOptions
-import com.payabli.sdk.payin.payment.PayInSubmissionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 
@@ -19,8 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
  * at a time, so a form submission and a call made here cannot overlap in either order.
  *
  * **Hold one per screen, in whatever survives that screen's configuration changes** — a `ViewModel`, a
- * Decompose component, a presenter. [state] replays its latest value, so a collector arriving after a
- * rotation sees `Submitting` or the outcome rather than nothing.
+ * Decompose component, a presenter. [isSubmitting] replays its latest value, so a collector arriving
+ * after a rotation still reads whether a submission is in flight.
  *
  * **A form is one way to build a request, never the only way to reach an operation.** A host that has already
  * collected the instrument, or that draws its own checkout, calls the member and reads what it returns.
@@ -40,14 +39,13 @@ import kotlinx.coroutines.flow.StateFlow
  */
 public sealed class PayabliPayIn {
     /**
-     * Where the form's current submission has got to: what the form renders, and what a host reads for its
-     * own chrome.
-     *
-     * **A call made directly does not appear here.** Nothing is drawing it, and a terminal state on this flow
-     * stands until the form has delivered it, so an outcome published by a call the form did not start would
-     * wait for a reader that never comes. Such a call answers with its return value instead.
+     * Whether a submission is in flight, however it was started, and nothing else. It survives a
+     * rotation, which is the one thing a callback cannot do. It is the exclusion made observable:
+     * a second submission is refused while it is true, so a host that cannot see a direct call
+     * here cannot tell why its own next call was refused. What a direct call does not publish is
+     * its outcome, which its return value carries.
      */
-    public abstract val state: StateFlow<PayInSubmissionState>
+    public abstract val isSubmitting: StateFlow<Boolean>
 
     /**
      * Takes the payment [request] describes, returning what the service said.
@@ -56,10 +54,9 @@ public sealed class PayabliPayIn {
      * defect. The failure is a `PayabliException` and only some of them are a `PayInException`, on the same
      * terms as [captureAuthorizedTransaction].
      *
-     * **The buffers inside the request are the caller's to close.** A `SensitiveDigits` this SDK did not build
-     * is not overwritten here, so close what you built once the call has returned — `use` is the ordinary way.
-     * The form's own path builds the instrument per submission and closes it, which is why a form caller has
-     * nothing to do.
+     * **Each call sends from its own copy of the card number, security code or account number, and overwrites that
+     * copy however the call ends.** The request keeps its digits, unreadable, until it is released, so the same
+     * request can be sent again.
      *
      * **This call moves money, so it always carries an idempotency key, which the SDK mints and holds.** The
      * payment is named by [PayInTransactionOptions.paymentReference], or, for a new payment, by one the SDK mints
@@ -80,7 +77,7 @@ public sealed class PayabliPayIn {
      * [PayabliErrorType.RETRY_REFUSED].** It says the earlier attempt reached the service, and nothing about
      * whether the payment was taken. Check that payment before trying again.
      *
-     * @param request the payment to take, its buffers the caller's to close.
+     * @param request the payment to take.
      * @return the outcome, or the failure.
      */
     public abstract suspend fun capture(request: PayInRequest): Result<PayInResult>
@@ -89,10 +86,10 @@ public sealed class PayabliPayIn {
      * Stores [request]'s instrument, so a later transaction charges it without the details again.
      *
      * The failure is a `PayabliException` and never [PayInException.Unsettled], because storing moves no money.
-     * The buffers are the caller's to close, as on [capture]. No idempotency key is sent, so calling again after
+     * The digits are handled as on [capture]. No idempotency key is sent, so calling again after
      * a failure can store a second copy.
      *
-     * @param request the method to store, its buffers the caller's to close.
+     * @param request the method to store.
      * @return the stored method, or the failure.
      */
     public abstract suspend fun storeMethod(request: PayInStoreRequest): Result<PayInStoredMethod>
@@ -104,9 +101,9 @@ public sealed class PayabliPayIn {
      * Takes a card, a stored card, and a cloud device. Refuses every other method before sending the
      * request.
      *
-     * Everything [capture] says about the failure, the buffers and the idempotency key holds here too.
+     * Everything [capture] says about the failure, the digits and the idempotency key holds here too.
      *
-     * @param request the payment to hold, its buffers the caller's to close.
+     * @param request the payment to hold.
      * @return the outcome, or the failure.
      */
     public abstract suspend fun authorize(request: PayInRequest): Result<PayInResult>
@@ -165,8 +162,8 @@ public sealed class PayabliPayIn {
      * its [PayInException.Unsettled.paymentTransId], and read [PayInTransaction.status]. A status whose outcome is
      * not known may still change, so read again later rather than repeating the payment. When
      * [PayInException.Unsettled.paymentTransId] is null, the answer named no transaction. After [voidTransaction] or
-     * [captureAuthorizedTransaction], read back the identifier you passed. After [capture] or [authorize], find the
-     * transaction in the Payabli portal by its `orderId`.
+     * [captureAuthorizedTransaction], read back the identifier you passed. After [capture] or [authorize], read the
+     * payment back from your backend by the `orderId` you set on the request.
      *
      * A read moves no money and holds no key, so it runs beside a submission in flight, and a failed read is
      * never [PayInException.Unsettled]: repeating it is always safe.
@@ -181,7 +178,8 @@ public sealed class PayabliPayIn {
 
     public companion object {
         /**
-         * Builds one over [session], for [entryPoint].
+         * Builds one over [session], for [entryPoint]. A failure the SDK did not classify converts to
+         * the SDK's unknown failure, as at every entry point.
          *
          * @param session an initialized session, whose transport carries the bearer, the one 401 recovery and
          *   the replay rule. Nothing here holds a credential or a token path of its own.

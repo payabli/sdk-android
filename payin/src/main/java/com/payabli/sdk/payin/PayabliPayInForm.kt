@@ -2,13 +2,18 @@ package com.payabli.sdk.payin
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInFormLabels
 import com.payabli.sdk.payin.form.PayInFormStyle
+import com.payabli.sdk.payin.form.PayInFormSubmitter
 import com.payabli.sdk.payin.form.PayInMethodType
 import com.payabli.sdk.payin.payment.PayInSubmissionState
 import com.payabli.sdk.payin.payment.PayabliPayInOperation
@@ -17,7 +22,13 @@ import com.payabli.sdk.payin.payment.offering
 import com.payabli.sdk.payin.payment.paymentDetails
 import com.payabli.sdk.payin.payment.step
 import com.payabli.sdk.payin.ui.PayInFormContent
+import com.payabli.sdk.payin.ui.PayInFormShownDraft
 import com.payabli.sdk.payin.ui.PayInSubmitText
+import com.payabli.sdk.payin.ui.deliver
+import com.payabli.sdk.payin.ui.rememberPayInFormLease
+import com.payabli.sdk.payin.ui.rememberPayInFormShownDrafts
+import com.payabli.sdk.payin.ui.rememberPayInFormSlot
+import kotlinx.coroutines.flow.first
 
 /**
  * The Payabli payment form.
@@ -38,23 +49,28 @@ import com.payabli.sdk.payin.ui.PayInSubmitText
  * and account number are emptied after an approval or a refusal by the service, and kept after a refusal before
  * that, such as an amount the request cannot send. A field the service rejects is marked; the payer's details stay.
  *
- * **Nothing in a failure is loggable.** [onFailed] carries the failure so a host can show it or navigate away
- * from it. `PayabliException.reason` and `detail` are displayable only: some of them can quote what was
- * submitted, so a record of a failure takes the exception's code, not its text.
+ * **Nothing in a failure is loggable.** [onFailed] carries the failure so a host can act on its category or
+ * navigate away from it. `PayabliException.reason` and `detail` are neither shown nor logged: some of them can
+ * quote what was submitted, so a screen shows a message for the category and a record takes the code.
  *
  * **Consumes no window insets.** Give it a scrolling viewport that accounts for the keyboard.
  *
  * **Retention is [payIn]'s, not this composable's.** Hold it in something that survives a configuration
  * change, and a rotation keeps both the outcome of a submission in flight and everything the payer has typed.
- * Held anywhere else, the form empties whenever it leaves the composition.
+ * Held anywhere else, the form empties whenever it leaves the composition. A success empties every value the payer
+ * typed; a refusal empties only the card and bank fields.
  *
  * **Nothing typed reaches saved instance state**, so a form reopened after process death is an empty form, and
  * the interrupted payment's key died with the process: find that payment before charging again. Within one
  * process, a retry is a submission with `attempt` set to `PayabliAttempt.Retry` and the payment's `paymentReference`.
  *
- * **One form per [payIn].** The typed values are its own, so two forms given the same one draw the same
- * boxes, and two given the same one with different configurations refill each other on every frame. A second
- * form on a screen takes a second one.
+ * **One form per [payIn].** When another form already draws [payIn] as this one appears, a navigation's incoming
+ * screen included, this form throws `IllegalStateException` in a debuggable app. In any other app it draws nothing and
+ * fires no callback, even after the first form leaves. A form keeps its [payIn] until it leaves, a success included.
+ * A second form on a screen takes a second one. Forms drawn in a list each take a `key`, and forms in separate
+ * `ComposeView`s each take a view id. Handing a form another [payIn] empties what was typed for the one before, so
+ * the previous one handed back opens empty. A submission still in flight when that happens reaches [onCompleted] or
+ * [onFailed] once it lands while the form is drawn, and marks nothing on the form now drawn.
  *
  * @param payIn where a submission runs, and whose state this renders.
  * @param operation what the tap does: store the method, capture, or authorize.
@@ -63,7 +79,7 @@ import com.payabli.sdk.payin.ui.PayInSubmitText
  * @param labels wording decided at runtime; anything left out or blank comes from string resources.
  * @param style null takes `LocalPayInFormStyle`, then the host's theme.
  * @param onCompleted the service accepted it.
- * @param onFailed it did not complete, with the typed cause and the fields the service rejected; where the outcome is unknown the cause is `Unsettled` and the operation may have been carried out.
+ * @param onFailed it did not complete, with the typed cause; where the outcome is unknown the cause is `Unsettled` and the operation may have been carried out.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change; the values do not cross into the callback.
  */
 @Composable
@@ -74,8 +90,8 @@ public fun PayabliPayInForm(
     modifier: Modifier = Modifier,
     labels: PayInFormLabels = PayInFormLabels(),
     style: PayInFormStyle? = null,
-    onCompleted: (PayInSubmissionState.Succeeded) -> Unit,
-    onFailed: (PayInSubmissionState.Failed) -> Unit,
+    onCompleted: (PayInFormSuccess) -> Unit,
+    onFailed: (PayabliException) -> Unit,
     onMethodChanged: (PayInMethodType) -> Unit,
 ) {
     // The typed values, the reports and the submission the tap starts are this module's, not the contract's:
@@ -87,7 +103,57 @@ public fun PayabliPayInForm(
         when (payIn) {
             is PayInPaymentFlow -> payIn
         }
-    val submission by payIn.state.collectAsState()
+    // Before the branch, so a form drawing and a form skipped find the same drafts.
+    val drafts = rememberPayInFormShownDrafts()
+    if (rememberPayInFormLease(impl.lease)) {
+        LeasedPayInForm(
+            impl,
+            drafts,
+            operation,
+            configuration,
+            modifier,
+            labels,
+            style,
+            onCompleted,
+            onFailed,
+            onMethodChanged,
+        )
+    } else {
+        SideEffect { drafts.handedAway(impl.draft) }
+    }
+}
+
+/**
+ * The form drawing [impl], which holds its lease.
+ *
+ * @param impl the flow the form draws.
+ * @param drafts the drafts kept for the form's position.
+ * @param operation what the tap does.
+ * @param configuration what to collect and how to arrange it.
+ * @param modifier the layout modifier.
+ * @param labels the caller's wording.
+ * @param style the form's style, or the theme's.
+ * @param onCompleted the service accepted it.
+ * @param onFailed it did not complete.
+ * @param onMethodChanged the displayed method moved.
+ */
+@Composable
+private fun LeasedPayInForm(
+    impl: PayInPaymentFlow,
+    drafts: PayInFormShownDraft,
+    operation: PayabliPayInOperation,
+    configuration: PayInFormConfiguration,
+    modifier: Modifier,
+    labels: PayInFormLabels,
+    style: PayInFormStyle?,
+    onCompleted: (PayInFormSuccess) -> Unit,
+    onFailed: (PayabliException) -> Unit,
+    onMethodChanged: (PayInMethodType) -> Unit,
+) {
+    val shown = rememberPayInFormSlot(drafts, impl.draft)
+    // After the composition is applied, so a discarded one empties nothing.
+    SideEffect { shown.show(impl.draft, impl.lease) }
+    val submission by impl.submissionState.collectAsState()
 
     // An authorization takes entered card data only, so a bank tab beside it is a form no request can be
     // made from.
@@ -103,6 +169,18 @@ public fun PayabliPayInForm(
     val step = operation.step
     LaunchedEffect(impl, step) { impl.reports.presented(step) }
 
+    // A flow submitted and then replaced before its outcome landed still reports it to the host, drawing nothing.
+    val completed by rememberUpdatedState(onCompleted)
+    val failed by rememberUpdatedState(onFailed)
+    shown.awaited.filter { it !== impl }.forEach { submitted ->
+        key(submitted) {
+            LaunchedEffect(submitted) {
+                submitted.deliverWhenItLands(shown, { completed(it) }, { failed(it) })
+                shown.awaited.remove(submitted)
+            }
+        }
+    }
+
     PayInFormContent(
         submission = submission,
         draft = impl.draft,
@@ -117,12 +195,15 @@ public fun PayabliPayInForm(
         onSubmit = { values ->
             // Before the send, so a submit that never reaches the service is still counted.
             impl.reports.submitted(operation.step)
-            impl.start(operation, values)
+            impl.start(operation, values, offered.accountHolderType).also { started ->
+                if (started && impl !in shown.awaited) shown.awaited += impl
+            }
         },
         onCompleted = { outcome ->
             try {
                 onCompleted(outcome)
             } finally {
+                shown.awaited.remove(impl)
                 impl.consume()
             }
         },
@@ -130,9 +211,39 @@ public fun PayabliPayInForm(
             try {
                 onFailed(outcome)
             } finally {
+                shown.awaited.remove(impl)
                 impl.consume()
             }
         },
         onMethodChanged = onMethodChanged,
+        formMethod = shown.method,
+        submitter = shown,
     )
+}
+
+/**
+ * Waits for the outcome of a submission to this flow made by a form that now draws another, and hands it to the
+ * caller, marking no field and showing no message. Nothing is handed over when a form drawing this flow already did,
+ * or when the submission pending is another form's.
+ *
+ * @param form the form that submitted.
+ * @param onCompleted the service accepted it.
+ * @param onFailed it did not complete.
+ */
+private suspend fun PayInPaymentFlow.deliverWhenItLands(
+    form: PayInFormSubmitter,
+    onCompleted: (PayInFormSuccess) -> Unit,
+    onFailed: (PayabliException) -> Unit,
+) {
+    if (draft.submitter !== form) return
+    val outcome = submissionState.first { it != PayInSubmissionState.Submitting }
+    if (!draft.submissionPending || draft.submitter !== form) return
+    reports.refusedFields((outcome as? PayInSubmissionState.Failed)?.fieldErrors.orEmpty())
+    try {
+        draft.submissionPending =
+            outcome.deliver({ if (sent(outcome)) draft.clearAfter(it) }, onCompleted, onFailed)
+        if (!draft.submissionPending) draft.submitter = null
+    } finally {
+        consume()
+    }
 }

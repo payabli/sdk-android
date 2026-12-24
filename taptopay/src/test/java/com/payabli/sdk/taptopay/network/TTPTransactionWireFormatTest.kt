@@ -1,5 +1,6 @@
 package com.payabli.sdk.taptopay.network
 
+import com.payabli.sdk.core.model.PayabliCurrency
 import com.payabli.sdk.core.network.PayabliJson
 import com.payabli.sdk.taptopay.model.TapToPayCustomerData
 import com.payabli.sdk.taptopay.model.TapToPayInvoiceData
@@ -18,8 +19,7 @@ import java.math.BigDecimal
  * What the two MoneyIn routes are sent, field by field.
  *
  * Encoding only, with no transport in it. What a body looks like on the wire is a separate question from
- * how a call is classified, and the sibling SDK keeps the same split for the same reason: these are the
- * assertions that catch a field quietly changing shape.
+ * how a call is classified: these are the assertions that catch a field quietly changing shape.
  */
 class TTPTransactionWireFormatTest {
     private fun encode(body: InitiateBody): String = PayabliJson.format.encodeToString(InitiateBody.serializer(), body)
@@ -123,12 +123,17 @@ class TTPTransactionWireFormatTest {
     }
 
     @Test
-    fun `a currency is upper-cased and a blank one is omitted`() {
-        val named = encode(body(TapToPayPaymentDetails(BigDecimal("1"), currency = "usd")))
-        assertTrue(named, named.contains(""""currency":"USD""""))
+    fun `a currency is sent as its code`() {
+        val named = encode(body(TapToPayPaymentDetails(BigDecimal("1"), currency = PayabliCurrency.USD)))
 
-        val blank = encode(body(TapToPayPaymentDetails(BigDecimal("1"), currency = "   ")))
-        assertFalse(blank, blank.contains("currency"))
+        assertTrue(named, named.contains(""""currency":"USD""""))
+    }
+
+    @Test
+    fun `an omitted currency is sent as USD`() {
+        val omitted = encode(body(TapToPayPaymentDetails(BigDecimal("1"))))
+
+        assertTrue(omitted, omitted.contains(""""currency":"USD""""))
     }
 
     @Test
@@ -208,7 +213,7 @@ class TTPTransactionWireFormatTest {
     @Test
     fun `nothing that identifies a payer or a payment survives a toString`() {
         val customer = TapToPayCustomerData(firstName = "Ada", billingEmail = "ada@example.com")
-        val details = TapToPayPaymentDetails(BigDecimal("10"), currency = "USD")
+        val details = TapToPayPaymentDetails(BigDecimal("10"), currency = PayabliCurrency.USD)
         val read = cardRead(cardNetwork = "Visa", providerResponse = """{"source":{"card":{"last4":"1111"}}}""")
 
         listOf(

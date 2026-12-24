@@ -1,11 +1,10 @@
 package com.payabli.example.app.sdk
 
 import android.content.Context
+import com.payabli.example.app.demo.payment.FailureText
 import com.payabli.example.app.demo.sample.SampleIdentity
 import com.payabli.example.app.demo.terminal.ChargeReceipt
 import com.payabli.example.app.demo.terminal.TerminalController
-import com.payabli.example.app.demo.terminal.TerminalEvent
-import com.payabli.example.app.demo.terminal.TerminalEventCode
 import com.payabli.example.app.demo.terminal.TerminalFailure
 import com.payabli.example.app.demo.terminal.TerminalFailureReason
 import com.payabli.example.app.demo.terminal.TerminalSessionState
@@ -39,8 +38,8 @@ import java.math.RoundingMode
 /**
  * The Tap to pay screen, driven by the card-present SDK.
  *
- * Translates the SDK's states into the screen's, and its phases into the event stream. Built on first
- * use: building it needs a session, which needs the token server to have answered.
+ * Translates the SDK's states into the screen's, and names each one as the SDK declares it for the log. Built
+ * on first use: building it needs a session, which needs the token server to have answered.
  */
 class TapToPayTerminal(
     private val appContext: Context,
@@ -52,8 +51,8 @@ class TapToPayTerminal(
     private val _sessionState = MutableStateFlow(TerminalSessionState.Idle)
     override val sessionState: StateFlow<TerminalSessionState> = _sessionState.asStateFlow()
 
-    private val _events = MutableSharedFlow<TerminalEvent>(replay = 0, extraBufferCapacity = 64)
-    override val events: Flow<TerminalEvent> = _events.asSharedFlow()
+    private val stateNames = SessionStateNameFeed()
+    override val sessionStateNames: Flow<String> = stateNames.names
 
     private val _isReady = MutableStateFlow(false)
     override val isReady: StateFlow<Boolean> = _isReady.asStateFlow()
@@ -62,7 +61,7 @@ class TapToPayTerminal(
     override val failureReason: StateFlow<TerminalFailureReason?> = _failureReason.asStateFlow()
 
     /**
-     * The message of the error that landed the ineligible reason: set when one is caught, kept
+     * The line for the error that landed the ineligible reason: set when one is caught, kept
      * while the landing stands, cleared by any other state. The reason decides when it shows.
      */
     private val _deviceFailure = MutableStateFlow<String?>(null)
@@ -77,32 +76,20 @@ class TapToPayTerminal(
     private var collecting: Job? = null
 
     /**
-     * A device that owes activation is a handoff, not a failure.
-     *
-     * `initialize` throws for it, because the reader did not come up. The screen reads that as setup having
-     * failed while the step list has already moved on to activation, so the same state was reported two
-     * ways at once. The session is what says which happened, and the demo controller answers success here
-     * for the same reason.
+     * A setup the SDK hands off to activation reads as success, as the demo controller answers it. `initialize`
+     * throws for it, and the screen would otherwise show setup failed beside the activation step.
      */
     override suspend fun initialize(): Result<Unit> =
         attempt { terminal().initialize() }
             .recoverCatching { failure ->
-                if (terminal?.sessionState?.value !is TapToPaySessionState.PendingActivation) throw failure
+                if (!handsOffToActivation(failure, terminal?.sessionState?.value)) throw failure
             }
 
     override suspend fun charge(amount: BigDecimal): Result<ChargeReceipt> =
         attempt {
             val ttp = terminal()
-            // No NFC events here. `charge` is one call covering the open, the tap and the close, so a
-            // pair emitted around it would name the radio and time the whole payment: NfcStarted before
-            // the transaction is even opened, NfcCompleted after the closing call returns. The two events
-            // below are true of that span. `DemoTerminalController` emits the NFC pair because it stands
-            // in for the reader and does know where the tap begins.
-            emit(TerminalEventCode.ChargeInitiated, "amount=$amount")
-            // The same identity the card-not-present flow charges under. The service refuses a customer
-            // object whose three always-present fields are blank, which is what the default carries, so a
-            // tap taken without this cannot be opened at all. It also names the device in a dashboard,
-            // which is why the card-not-present side has always sent it.
+            // The same identity the card-not-present flow charges under. The service refuses a customer object
+            // whose three always-present fields are blank, as the default's are, so a tap without it cannot be opened.
             val receipt =
                 try {
                     ttp.charge(
@@ -122,30 +109,14 @@ class TapToPayTerminal(
                     throw failure
                 }
             openAmount = openAmountAfter(openAmount, amount, capture = null)
-            emit(TerminalEventCode.UpdateCompleted, receipt.cardNetwork.orEmpty())
             ChargeReceipt(receipt.paymentTransId)
         }
 
-    /**
-     * Activation leaves the session idle, so this sets the terminal up as well.
-     *
-     * The setup runs in its own attempt and its failure is not returned. The code is single use and is
-     * spent the moment activation succeeds, so folding a later setup failure into this result would
-     * report the activation as refused and send someone to spend a code that no longer exists. A setup
-     * that fails is on the session state, where the setup step reads it.
-     */
-    override suspend fun activateDevice(activationCode: String): Result<Unit> {
-        val activated =
-            attempt {
-                val ttp = terminal()
-                emit(TerminalEventCode.ActivationStarted)
-                ttp.activateDevice(activationCode)
-                emit(TerminalEventCode.ActivationCompleted)
-            }
-        if (activated.isFailure) return activated
-        attempt { terminal().initialize() }
-        return activated
-    }
+    override suspend fun activateDevice(activationCode: String): Result<Unit> =
+        attempt { terminal().activateDevice(activationCode) }
+
+    override suspend fun close(paymentTransId: String): Result<Unit> =
+        attempt { terminal().closeCapturedCharge(paymentTransId) }
 
     override fun activationId(): String? =
         (terminal?.sessionState?.value as? TapToPaySessionState.PendingActivation)?.activationId
@@ -169,16 +140,13 @@ class TapToPayTerminal(
 
     private suspend fun publish(state: TapToPaySessionState) {
         val shown = state.asTerminalState()
-        val wasCharging = _sessionState.value.isCharging
         _sessionState.value = shown
         _isReady.value = shown == TerminalSessionState.Ready
         _failureReason.value = (state as? TapToPaySessionState.Failed)?.reason?.asTerminalReason()
-        // The message lives as long as the landing does: kept while the reason is ineligible,
+        // The line lives as long as the landing does: kept while the reason is ineligible,
         // cleared by any other state, so a stale one cannot read as the current failure's.
         if (_failureReason.value != TerminalFailureReason.DeviceIneligible) _deviceFailure.value = null
-        // A charge ending is not the reader coming up.
-        if (wasCharging && shown == TerminalSessionState.Ready) return
-        state.asEventCode()?.let { emit(it) }
+        stateNames.publish(state)
     }
 
     private fun TapToPayFailureReason.asTerminalReason(): TerminalFailureReason =
@@ -193,80 +161,180 @@ class TapToPayTerminal(
             TapToPayFailureReason.SESSION_ENDED -> TerminalFailureReason.SessionEnded
         }
 
-    private fun TapToPaySessionState.asTerminalState(): TerminalSessionState =
-        when (this) {
-            TapToPaySessionState.Idle -> TerminalSessionState.Idle
-            TapToPaySessionState.AttestingDevice -> TerminalSessionState.AttestingDevice
-            TapToPaySessionState.FetchingConfig -> TerminalSessionState.FetchingConfig
-            TapToPaySessionState.InitializingReader -> TerminalSessionState.InitializingReader
-            TapToPaySessionState.Ready -> TerminalSessionState.Ready
-            is TapToPaySessionState.Charging ->
-                when (activity) {
-                    TapToPayChargeActivity.OPENING -> TerminalSessionState.OpeningPayment
-                    TapToPayChargeActivity.WAITING_FOR_CARD -> TerminalSessionState.WaitingForCard
-                    TapToPayChargeActivity.CLOSING -> TerminalSessionState.ClosingPayment
-                }
-            TapToPaySessionState.SessionExpired -> TerminalSessionState.SessionExpired
-            TapToPaySessionState.Reinitializing -> TerminalSessionState.Reinitializing
-            is TapToPaySessionState.PendingActivation -> TerminalSessionState.PendingActivation
-            is TapToPaySessionState.Failed -> TerminalSessionState.Error
-        }
-
-    /** The phases that have an event of their own. A failure is the result line's to report. */
-    private fun TapToPaySessionState.asEventCode(): TerminalEventCode? =
-        when (this) {
-            TapToPaySessionState.AttestingDevice -> TerminalEventCode.AttestationStarted
-            TapToPaySessionState.FetchingConfig -> TerminalEventCode.ConfigReceived
-            TapToPaySessionState.InitializingReader -> TerminalEventCode.ReaderInitializing
-            TapToPaySessionState.Ready -> TerminalEventCode.ReaderReady
-            TapToPaySessionState.SessionExpired -> TerminalEventCode.SessionExpired
-            TapToPaySessionState.Reinitializing -> TerminalEventCode.ReinitializeStarted
-            is TapToPaySessionState.PendingActivation -> TerminalEventCode.DevicePendingActivation
-            TapToPaySessionState.Idle, is TapToPaySessionState.Charging, is TapToPaySessionState.Failed -> null
-        }
-
-    /** A withdrawn caller unwinds. Turning it into a failed [Result] reports an error to a screen that left. */
+    /**
+     * A withdrawn caller unwinds. Turning it into a failed [Result] reports an error to a screen that left.
+     *
+     * @param block the action.
+     * @return the action's value, or its failure in the screen's words.
+     */
     private suspend fun <T> attempt(block: suspend () -> T): Result<T> =
         try {
             Result.success(block())
         } catch (withdrawn: CancellationException) {
             throw withdrawn
         } catch (failure: PayabliException) {
-            failure.ineligibleMessage?.let { _deviceFailure.value = it }
+            failure.ineligibleLine?.let { _deviceFailure.value = it }
             Result.failure(failure.forScreen())
         } catch (failure: Exception) {
             Result.failure(failure)
         }
+}
 
-    private suspend fun emit(
-        code: TerminalEventCode,
-        detail: String = "",
-    ) = _events.emit(TerminalEvent(code, detail))
+/** The screen's state for the SDK's. The demo controller names each the way [caseName] names the SDK's. */
+internal fun TapToPaySessionState.asTerminalState(): TerminalSessionState =
+    when (this) {
+        TapToPaySessionState.Idle -> TerminalSessionState.Idle
+        TapToPaySessionState.AttestingDevice -> TerminalSessionState.AttestingDevice
+        TapToPaySessionState.FetchingConfig -> TerminalSessionState.FetchingConfig
+        TapToPaySessionState.InitializingReader -> TerminalSessionState.InitializingReader
+        TapToPaySessionState.Ready -> TerminalSessionState.Ready
+        is TapToPaySessionState.Charging ->
+            when (activity) {
+                TapToPayChargeActivity.OPENING -> TerminalSessionState.OpeningPayment
+                TapToPayChargeActivity.WAITING_FOR_CARD -> TerminalSessionState.WaitingForCard
+                TapToPayChargeActivity.CLOSING -> TerminalSessionState.ClosingPayment
+            }
+        TapToPaySessionState.SessionExpired -> TerminalSessionState.SessionExpired
+        TapToPaySessionState.Reinitializing -> TerminalSessionState.Reinitializing
+        is TapToPaySessionState.PendingActivation -> TerminalSessionState.PendingActivation
+        is TapToPaySessionState.Failed -> TerminalSessionState.Error
+    }
+
+/**
+ * The SDK's name for this state's case, without its payload. An exhaustive `when`, so a state a later SDK adds
+ * fails to compile here, and not the class's simple name, which R8 can rename.
+ */
+internal fun TapToPaySessionState.caseName(): String =
+    when (this) {
+        TapToPaySessionState.Idle -> "Idle"
+        TapToPaySessionState.AttestingDevice -> "AttestingDevice"
+        TapToPaySessionState.FetchingConfig -> "FetchingConfig"
+        TapToPaySessionState.InitializingReader -> "InitializingReader"
+        TapToPaySessionState.Ready -> "Ready"
+        is TapToPaySessionState.Charging -> "Charging"
+        TapToPaySessionState.SessionExpired -> "SessionExpired"
+        TapToPaySessionState.Reinitializing -> "Reinitializing"
+        is TapToPaySessionState.PendingActivation -> "PendingActivation"
+        is TapToPaySessionState.Failed -> "Failed"
+    }
+
+/**
+ * The SDK's state names, each once it changes. Nothing is replayed, so a subscriber that arrives late, such as a
+ * screen opened again, does not log the state already current, and a charge's activities log `Charging` once.
+ *
+ * Its own type so that what it keeps between two states is testable without a terminal.
+ */
+internal class SessionStateNameFeed {
+    // extraBufferCapacity keeps an emit from suspending the state collector while nothing is listening.
+    private val emitted = MutableSharedFlow<String>(replay = 0, extraBufferCapacity = 64)
+    val names: Flow<String> = emitted.asSharedFlow()
+
+    /** The last name emitted, starting from the state a session starts in, which is not a change. */
+    private var last: String = TapToPaySessionState.Idle.caseName()
+
+    suspend fun publish(state: TapToPaySessionState) {
+        stateNameChange(last, state)?.let { name ->
+            last = name
+            emitted.emit(name)
+        }
+    }
+}
+
+/** The name to log once the session reaches [state], or null when its name has not changed from [previous]. */
+internal fun stateNameChange(
+    previous: String,
+    state: TapToPaySessionState,
+): String? = state.caseName().takeIf { it != previous }
+
+/**
+ * The operator's line for a failure, read from a Tap to Pay failure's capture and payment when it is one.
+ *
+ * @return the failure in this app's words.
+ */
+internal fun PayabliException.forScreen(): TerminalFailure =
+    (this as? TapToPayException).let { forScreen(it?.capture ?: TapToPayCapture.NOT_CHARGED, it?.paymentTransId) }
+
+/**
+ * Whether the card was charged is read first: the category alone can say try again after a sale that may be taken.
+ * An uncharged failure reads this app's ineligible-device or activation line, else its category's message, never
+ * its `reason`, which is the service's text. The code stays on the cause, in the failure's `toString`.
+ *
+ * @param capture whether the card was charged.
+ * @param paymentTransId the payment the failure belongs to, kept whatever the capture so the screen can close it.
+ * @return the failure in this app's words.
+ */
+internal fun PayabliException.forScreen(
+    capture: TapToPayCapture,
+    paymentTransId: String?,
+): TerminalFailure {
+    val charge = chargeLine(capture, paymentTransId)
+    return TerminalFailure(
+        charge ?: ineligibleLine ?: activationLine ?: FailureText.terminal(toPaymentError().kind),
+        this,
+        code.toString(),
+        asksForSetup = type == PayabliErrorType.DEVICE_NOT_PENDING,
+        warnsOfCharge = charge != null,
+        paymentTransId = paymentTransId,
+    )
+}
+
+private fun chargeLine(
+    capture: TapToPayCapture,
+    paymentTransId: String?,
+): String? {
+    val line =
+        when (capture) {
+            TapToPayCapture.CHARGED -> "The card was charged. Don't charge it again."
+            TapToPayCapture.UNKNOWN -> "This payment may have gone through. Check before charging again."
+            TapToPayCapture.NOT_CHARGED -> return null
+        }
+    return if (paymentTransId == null) line else "$line · txn $paymentTransId"
 }
 
 /**
- * An SDK failure's `message` is its classification, so the line a person reads is built from `reason` and the
- * catalog number support looks up.
+ * This app's own line for a refused activation, naming what the operator does next, or null for any other error.
+ * The category alone would give six refusals with six different remedies one line.
  */
-internal fun PayabliException.forScreen(): TerminalFailure = TerminalFailure("$reason ($code)", this)
+internal val PayabliException.activationLine: String?
+    get() =
+        when (type) {
+            PayabliErrorType.ACTIVATION_CODE_MALFORMED -> "Enter the six-digit activation code."
+            PayabliErrorType.ACTIVATION_CODE_INCORRECT ->
+                "That activation code isn't right. Check it and enter it again."
+            PayabliErrorType.ACTIVATION_CODE_EXPIRED -> "That activation code has expired. Get a new code and enter it."
+            PayabliErrorType.ACTIVATION_ATTEMPTS_EXHAUSTED ->
+                "Too many wrong codes were entered. Get a new code and enter it."
+            PayabliErrorType.ACTIVATION_CODE_NOT_ISSUED ->
+                "No activation code has been issued for this phone. Get a code and enter it."
+            PayabliErrorType.DEVICE_NOT_PENDING -> "This phone isn't waiting for activation. Set up the terminal again."
+            else -> null
+        }
 
 /**
- * The message of an error whose landing is the ineligible reason, or null when it landed another.
+ * The log's detail for a failed step: its catalog code, or the class name of a failure the SDK did not raise.
  *
- * Four error codes land that one reason and a line fixed to the reason cannot say which, so the
- * thrown error's message, which is its code's own text, is carried beside the reason.
+ * @param failure the failure, before or after [forScreen].
+ * @return the detail, never the failure's text.
  */
-internal val PayabliException.ineligibleMessage: String?
-    get() = message.takeIf { type in INELIGIBLE_TYPES }
+internal fun failureEventDetail(failure: Throwable): String =
+    "code=" + ((failure as? TerminalFailure)?.code ?: failure.toPaymentError().code)
 
-/** The error codes whose landing is the ineligible reason, so their messages are its line. */
-internal val INELIGIBLE_TYPES: Set<PayabliErrorType> =
-    setOf(
-        PayabliErrorType.DEVICE_OS_UNSUPPORTED,
-        PayabliErrorType.DEVICE_HARDWARE_UNSUPPORTED,
-        PayabliErrorType.READER_DEVICE_REFUSED,
-        PayabliErrorType.DEVICE_IDENTITY_UNAVAILABLE,
-    )
+/**
+ * This app's own line for an error whose landing is the ineligible reason, or null when it landed another.
+ *
+ * Four error codes land that one reason, so the line is chosen by the error's type. The code stays on the
+ * cause, in the failure's `toString`.
+ */
+internal val PayabliException.ineligibleLine: String?
+    get() =
+        when (type) {
+            PayabliErrorType.DEVICE_OS_UNSUPPORTED -> "This phone's Android version is too old for Tap to Pay."
+            PayabliErrorType.DEVICE_HARDWARE_UNSUPPORTED -> "This phone can't take contactless payments."
+            PayabliErrorType.READER_DEVICE_REFUSED ->
+                "This device isn't set up for Tap to Pay. Contact Payabli support with the device ID."
+            PayabliErrorType.DEVICE_IDENTITY_UNAVAILABLE -> "This phone couldn't be identified for Tap to Pay."
+            else -> null
+        }
 
 /**
  * A charge for the open sale's amount, compared in cents as the SDK charges it, so `1.0`, `1.00` and `1.001`
@@ -303,3 +371,21 @@ internal fun openAmountAfter(
         TapToPayCapture.NOT_CHARGED -> open
         null -> open.takeUnless { attemptFor(amount, it) == PayabliAttempt.Retry }
     }
+
+/**
+ * Whether a failed setup is the handoff to activation: the SDK raised one of the types it lands a wait for, and the
+ * session waits. Both types arise only after the SDK resets the session. A setup that never reached the SDK, or was
+ * abandoned before it ran, fails with another type and can leave an earlier wait standing.
+ *
+ * @param failure what the setup failed with, as the screen reads it.
+ * @param session the session's state now, or null when there is no session.
+ * @return true when the setup should read as done.
+ */
+internal fun handsOffToActivation(
+    failure: Throwable,
+    session: TapToPaySessionState?,
+): Boolean {
+    val type = ((failure as? TerminalFailure)?.cause as? PayabliException)?.type
+    return session is TapToPaySessionState.PendingActivation &&
+        (type == PayabliErrorType.DEVICE_PENDING_ACTIVATION || type == PayabliErrorType.PERMISSION_DENIED)
+}

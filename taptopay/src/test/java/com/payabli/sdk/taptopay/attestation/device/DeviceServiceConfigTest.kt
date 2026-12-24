@@ -138,6 +138,7 @@ class DeviceServiceConfigTest {
 
             assertTrue("$failure", failure is DeviceServiceException.Forbidden)
             assertEquals(HTTP_FORBIDDEN, (failure as DeviceServiceException).resultCode)
+            assertEquals(HTTP_FORBIDDEN, failure.httpStatus)
             assertEquals("the gateway sends no service text", "", failure.reason)
         }
 
@@ -216,7 +217,7 @@ class DeviceServiceConfigTest {
         }
 
     @Test
-    fun `the sibling platform's credentials do not decode as this platform's`() =
+    fun `credentials for another platform do not decode as this platform's`() =
         runTest(timeout = TEST_TIMEOUT) {
             // No ppId and no hostPort, which is what makes the platform discriminator self-enforcing.
             val (client, _) =

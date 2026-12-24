@@ -1,6 +1,6 @@
 package com.payabli.sdk.core.auth
 
-import androidx.annotation.VisibleForTesting
+import com.payabli.sdk.core.SessionWiring
 import com.payabli.sdk.core.config.PayabliConfig
 import com.payabli.sdk.core.config.isHeaderSafe
 import com.payabli.sdk.core.logging.LogCategory
@@ -14,6 +14,11 @@ import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.network.PayabliSendMark
 import com.payabli.sdk.core.network.impl.RedactedCause
+import com.payabli.sdk.core.telemetry.TelemetryEvents
+import com.payabli.sdk.core.telemetry.TelemetryProperties
+import com.payabli.sdk.core.telemetry.TelemetryProperty
+import com.payabli.sdk.core.telemetry.TelemetryRecorders
+import com.payabli.sdk.core.telemetry.failureTypeOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -29,6 +34,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.WeakReference
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
@@ -40,6 +46,14 @@ private const val REASON_BLANK_TOKEN = "the tokenProvider returned a blank token
 private const val REASON_UNUSABLE_TOKEN = "the tokenProvider returned a token that cannot be a header value"
 private const val REASON_UNCHANGED_TOKEN = "the tokenProvider returned the rejected token"
 private const val REASON_PROVIDER_READ_UNMINTED = "the tokenProvider read the token it was called to mint"
+
+// The `reason` values `auth.tokenFailed` reports, one per way a provider call gives no usable token.
+private const val FAILED_THREW = "threw"
+private const val FAILED_TIMED_OUT = "timedOut"
+private const val FAILED_BLANK_TOKEN = "blankToken"
+private const val FAILED_UNUSABLE_TOKEN = "unusableToken"
+private const val FAILED_UNCHANGED_TOKEN = "unchangedToken"
+private const val FAILED_REENTERED = "reentered"
 
 /**
  * The ceiling on one call to the host's token provider.
@@ -79,6 +93,7 @@ internal class PayabliAuth(
     private val config: PayabliConfig,
     private val logger: SdkLogger = LoggerRegistry.of(LogCategory.AUTH),
     private val providerTimeoutMillis: Long = DEFAULT_PROVIDER_TIMEOUT_MILLIS,
+    wiring: SessionWiring = SessionWiring.PRODUCTION,
 ) {
     init {
         // RetryPolicy validates its timings the same way. Zero or negative would time out before the
@@ -86,10 +101,7 @@ internal class PayabliAuth(
         require(providerTimeoutMillis > 0) { "providerTimeoutMillis must be positive" }
     }
 
-    // Not private so a test can hold it and force the cleanup and commit paths to contend. Both run under
-    // NonCancellable precisely for that case, and an uncontended lock cannot demonstrate it.
-    @VisibleForTesting
-    internal val mutex = Mutex()
+    private val mutex: Mutex = wiring.authLock ?: Mutex()
 
     // Null until the first mint. Nothing is passed in, so the first read is what obtains a token.
     private var currentToken: String? = null
@@ -183,6 +195,15 @@ internal class PayabliAuth(
     }
 
     /**
+     * The token held now, without calling the provider.
+     *
+     * @return the token held, or null when none is held, a mint or refresh is in flight, or this instance is finished.
+     */
+    @JvmSynthetic
+    internal suspend fun heldToken(): String? =
+        mutex.withLock { currentToken.takeIf { inFlight == null && finished == null } }
+
+    /**
      * Reports [rejectedToken] as refused and returns the token to use instead: finished refuses,
      * already rotated answers, a refresh in flight is joined, otherwise this caller runs the
      * provider. The claim is created here alone, so once [finished] is set no caller reaches it.
@@ -241,19 +262,6 @@ internal class PayabliAuth(
         mutex.withLock { if (pinnedRefusal == refused) pinnedRefusal = null }
     }
 
-    /** Drops the held token and any in-flight claim, and revives a finished instance. */
-    @VisibleForTesting
-    internal suspend fun reset() {
-        mutex.withLock {
-            currentToken = null
-            inFlight = null
-            pinnedRefusal = null
-            // Without this a test that finishes the instance leaves it dead for every later one, and the
-            // failure lands somewhere unrelated.
-            finished = null
-        }
-    }
-
     /**
      * [rejectedToken] is null for a first mint, which has nothing to have been refused.
      *
@@ -271,6 +279,7 @@ internal class PayabliAuth(
         // Appended rather than replaced: an element is keyed by its companion, so installing a fresh one
         // hides every enclosing refresh, and a call back into one of those joins the refresh awaiting it.
         val marks = currentCoroutineContext()[RefreshInProgress]?.marks.orEmpty() + Mark(this, refresh.id)
+        val startedAt = System.nanoTime()
 
         val minted: String? =
             try {
@@ -283,7 +292,7 @@ internal class PayabliAuth(
                 // A provider can raise cancellation of its own, from a nested timeout for instance, while
                 // this coroutine is still active. That is a provider failure, not the caller withdrawing.
                 if (currentCoroutineContext().isActive) {
-                    fail(shared, providerFailure(cancellation))
+                    fail(shared, providerFailure(cancellation)) { reportThrown(refresh, startedAt, cancellation) }
                 }
                 // Waiters were not cancelled, so they get a token failure; a foreign CancellationException
                 // would make their own scope look like it is unwinding.
@@ -294,7 +303,7 @@ internal class PayabliAuth(
                 throw cancellation
             } catch (failure: Exception) {
                 // Exception, not Throwable: an OutOfMemoryError or LinkageError is not a token failure.
-                fail(shared, providerFailure(failure))
+                fail(shared, providerFailure(failure)) { reportThrown(refresh, startedAt, failure) }
             } catch (fatal: Throwable) {
                 // It still reaches the caller unchanged, but the claim cannot outlive it or every later
                 // reader waits on a deferred nobody owns. No cause attached: it would pin whatever died.
@@ -308,18 +317,22 @@ internal class PayabliAuth(
             minted ?: fail(
                 shared,
                 PayabliGenericException(PayabliErrorType.TOKEN_PROVIDER_FAILED, REASON_PROVIDER_TIMEOUT),
-            )
+            ) { reportFailed(FAILED_TIMED_OUT, startedAt) }
 
         // A blank token cannot authenticate anything, so it is refused rather than installed. This is the
         // only place the rule holds, since nothing validates a token before it reaches here.
         if (fresh.isBlank()) {
-            fail(shared, PayabliGenericException(PayabliErrorType.TOKEN_PROVIDER_FAILED, REASON_BLANK_TOKEN))
+            fail(shared, PayabliGenericException(PayabliErrorType.TOKEN_PROVIDER_FAILED, REASON_BLANK_TOKEN)) {
+                reportFailed(FAILED_BLANK_TOKEN, startedAt)
+            }
         }
 
         // A CR or LF here would be header injection, and the platform would throw an unchecked exception from
         // inside the transport rather than a PayabliException. Refused for the same reason blank is.
         if (!fresh.isHeaderSafe()) {
-            fail(shared, PayabliGenericException(PayabliErrorType.TOKEN_PROVIDER_FAILED, REASON_UNUSABLE_TOKEN))
+            fail(shared, PayabliGenericException(PayabliErrorType.TOKEN_PROVIDER_FAILED, REASON_UNUSABLE_TOKEN)) {
+                reportFailed(FAILED_UNUSABLE_TOKEN, startedAt)
+            }
         }
 
         // The same credential the server just refused. Committing it would publish a rotation that did not
@@ -327,7 +340,9 @@ internal class PayabliAuth(
         // would be unchanged, the next rejection starts another provider call instead of taking the
         // already-rotated shortcut: one provider call per 401, for as long as the provider keeps doing it.
         if (fresh == rejectedToken) {
-            fail(shared, PayabliGenericException(PayabliErrorType.TOKEN_PROVIDER_FAILED, REASON_UNCHANGED_TOKEN))
+            fail(shared, PayabliGenericException(PayabliErrorType.TOKEN_PROVIDER_FAILED, REASON_UNCHANGED_TOKEN)) {
+                reportFailed(FAILED_UNCHANGED_TOKEN, startedAt)
+            }
         }
 
         // Emitted under the same lock that commits and releases, so a second refresh cannot publish its
@@ -335,8 +350,9 @@ internal class PayabliAuth(
         // NonCancellable for the same reason as the failure path: the token is already minted, and
         // cancellation arriving while this lock is contended would leave the claim set with no owner.
         val rotated = rejectedToken != null
+        val lock = mutex
         withContext(NonCancellable) {
-            mutex.withLock {
+            lock.withLock {
                 currentToken = fresh
                 // A first mint replaces nothing, so it is not a rotation and [tokenChanges] does not carry
                 // it. Emitting it would report every session's first request as a refresh, to a collector
@@ -355,6 +371,53 @@ internal class PayabliAuth(
     }
 
     /**
+     * Reports a provider call that raised: `reentered` when what it raised is the refusal of its read of the token
+     * it was minting, otherwise `threw` with the type it raised.
+     *
+     * @param refresh the refresh whose provider call raised.
+     * @param startedAt when the provider was called.
+     * @param failure what the provider raised.
+     */
+    private fun reportThrown(
+        refresh: Refresh,
+        startedAt: Long,
+        failure: Throwable,
+    ) {
+        if (failure === refresh.reentryRefusal) {
+            reportFailed(FAILED_REENTERED, startedAt)
+        } else {
+            reportFailed(FAILED_THREW, startedAt, failure)
+        }
+    }
+
+    /**
+     * Records `auth.tokenFailed` for this refresh's provider call. Only the refresh that called the provider
+     * reaches here, so a caller that joined it records nothing. The event waits for its batch, as the catalog
+     * decides.
+     *
+     * @param reason which of the catalog's values the call failed with.
+     * @param startedAt when the provider was called.
+     * @param thrown what the provider raised, whose type is reported; null for every reason but `threw`.
+     */
+    private fun reportFailed(
+        reason: String,
+        startedAt: Long,
+        thrown: Throwable? = null,
+    ) {
+        TelemetryRecorders.record(TelemetryEvents.AUTH_TOKEN_FAILED) {
+            buildMap {
+                put(TelemetryProperty.OUTCOME.key, TelemetryProperties.Outcome.FAILED)
+                put(TelemetryProperty.REASON.key, reason)
+                put(
+                    TelemetryProperty.DURATION_MS.key,
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt).toString(),
+                )
+                thrown?.let { put(TelemetryProperty.FAILURE_TYPE.key, failureTypeOf(it)) }
+            }
+        }
+    }
+
+    /**
      * Anything the provider raised, redacted: it is host code, whatever type it chose to throw.
      *
      * @param failure what the provider raised.
@@ -368,16 +431,25 @@ internal class PayabliAuth(
         )
 
     /**
-     * Releases the claim and hands [outcome] to the waiters, then throws it.
+     * Runs [report], then releases the claim and hands [outcome] to the waiters, then throws it. The claim is
+     * released whatever [report] raises: an `Exception` from it is dropped, and anything else is rethrown after.
      *
      * @param shared the claim to release.
      * @param outcome the failure the waiters are handed.
+     * @param report records the failure, before the claim is released.
      */
     private suspend fun fail(
         shared: CompletableDeferred<String>,
         outcome: PayabliGenericException,
+        report: () -> Unit = {},
     ): Nothing {
-        finish(shared, outcome)
+        try {
+            report()
+        } catch (ignored: Exception) {
+            // Telemetry never decides a token outcome.
+        } finally {
+            finish(shared, outcome)
+        }
         logger.error(outcome, LogField.safe("errorCode", outcome.type)) { "token refresh failed" }
         throw outcome
     }
@@ -394,9 +466,12 @@ internal class PayabliAuth(
     private suspend fun finish(
         shared: CompletableDeferred<String>,
         outcome: PayabliGenericException,
-    ) = withContext(NonCancellable) {
-        mutex.withLock { inFlight = null }
-        shared.completeExceptionally(outcome)
+    ): Boolean {
+        val lock = mutex
+        return withContext(NonCancellable) {
+            lock.withLock { inFlight = null }
+            shared.completeExceptionally(outcome)
+        }
     }
 
     /**
@@ -417,11 +492,15 @@ internal class PayabliAuth(
                 // is the first mint. Then the value being asked for is the one the provider running above
                 // was called to produce, and joining the claim would be joining itself, so it fails here
                 // rather than waiting for a token only this caller can supply.
-                currentToken
-                    ?: throw PayabliGenericException(
-                        PayabliErrorType.TOKEN_PROVIDER_FAILED,
-                        REASON_PROVIDER_READ_UNMINTED,
-                    )
+                currentToken ?: run {
+                    val refusal =
+                        PayabliGenericException(
+                            PayabliErrorType.TOKEN_PROVIDER_FAILED,
+                            REASON_PROVIDER_READ_UNMINTED,
+                        )
+                    live.reentryRefusal = refusal
+                    throw refusal
+                }
             }
         }
     }
@@ -469,6 +548,13 @@ internal class PayabliAuth(
     private class Refresh {
         val claim = CompletableDeferred<String>()
         val id: UUID = UUID.randomUUID()
+
+        /**
+         * The refusal answering the provider's read of the token this refresh is minting. The provider's failure
+         * is reported as a reentry only when it is this refusal, since a provider can handle it and fail otherwise.
+         */
+        @Volatile
+        var reentryRefusal: PayabliException? = null
     }
 
     private sealed interface RefreshPlan {

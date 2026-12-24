@@ -53,6 +53,25 @@ class StepRowInstrumentedTest {
         compose.onNodeWithText(CONTENT).assertIsDisplayed()
     }
 
+    @Test
+    fun aStepThatHidesItsControlsShowsItsNoticeInstead() {
+        // A warning that a card may have been charged is about the payment, so a step the session has blocked
+        // still shows it.
+        showRow(StepStatus.Blocked, repeatable = true)
+
+        compose.onNodeWithText(NOTICE).assertIsDisplayed()
+        compose.onNodeWithText(CONTENT).assertDoesNotExist()
+    }
+
+    @Test
+    fun aStepShowingItsControlsDoesNotRepeatItsNotice() {
+        // Its controls carry their own line, so the notice beside them would say it twice.
+        showRow(StepStatus.Failed, repeatable = true)
+
+        compose.onNodeWithText(CONTENT).assertIsDisplayed()
+        compose.onNodeWithText(NOTICE).assertDoesNotExist()
+    }
+
     private fun showRow(
         status: StepStatus,
         repeatable: Boolean,
@@ -63,6 +82,7 @@ class StepRowInstrumentedTest {
                     index = 4,
                     step = FlowStep(title = TITLE, detail = "The reader is already up.", status = status),
                     repeatable = repeatable,
+                    notice = { Text(NOTICE) },
                 ) {
                     Text(CONTENT)
                 }
@@ -73,5 +93,6 @@ class StepRowInstrumentedTest {
     private companion object {
         const val TITLE = "Take a payment"
         const val CONTENT = "Amount and the button that charges it"
+        const val NOTICE = "The card may have been charged"
     }
 }

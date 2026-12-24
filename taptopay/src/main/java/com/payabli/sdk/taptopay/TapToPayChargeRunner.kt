@@ -11,7 +11,6 @@ import com.payabli.sdk.core.model.PayabliAttempt
 import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
-import com.payabli.sdk.core.model.PayabliValidationException
 import com.payabli.sdk.core.model.leavesOutcomeUnknown
 import com.payabli.sdk.core.network.PayabliSendMark
 import com.payabli.sdk.core.telemetry.TelemetryProperties
@@ -23,6 +22,7 @@ import com.payabli.sdk.taptopay.model.TapToPayPaymentDetails
 import com.payabli.sdk.taptopay.network.ChargeKeyRefusal
 import com.payabli.sdk.taptopay.network.TTPTransactionClient
 import com.payabli.sdk.taptopay.network.TTPTransactionException
+import com.payabli.sdk.taptopay.network.isUsableTransId
 import com.payabli.sdk.taptopay.network.sendableAmountOrNull
 import com.payabli.sdk.taptopay.provider.CardReadOutcome
 import com.payabli.sdk.taptopay.provider.CardReadRequest
@@ -46,8 +46,12 @@ import java.util.concurrent.ConcurrentHashMap
 /** Enough that unrelated paypoints rarely share one, small enough to be a fixed cost. */
 private const val REGION_STRIPES = 16
 
-/** The service's wording when a close names a transaction the processor has no record of. */
-private const val PROCESSOR_HAS_NO_RECORD = "Unable to locate the transaction with the payment processor"
+/** The codes a close is refused with when the processor has no record of the payment, and what each lands as. */
+private val NO_RECORD_CODES: Map<String, PayabliErrorType> =
+    mapOf(
+        "E9070" to PayabliErrorType.PAYMENT_NOT_TAKEN,
+        "E9071" to PayabliErrorType.MERCHANT_CREDENTIALS_REFUSED,
+    )
 
 /**
  * The charge regions, striped rather than one per entry point.
@@ -117,6 +121,10 @@ internal class TapToPayChargeRunner(
     private val store: AttestedDeviceStore,
     private val keys: ChargeKeyStore,
     private val logger: SdkLogger = LoggerRegistry.of(LogCategory.TAP_TO_PAY),
+    // The one cleanup step that writes, supplied so a test can make it fail.
+    private val handOnKey: suspend (key: String, arrivedAt: Long?) -> Unit = { key, arrivedAt ->
+        keys.supersede(entry, environment, key, arrivedAt)
+    },
 ) {
     /**
      * What a retained payment belongs to: the entry point, under the environment it was opened against.
@@ -163,6 +171,7 @@ internal class TapToPayChargeRunner(
             var askedForCard = false
             var inRegion: CompletableDeferred<Unit>? = null
             var locked = false
+            var endingWith: Throwable? = null
             try {
                 // Claimed before the lock, so a refused charge never waits on it.
                 val admitted =
@@ -228,7 +237,7 @@ internal class TapToPayChargeRunner(
 
                         // Again here, because a replacement can land while the payment opens.
                         if (!coordinator.isSessionLive()) {
-                            refuseRetiredCharge(paymentTransId, idempotencyKey, resentKey)
+                            refuseRetiredCharge(paymentTransId, idempotencyKey, resentKey, capture)
                         }
 
                         // Before the read: the processor takes the sale before the answer arrives.
@@ -247,15 +256,15 @@ internal class TapToPayChargeRunner(
                                 manager.chargeActivity(TapToPayChargeActivity.CLOSING)
                                 val closeStartedAt = System.nanoTime()
                                 TapToPayReports.closeStarted(TelemetryProperties.Origin.CHARGE)
-                                try {
-                                    client.update(paymentTransId, result)
-                                } catch (withdrawn: CancellationException) {
-                                    throw withdrawn
-                                } catch (failure: Exception) {
+
+                                suspend fun refused(failure: Throwable): Throwable {
                                     TapToPayReports.closeFailed(
                                         failure,
                                         closeStartedAt,
                                         TelemetryProperties.Origin.CHARGE,
+                                        captureOf(result.outcome, resentKey),
+                                        failure.saysTheProcessorHasNoRecord(),
+                                        PayabliErrorType.PAYMENT_NOT_CLOSED,
                                     )
                                     // A declined card settles whatever its close was refused with. An indeterminate
                                     // read's authorisation may still be handling at the processor, so no answer
@@ -263,7 +272,18 @@ internal class TapToPayChargeRunner(
                                     if (!resentKey && result.outcome == CardReadOutcome.DECLINED) {
                                         keys.settle(entry, environment, idempotencyKey)
                                     }
-                                    return@withContext failure
+                                    return failure
+                                }
+                                try {
+                                    client.update(paymentTransId, result)
+                                } catch (withdrawn: CancellationException) {
+                                    throw withdrawn
+                                } catch (failure: Exception) {
+                                    return@withContext refused(failure)
+                                } catch (failure: LinkageError) {
+                                    // The vendor loads native code, so a linkage failure is a reachable close
+                                    // failure and leaves the payment exactly as unclosed as any other.
+                                    return@withContext refused(failure)
                                 }
                                 TapToPayReports.closeSucceeded(closeStartedAt, TelemetryProperties.Origin.CHARGE)
                                 // A resent key names an earlier opening, so this run's answer never settles it.
@@ -286,7 +306,7 @@ internal class TapToPayChargeRunner(
 
                             CardReadOutcome.DECLINED ->
                                 throw TTPTransactionException.CardRefused(result.providerState).apply {
-                                    closeFailure?.let(::addSuppressed)
+                                    closeFailure?.let { addSuppressed(TapToPayErrorCodes.hostCauseOf(it)) }
                                 }
 
                             CardReadOutcome.INDETERMINATE ->
@@ -302,13 +322,18 @@ internal class TapToPayChargeRunner(
                 }
                 // Withdrawn before the opening was handed over, a resend wrote nothing, so its key's clock stands.
                 if (!askedForCard && !sendMark.mayHaveLeft) arrivedAt = null
+                endingWith = withdrawn
                 throw withdrawn
-            } catch (failure: Throwable) {
+            } catch (caught: Throwable) {
+                // A key this SDK has not resent names no earlier sale, so its refusal lands as the answer it carries.
+                val failure = if (caught is ChargeKeyRefusal && !resentKey) caught.answer else caught
                 // A refused key extends no marker an earlier send wrote, and a send that never left writes none.
                 // Any other answer may have reached the key check, and restarting errs toward holding the key.
                 if (!askedForCard && openedAs == null && (failure is ChargeKeyRefusal || !sendMark.mayHaveLeft)) {
                     arrivedAt = null
                 }
+                // The processor may have answered the opening, so the sale may have been taken and its key stays held.
+                if (failure is TTPTransactionException.OpenOutcome) capture = TapToPayCapture.UNKNOWN
                 // Before the read. After it, only the reader's or the processor's answer that nothing was taken
                 // releases the key, below and in the close.
                 if (!askedForCard) {
@@ -343,29 +368,83 @@ internal class TapToPayChargeRunner(
                     )
                 // Before wrapping: the report classifies by the failure's own type.
                 TapToPayReports.chargeFailed(failure, startedAt, cardWasAsked = askedForCard, type = type)
-                // The code that says the payment was not taken is the one answer whose capture is known: the
-                // card was not charged, so a retry cannot take the money twice.
-                if (type == PayabliErrorType.PAYMENT_NOT_TAKEN) capture = TapToPayCapture.NOT_CHARGED
-                // A JVM Error passes through unwrapped, as the facade promises.
-                throw if (failure is Exception) failed(failure, type, openedAs, capture) else failure
+                // A no-record close is the one answer whose capture is known: the card was not charged, so a
+                // retry cannot take the money twice.
+                if (type in NO_RECORD_CODES.values) capture = TapToPayCapture.NOT_CHARGED
+                // A JVM Error that is no linkage failure passes through unwrapped, as the facade promises.
+                val thrown =
+                    if (failure is Exception || failure is LinkageError) {
+                        val named = openedAs ?: (failure as? TTPTransactionException.OpenOutcome)?.paymentTransId
+                        failed(failure, type, named, capture)
+                    } else {
+                        failure
+                    }
+                endingWith = thrown
+                throw thrown
             } finally {
-                // A key still held names the newest unsettled charge, the only one a retry can claim.
-                try {
-                    reserved?.let { withContext(NonCancellable) { keys.supersede(entry, environment, it, arrivedAt) } }
-                } finally {
-                    if (locked) region.unlock()
-                    inRegion?.let {
-                        it.complete(Unit)
-                        HOLDERS.releaseCharge(entry)
+                // Thrown from here, a cleanup failure would discard the outcome in flight and reach the host as
+                // not charged, naming no payment.
+                endCharge(reserved, arrivedAt, locked, inRegion)?.let { cleanup ->
+                    val ending = endingWith
+                    if (ending != null) {
+                        ending.addSuppressed(TapToPayErrorCodes.hostCauseOf(cleanup))
+                    } else {
+                        logger.warn(
+                            LogField.safe("event", "ttp_charge_cleanup_failed"),
+                            LogField.safe("errorKind", cleanup.javaClass.simpleName),
+                        ) { "a charge's cleanup failed after it succeeded" }
                     }
                 }
             }
         }
 
     /**
-     * Asks for one card for [amount], at the scale the paypoint recorded. Every other exit, cancellation and a
-     * JVM `Error` included, closes [paymentTransId] and rethrows what it caught. A minted-key run's `Exception`
-     * gives way to the close's no-record refusal, which settles the key, unless the reader's session was unusable.
+     * Hands [reserved] on, leaves the region and releases the entry point, each whether or not the step before it
+     * failed. A JVM `Error` from a step is rethrown unchanged once every step has run.
+     *
+     * @param reserved the key this charge held, or null when it reserved none.
+     * @param arrivedAt when a send of [reserved] may have reached the service, or null.
+     * @param locked whether this charge holds the region.
+     * @param inRegion the admission to complete, or null when this charge was never admitted.
+     * @return the first step's failure, with any later one suppressed on it, or null when every step succeeded.
+     */
+    private suspend fun endCharge(
+        reserved: String?,
+        arrivedAt: Long?,
+        locked: Boolean,
+        inRegion: CompletableDeferred<Unit>?,
+    ): Throwable? {
+        var first: Throwable? = null
+        var fatal: Throwable? = null
+
+        suspend fun step(block: suspend () -> Unit) {
+            try {
+                block()
+            } catch (failure: Exception) {
+                first?.addSuppressed(failure) ?: run { first = failure }
+            } catch (failure: LinkageError) {
+                first?.addSuppressed(failure) ?: run { first = failure }
+            } catch (failure: Throwable) {
+                fatal?.addSuppressed(failure) ?: run { fatal = failure }
+            }
+        }
+        // A key still held names the newest unsettled charge, the only one a retry can claim.
+        step { reserved?.let { withContext(NonCancellable) { handOnKey(it, arrivedAt) } } }
+        step { if (locked) region.unlock() }
+        step {
+            inRegion?.let {
+                it.complete(Unit)
+                HOLDERS.releaseCharge(entry)
+            }
+        }
+        fatal?.let { throw it }
+        return first
+    }
+
+    /**
+     * Asks for one card for [amount], at the paypoint's scale. Every other exit, cancellation and a JVM `Error`
+     * included, closes [paymentTransId] and rethrows. A minted-key run's `Exception` or `LinkageError` gives way
+     * to the close's no-record refusal, which settles the key, unless the reader's session was unusable.
      */
     private suspend fun readCard(
         paymentTransId: String,
@@ -384,10 +463,17 @@ internal class TapToPayChargeRunner(
                 ),
             )
         } catch (withdrawn: CancellationException) {
-            closeAfterFailedRead(paymentTransId, withdrawn, idempotencyKey, resentKey)
+            closeAfterFailedRead(paymentTransId, withdrawn, idempotencyKey, resentKey, TapToPayCapture.UNKNOWN)
             throw withdrawn
         } catch (failure: Throwable) {
-            val noRecord = closeAfterFailedRead(paymentTransId, failure, idempotencyKey, resentKey)
+            // A reader that was never set up touched no card, so a run that minted its key charged nothing.
+            val told =
+                if (!resentKey && failure is CardReaderException.SessionUnusable) {
+                    TapToPayCapture.NOT_CHARGED
+                } else {
+                    TapToPayCapture.UNKNOWN
+                }
+            val noRecord = closeAfterFailedRead(paymentTransId, failure, idempotencyKey, resentKey, told)
             // After the close, which publishes CLOSING only while the charge holds the session. Expires this
             // terminal's session, where no setup runs during a charge; a denial's repair lands DEVICE_INELIGIBLE.
             if (failure is CardReaderException.SessionUnusable ||
@@ -400,10 +486,12 @@ internal class TapToPayChargeRunner(
             if (failure is CardReaderException.ContactlessDisabled) {
                 manager.failCharge(TapToPayFailureReason.CONTACTLESS_DISABLED)
             }
-            // A JVM Error is never converted into a payment outcome, and a reader gone before the read keeps the
-            // expiry, whose cause is the session: each keeps its place, the close's refusal suppressed on it, the
-            // way a failed close rides on a refused card.
-            if (noRecord != null && (failure is Error || failure is CardReaderException.SessionUnusable)) {
+            // A JVM Error other than a linkage failure is never converted into a payment outcome, and a reader gone
+            // before the read keeps the expiry, whose cause is the session: each keeps its place, the close's
+            // refusal suppressed on it, the way a failed close rides on a refused card.
+            val keepsItsPlace =
+                (failure is Error && failure !is LinkageError) || failure is CardReaderException.SessionUnusable
+            if (noRecord != null && keepsItsPlace) {
                 failure.addSuppressed(noRecord)
                 throw failure
             }
@@ -433,80 +521,117 @@ internal class TapToPayChargeRunner(
     }
 
     /**
-     * Retries the unconfirmed close of a retained payment.
+     * Closes the payment named by [paymentTransId], whether or not this process holds it.
      *
-     * Takes no second tap: the reader already answered and its answer was kept, whatever that answer was.
-     * Refuses anything but the payment currently held, so a mistyped identifier cannot close a payment this
-     * SDK has no answer for.
-     *
-     * Whether the first close reached the service is not known here and does not need to be. Sending one
-     * that already applied costs nothing, and a response that never arrived may have followed a close that
-     * did apply, so an unconfirmed close is what this retries rather than a failed one.
+     * A held payment is closed with the reader's answer it kept, and is then let go. Any other identifier is
+     * closed with no answer, and nothing held is touched: a payment held under another identifier stays held.
+     * A failure carries the held payment's capture state, or [TapToPayCapture.UNKNOWN] for one not held.
      *
      * Holds the entry point from the call, so a charge arriving while this runs or waits is refused; this
      * itself waits for a charge already under way.
      *
-     * @param paymentTransId the payment to close, which has to be the one held for this entry point and environment.
+     * @param paymentTransId the payment to close.
      */
     suspend fun closeCaptured(paymentTransId: String) {
         val admitted = HOLDERS.admitClose(entry)
         try {
             // A charge admitted before this close goes first, even one not yet holding the region.
             admitted?.await()
-            closeHeld(paymentTransId)
+            closeNamed(paymentTransId)
         } finally {
             HOLDERS.releaseClose(entry)
         }
     }
 
-    private suspend fun closeHeld(paymentTransId: String): Unit =
+    private suspend fun closeNamed(paymentTransId: String): Unit =
         region.withLock {
-            val pending = HELD[scope]
-            if (pending == null || pending.paymentTransId != paymentTransId) {
-                // Named rather than left to the facade's default. A caller reaches this by asking to close
-                // a payment whose answer is no longer held, and the default would report it as never
-                // charged, which is the one thing this SDK must not say about a payment it cannot account
-                // for. It carries the identifier it was given, and unknown, because that is what is true.
-                val refused = TapToPayCallException.PaymentNotHeld()
-                throw failed(
-                    refused,
-                    TapToPayErrorCodes.typeFor(refused),
-                    paymentTransId,
-                    TapToPayCapture.UNKNOWN,
-                )
-            }
-            val startedAt = System.nanoTime()
-            TapToPayReports.closeStarted(TelemetryProperties.Origin.RETRY)
-            try {
-                withContext(NonCancellable) {
-                    client.update(pending.paymentTransId, pending.read)
-                    // The same rule as the charge's own close, on the same reader answer. A held payment
-                    // is kept for every outcome, because the transaction is open at the service whatever
-                    // the card did, so a recovery can be closing one whose outcome was never definite.
-                    // Settling that would drop the only handle on an attempt that may have taken money.
-                    // A resent key is never settled from what this close learns about a later opening.
-                    if (!pending.resentKey && pending.read.outcome != CardReadOutcome.INDETERMINATE) {
-                        keys.settle(entry, environment, pending.idempotencyKey)
-                    }
-                    // The close landed either way, so nothing is left to recover.
-                    HELD.remove(scope)
+            val pending = HELD[scope]?.takeIf { it.paymentTransId == paymentTransId }
+            if (pending == null) {
+                // Sent, a dot segment would reach another route. Unknown is what is true of it.
+                if (!paymentTransId.isUsableTransId()) {
+                    throw failed(
+                        IllegalStateException("that identifier cannot name one transaction"),
+                        PayabliErrorType.PAYMENT_NOT_CLOSED,
+                        paymentTransId,
+                        TapToPayCapture.UNKNOWN,
+                    )
                 }
-            } catch (withdrawn: CancellationException) {
-                // Converting it would hide it from the facade, which reads the type to decide what to
-                // rethrow.
-                throw withdrawn
-            } catch (failure: Exception) {
-                TapToPayReports.closeFailed(failure, startedAt, TelemetryProperties.Origin.RETRY)
-                // Still held, so this can be tried again.
-                throw failed(
-                    failure,
-                    PayabliErrorType.PAYMENT_NOT_CLOSED,
-                    pending.paymentTransId,
-                    captureOf(pending.read.outcome, pending.resentKey),
-                )
+                closeReported(paymentTransId, TapToPayCapture.UNKNOWN) { client.close(paymentTransId) }
+                return@withLock
             }
-            TapToPayReports.closeSucceeded(startedAt, TelemetryProperties.Origin.RETRY)
+            closeReported(pending.paymentTransId, captureOf(pending.read.outcome, pending.resentKey)) {
+                client.update(pending.paymentTransId, pending.read)
+                // Kept for every outcome, so a recovery can close one whose outcome was never definite;
+                // settling that would drop the only handle on an attempt that may have taken money. A
+                // resent key is never settled from what this close learns about a later opening.
+                if (!pending.resentKey && pending.read.outcome != CardReadOutcome.INDETERMINATE) {
+                    keys.settle(entry, environment, pending.idempotencyKey)
+                }
+                // The close landed either way, so nothing is left to recover.
+                HELD.remove(scope)
+            }
         }
+
+    /**
+     * Runs [close] to completion whatever happens to the caller, and reports it as a retry.
+     *
+     * @param paymentTransId the payment [close] names.
+     * @param capture what is known about the money for that payment.
+     * @param close sends the close, and does whatever a confirmed close allows.
+     */
+    private suspend fun closeReported(
+        paymentTransId: String,
+        capture: TapToPayCapture,
+        close: suspend () -> Unit,
+    ) {
+        val startedAt = System.nanoTime()
+        TapToPayReports.closeStarted(TelemetryProperties.Origin.RETRY)
+        try {
+            withContext(NonCancellable) { close() }
+        } catch (withdrawn: CancellationException) {
+            // Converting it would hide it from the facade, which reads the type to decide what to
+            // rethrow.
+            throw withdrawn
+        } catch (failure: Exception) {
+            throw closeRetryFailed(failure, startedAt, paymentTransId, capture)
+        } catch (failure: LinkageError) {
+            throw closeRetryFailed(failure, startedAt, paymentTransId, capture)
+        }
+        TapToPayReports.closeSucceeded(startedAt, TelemetryProperties.Origin.RETRY)
+    }
+
+    /**
+     * A failed close retry's answer: reported as the close it was, anything held still held so this can be
+     * tried again, and the failure converted under the payment's own capture state.
+     *
+     * A caller refused the transaction keeps that type, because waiting and retrying cannot change it.
+     *
+     * @param failure what the close raised.
+     * @param startedAt when the close started, from [System.nanoTime].
+     * @param paymentTransId the payment the close named.
+     * @param capture what is known about the money for that payment.
+     */
+    private fun closeRetryFailed(
+        failure: Throwable,
+        startedAt: Long,
+        paymentTransId: String,
+        capture: TapToPayCapture,
+    ): Nothing {
+        val type =
+            if (failure.isCallerRefused()) PayabliErrorType.PERMISSION_DENIED else PayabliErrorType.PAYMENT_NOT_CLOSED
+        TapToPayReports.closeFailed(
+            failure,
+            startedAt,
+            TelemetryProperties.Origin.RETRY,
+            capture,
+            failure.saysTheProcessorHasNoRecord(),
+            type,
+        )
+        throw failed(failure, type, paymentTransId, capture)
+    }
+
+    private fun Throwable.isCallerRefused(): Boolean =
+        this is PayabliException && type == PayabliErrorType.PERMISSION_DENIED
 
     /**
      * What the reader's answer says about the money, which is not the same as whether it answered.
@@ -546,13 +671,8 @@ internal class TapToPayChargeRunner(
         // A refusal saying the processor has no record of the payment is about the close of a failed
         // read: a run that minted its key, asked for the card and never saw the sale charged. A completed
         // read's close is the payment not being closed, and a resent key names an earlier attempt.
-        if (!resentKey &&
-            cardWasAsked &&
-            !unclosed &&
-            failure.saysTheProcessorHasNoRecord()
-        ) {
-            return PayabliErrorType.PAYMENT_NOT_TAKEN
-        }
+        val noRecord = failure.noRecordType()
+        if (!resentKey && cardWasAsked && !unclosed && noRecord != null) return noRecord
         if (unclosed) return PayabliErrorType.PAYMENT_NOT_CLOSED
         // An opening refused as a repeat of this SDK's own resent key: an earlier charge has not finished.
         if (!cardWasAsked && resentKey && failure is ChargeKeyRefusal) return PayabliErrorType.CHARGE_NOT_FINISHED
@@ -580,7 +700,7 @@ internal class TapToPayChargeRunner(
 
     /** The failure a caller sees, under [type], carrying the payment it belongs to and whether the money moved. */
     private fun failed(
-        failure: Exception,
+        failure: Throwable,
         type: PayabliErrorType,
         paymentTransId: String?,
         capture: TapToPayCapture,
@@ -594,9 +714,10 @@ internal class TapToPayChargeRunner(
         paymentTransId: String,
         idempotencyKey: String,
         resentKey: Boolean,
+        capture: TapToPayCapture,
     ): Nothing {
         val refusal = PayabliGenericException(PayabliErrorType.SESSION_NOT_INITIALIZED, REASON_RETIRED)
-        closeAfterFailedRead(paymentTransId, refusal, idempotencyKey, resentKey)
+        closeAfterFailedRead(paymentTransId, refusal, idempotencyKey, resentKey, capture)
         manager.failCharge(TapToPayFailureReason.SESSION_ENDED)
         throw refusal
     }
@@ -613,6 +734,7 @@ internal class TapToPayChargeRunner(
         failure: Throwable,
         idempotencyKey: String,
         resentKey: Boolean,
+        capture: TapToPayCapture,
     ) = withContext(NonCancellable) {
         manager.chargeActivity(TapToPayChargeActivity.CLOSING)
         val startedAt = System.nanoTime()
@@ -623,10 +745,19 @@ internal class TapToPayChargeRunner(
                 client.updateAfterFailedRead(paymentTransId, failure.javaClass.simpleName)
                 true
             } catch (failedClose: Throwable) {
-                TapToPayReports.closeFailed(failedClose, startedAt, TelemetryProperties.Origin.CHARGE)
+                val noRecord = failedClose.saysTheProcessorHasNoRecord()
+                TapToPayReports.closeFailed(
+                    failedClose,
+                    startedAt,
+                    TelemetryProperties.Origin.CHARGE,
+                    // A minted key's charge the processor has no record of is reported not charged.
+                    if (!resentKey && noRecord) TapToPayCapture.NOT_CHARGED else capture,
+                    noRecord,
+                    PayabliErrorType.PAYMENT_NOT_CLOSED,
+                )
                 // The processor holding no record of the payment means nothing was captured. A resent key names
                 // an earlier opening, so this answer never settles it.
-                if (!resentKey && failedClose.saysTheProcessorHasNoRecord()) {
+                if (!resentKey && noRecord) {
                     keys.settle(entry, environment, idempotencyKey)
                 }
                 // On a run that minted its key, the refusal naming this payment one the processor holds no
@@ -637,7 +768,7 @@ internal class TapToPayChargeRunner(
                     LogField.safe("phase", "update"),
                     LogField.safe("errorKind", failedClose.javaClass.simpleName),
                 ) { "an opened payment could not be closed after a failed tap" }
-                noRecordRefusal = failedClose.takeIf { !resentKey && it.saysTheProcessorHasNoRecord() }
+                noRecordRefusal = failedClose.takeIf { !resentKey && noRecord }
                 false
             }
         if (closed) TapToPayReports.closeSucceeded(startedAt, TelemetryProperties.Origin.CHARGE)
@@ -672,6 +803,13 @@ internal class TapToPayChargeRunner(
                 else -> false
             }
 
-    private fun Throwable.saysTheProcessorHasNoRecord(): Boolean =
-        this is PayabliValidationException && detail == PROCESSOR_HAS_NO_RECORD
+    /**
+     * What a refusal saying the processor has no record of the payment lands as, read from its code alone.
+     *
+     * @return the entry for a no-record code, or null for any other failure.
+     */
+    private fun Throwable.noRecordType(): PayabliErrorType? =
+        (this as? PayabliException)?.rawCode?.let(NO_RECORD_CODES::get)
+
+    private fun Throwable.saysTheProcessorHasNoRecord(): Boolean = noRecordType() != null
 }

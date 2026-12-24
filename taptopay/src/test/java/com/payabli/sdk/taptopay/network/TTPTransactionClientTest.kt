@@ -13,6 +13,7 @@ import com.payabli.sdk.testutils.logging.RecordingSdkLogger
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -23,7 +24,17 @@ private const val ENTRY = "merchant-entry"
 private const val DEVICE = "poi-1"
 private const val TRANS_ID = "12-abc"
 
+/** The codes that leave a processor's outcome open, and what each lands as. */
+private val OPEN_OUTCOMES = mapOf("E9060" to PayabliErrorType.UNKNOWN, "E9999" to PayabliErrorType.SERVER_ERROR)
+
 private const val KEY = "an-attempt-key"
+
+/** The close's refusal of a token that may not act on the transaction, as QA answered it. */
+private val NOT_PERMITTED =
+    """{"type":"https://docs.payabli.com/developers/references/pay-in-unified-response-codes",""" +
+        """"title":"Bad Request","status":400,"detail":"Invalid Authorization Token",""" +
+        """"instance":"/api/v2/MoneyIn/update/$TRANS_ID","code":"E9001","errors":{"transId":[{"message":""" +
+        """"The token does not have access to entity in scope"}]},"token":null}"""
 
 /**
  * Field names a card-present transaction may be recorded under. Anything else is a leak waiting to happen.
@@ -104,6 +115,93 @@ class TTPTransactionClientTest {
         }
 
     @Test
+    fun `a refusal of the payer at the opening is the payment being refused, whatever the status`() =
+        runTest(timeout = timeout) {
+            listOf("D0101", "E9005", "E9051").forEach { code ->
+                listOf(200, 400, 401, 402, 403, 404, 409, 422, 500).forEach { status ->
+                    val (_, client) = client(answer("""{"code":"$code","reason":"Blocked"}""", status))
+
+                    val failure = runCatching { client.open() }.exceptionOrNull() as? TTPTransactionException.Refused
+
+                    assertEquals("$code $status", code, failure?.code)
+                    assertEquals("$code $status", status, failure?.httpStatus)
+                }
+            }
+        }
+
+    @Test
+    fun `the opening declares a 401 payer refusal as its caller's refusal, and no other 401`() =
+        runTest(timeout = timeout) {
+            val (transport, client) = client(answer(approved("""{"paymentTransId":"101-abc"}""")))
+            client.open()
+            val isCallerRefusal = transport.requests.single().isCallerRefusal
+
+            listOf("D0101", "E9005", "E9051").forEach { code ->
+                assertTrue(code, isCallerRefusal(answer("""{"code":"$code"}""", 401)))
+                assertFalse("$code on 400", isCallerRefusal(answer("""{"code":"$code"}""", 400)))
+            }
+            assertFalse("a 401 with no body is the credential's", isCallerRefusal(answer("", 401)))
+            assertFalse("another code", isCallerRefusal(answer("""{"code":"E9001"}""", 401)))
+        }
+
+    @Test
+    fun `the opening declares a 401 open-outcome code as an open outcome, and no other 401`() =
+        runTest(timeout = timeout) {
+            val (transport, client) = client(answer(approved("""{"paymentTransId":"101-abc"}""")))
+            client.open()
+            val request = transport.requests.single()
+
+            listOf("E9060", "E9999").forEach { code ->
+                assertTrue(code, request.isOpenOutcome(answer("""{"code":"$code"}""", 401)))
+                assertFalse("$code on 400", request.isOpenOutcome(answer("""{"code":"$code"}""", 400)))
+                val refused = request.isCallerRefusal(answer("""{"code":"$code"}""", 401))
+                assertFalse("$code is no caller refusal", refused)
+            }
+            assertFalse("a 401 with no body is the credential's", request.isOpenOutcome(answer("", 401)))
+            assertFalse("a refusal of the payer", request.isOpenOutcome(answer("""{"code":"E9005"}""", 401)))
+            assertFalse("another code", request.isOpenOutcome(answer("""{"code":"E9001"}""", 401)))
+        }
+
+    @Test
+    fun `a 401 carrying a code that leaves the outcome open is an open outcome, naming the transaction`() =
+        runTest(timeout = timeout) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                val body = """{"code":"$code","reason":"Processor","data":{"paymentTransId":" $TRANS_ID "}}"""
+                val (_, client) = client(answer(body, 401))
+
+                val failure = runCatching { client.open() }.exceptionOrNull() as? TTPTransactionException.OpenOutcome
+
+                assertEquals(code, code, failure?.code)
+                assertEquals(code, type, failure?.type)
+                assertEquals(code, 401, failure?.httpStatus)
+                assertEquals(code, TRANS_ID, failure?.paymentTransId)
+            }
+            val (_, unnamed) = client(answer("""{"code":"E9060"}""", 401))
+            val failure = runCatching { unnamed.open() }.exceptionOrNull() as? TTPTransactionException.OpenOutcome
+            assertNull("a body naming no transaction names none", failure?.paymentTransId)
+            assertEquals(PayabliErrorType.UNKNOWN, failure?.type)
+        }
+
+    @Test
+    fun `a 400 or a 500 carrying a code that leaves the outcome open is an open outcome, naming the transaction`() =
+        runTest(timeout = timeout) {
+            OPEN_OUTCOMES.forEach { (code, type) ->
+                listOf(400, 500).forEach { status ->
+                    val body = """{"code":"$code","reason":"Processor","data":{"paymentTransId":"$TRANS_ID"}}"""
+                    val (_, client) = client(answer(body, status))
+
+                    val failure = runCatching { client.open() }.exceptionOrNull()
+
+                    val open = failure as? TTPTransactionException.OpenOutcome
+                    assertTrue("$code $status: $failure", open != null)
+                    assertEquals("$code $status", type, open?.type)
+                    assertEquals("$code $status", status, open?.httpStatus)
+                    assertEquals("$code $status", TRANS_ID, open?.paymentTransId)
+                }
+            }
+        }
+
+    @Test
     fun `an opening the service neither approved nor declined is the service's problem`() =
         runTest(timeout = timeout) {
             val (_, client) = client(answer("""{"code":"E7018","reason":"Device not found"}"""))
@@ -140,14 +238,41 @@ class TTPTransactionClientTest {
         }
 
     @Test
-    fun `a 409 carrying a JSON object is a conflict, not the key being refused`() =
+    fun `a 409 naming the earlier sale is a conflict, not the key being refused`() =
         runTest(timeout = timeout) {
-            val (_, client) = client(answer("""{"responseText":"Possible duplicate payment","isSuccess":false}""", 409))
+            val duplicate =
+                """{"responseText":"Possible duplicate payment","isSuccess":false,""" +
+                    """"responseData":{"referenceId":"101-first"}}"""
+            val (_, client) = client(answer(duplicate, 409))
 
             val failure = runCatching { client.open() }.exceptionOrNull()
 
             assertFalse("$failure", failure is ChargeKeyRefusal)
             assertEquals(PayabliErrorType.CONFLICT, (failure as? PayabliException)?.type)
+        }
+
+    /** Every 409 that names no earlier sale, and every 422, keeps the key. */
+    @Test
+    fun `a 409 naming no earlier sale, and any 422, is the key being refused`() =
+        runTest(timeout = timeout) {
+            val answers =
+                listOf(
+                    409 to """{"code":"IDEMPOTENCY_IN_PROGRESS","reason":"Still running"}""",
+                    409 to """{"responseText":"Possible duplicate payment","isSuccess":false}""",
+                    409 to """{"isSuccess":false,"responseData":{"referenceId":"  "}}""",
+                    409 to """{"isSuccess":false,"responseData":{"referenceId":101}}""",
+                    422 to """{"code":"IDEMPOTENCY_KEY_REUSED"}""",
+                    422 to "",
+                )
+            for ((status, body) in answers) {
+                val (_, client) = client(answer(body, status))
+
+                val failure = runCatching { client.open() }.exceptionOrNull()
+
+                assertTrue("$status $body: $failure", failure is ChargeKeyRefusal)
+                assertEquals("$status $body", status, (failure as ChargeKeyRefusal).httpStatus)
+                assertEquals("$status $body", status, failure.answer.httpStatus)
+            }
         }
 
     @Test
@@ -332,6 +457,41 @@ class TTPTransactionClientTest {
         }
 
     @Test
+    fun `a caller refused the close is told so once, carrying the status and code`() =
+        runTest(timeout = timeout) {
+            val (transport, client) = client(answer(NOT_PERMITTED, 400))
+
+            val failure = runCatching { client.update(TRANS_ID, cardRead()) }.exceptionOrNull() as PayabliException
+
+            assertEquals(PayabliErrorType.PERMISSION_DENIED, failure.type)
+            assertEquals(400, failure.httpStatus)
+            assertEquals("E9001", failure.rawCode)
+            assertEquals(1, transport.requests.size)
+        }
+
+    @Test
+    fun `only a 400 carrying E9001 refuses the caller the close`() =
+        runTest(timeout = timeout) {
+            for ((status, body) in listOf(400 to """{"code":"E9002"}""", 401 to NOT_PERMITTED)) {
+                val (_, client) = client(answer(body, status))
+
+                val failure = runCatching { client.update(TRANS_ID, cardRead()) }.exceptionOrNull() as PayabliException
+
+                assertNotEquals("$status $body", PayabliErrorType.PERMISSION_DENIED, failure.type)
+            }
+        }
+
+    @Test
+    fun `a 401 that does not refuse the caller stays the credential's`() =
+        runTest(timeout = timeout) {
+            val (_, client) = client(answer("", 401))
+
+            val failure = runCatching { client.update(TRANS_ID, cardRead()) }.exceptionOrNull() as PayabliException
+
+            assertEquals(PayabliErrorType.TOKEN_EXPIRED, failure.type)
+        }
+
+    @Test
     fun `an identifier the service would read as another route is encoded into one segment`() =
         runTest(timeout = timeout) {
             val (transport, client) = client(answer(approved("""{"paymentTransId":"x"}""")))
@@ -356,6 +516,32 @@ class TTPTransactionClientTest {
 
             assertTrue("$failure", failure is TTPTransactionException.NotEnabled)
             assertEquals("a switch nobody flipped is not worth three attempts", 1, closeTransport.requests.size)
+        }
+
+    @Test
+    fun `a paypoint that cannot take card-present payments carries the 404 and the body's code`() =
+        runTest(timeout = timeout) {
+            val (_, coded) = client(answer("""{"code":"E0404","reason":"not enabled"}""", 404))
+            val (_, bare) = client(answer("", 404))
+
+            val withCode = runCatching { coded.open() }.exceptionOrNull() as TTPTransactionException.NotEnabled
+            val withoutCode = runCatching { bare.open() }.exceptionOrNull() as TTPTransactionException.NotEnabled
+
+            assertEquals(404, withCode.httpStatus)
+            assertEquals("E0404", withCode.code)
+            assertEquals(404, withoutCode.httpStatus)
+            assertNull(withoutCode.code)
+        }
+
+    @Test
+    fun `a paypoint that cannot take card-present payments keeps its code beside a field that will not decode`() =
+        runTest(timeout = timeout) {
+            val (_, coded) = client(answer("""{"code":"E0404","title":{}}""", 404))
+
+            val failure = runCatching { coded.open() }.exceptionOrNull() as TTPTransactionException.NotEnabled
+
+            assertEquals(404, failure.httpStatus)
+            assertEquals("E0404", failure.code)
         }
 
     // The seam between the reader and the close
@@ -510,5 +696,51 @@ class TTPTransactionClientTest {
             assertEquals("$failure", emptyList<String>(), (failure as? CustomerDataRefusal)?.requiredFields)
             assertEquals(PayabliErrorType.VALIDATION_ERROR, (failure as PayabliException).type)
             assertEquals("Customer data is required", failure.detail)
+        }
+
+    // The answer each failure was read from
+
+    @Test
+    fun `a declined opening carries the status and code it was answered with`() =
+        runTest(timeout = timeout) {
+            val (_, client) = client(answer(declined(code = "D05"), 201))
+
+            val failure = runCatching { client.open() }.exceptionOrNull() as? TTPTransactionException
+
+            assertEquals(201, failure?.httpStatus)
+            assertEquals("D05", failure?.code)
+        }
+
+    @Test
+    fun `an opening that cannot be read carries its status`() =
+        runTest(timeout = timeout) {
+            val (_, client) = client(answer("""{"code":"A01"}""", 201))
+
+            val failure = runCatching { client.open() }.exceptionOrNull()
+
+            assertTrue("$failure", failure is TTPTransactionException.Undecodable)
+            assertEquals(201, (failure as TTPTransactionException).httpStatus)
+        }
+
+    @Test
+    fun `a refused key reports the 409 it was answered with and no code`() =
+        runTest(timeout = timeout) {
+            val (_, client) = client(answer("Duplicated idempotencyKey", 409))
+
+            val failure = runCatching { client.open() }.exceptionOrNull() as? PayabliException
+
+            assertTrue("$failure", failure is ChargeKeyRefusal)
+            assertEquals(409, failure?.httpStatus)
+            assertNull(failure?.rawCode)
+        }
+
+    @Test
+    fun `a refused customer reports the status and code of the validation error it is`() =
+        runTest(timeout = timeout) {
+            val failure = refusedCustomer("Missing customer identifiers: Email") as? PayabliException
+
+            assertTrue("$failure", failure is CustomerDataRefusal)
+            assertEquals(400, failure?.httpStatus)
+            assertEquals("E7020", failure?.rawCode)
         }
 }

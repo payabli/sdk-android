@@ -64,7 +64,14 @@ public enum class PayabliErrorType(
      */
     PAYMENT_DECLINED(1008, "PAYMENT_DECLINED", PayabliErrorCategory.DECLINED, "The payment was declined."),
 
-    /** HTTP 5xx. Retryable, which is why it is not folded into [UNKNOWN]. */
+    /**
+     * The service could not process the request: a status of 500 or above, or an answer whose own response
+     * code reports a problem rather than a refusal.
+     *
+     * A classification and not a licence to repeat: on a money-moving call the request may already have been
+     * executed, so a repeat without the original key can take the payment again. Whether an operation is safe
+     * to repeat is the operation's to say.
+     */
     SERVER_ERROR(
         1009,
         "SERVER_ERROR",
@@ -73,8 +80,11 @@ public enum class PayabliErrorType(
     ),
 
     /**
-     * HTTP 429. Retryable, and the only status whose correct handling is unreachable without its own code:
-     * folded into [UNKNOWN] it would be un-retryable, because an unclassified status must never be retried.
+     * HTTP 429, and the only status whose correct handling is unreachable without its own code: folded into
+     * [UNKNOWN] it would be un-retryable, because an unclassified status must never be retried.
+     *
+     * Safe to repeat, unlike a server error: the service refused to act rather than failing while acting, so
+     * nothing was executed.
      */
     RATE_LIMITED(1010, "RATE_LIMITED", PayabliErrorCategory.RETRY_LATER, "Too many requests. Try again later."),
 
@@ -346,14 +356,8 @@ public enum class PayabliErrorType(
         PayabliErrorCategory.INVALID_REQUEST,
         "Too many charges are waiting to be resolved.",
     ),
-    PAYMENT_NOT_HELD(
-        3031,
-        "PAYMENT_NOT_HELD",
-        PayabliErrorCategory.INVALID_REQUEST,
-        "No captured payment is held under that identifier.",
-    ),
 
-    // 3032 is reserved, and no member takes it.
+    // 3031 and 3032 are reserved, and no member takes them.
     DEVICE_IDENTITY_UNAVAILABLE(
         3033,
         "DEVICE_IDENTITY_UNAVAILABLE",
@@ -384,6 +388,20 @@ public enum class PayabliErrorType(
         "CONTACTLESS_DISABLED",
         PayabliErrorCategory.CONFIGURATION,
         "Contactless (NFC) is turned off on this device. Turn it on in Settings.",
+    ),
+
+    // 3037 is reserved, and no member takes it.
+
+    /**
+     * The processor refused the merchant's account for a tap that did not complete, so the card was not charged.
+     * Charging again is refused the same way until the merchant's processor setup is fixed, which only Payabli
+     * support can do.
+     */
+    MERCHANT_CREDENTIALS_REFUSED(
+        3038,
+        "MERCHANT_CREDENTIALS_REFUSED",
+        PayabliErrorCategory.CONFIGURATION,
+        "The processor refused this merchant's account. Contact Payabli support to check the merchant's processor setup.",
     ),
 }
 

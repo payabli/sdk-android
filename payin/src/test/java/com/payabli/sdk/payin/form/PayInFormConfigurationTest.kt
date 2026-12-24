@@ -1,7 +1,9 @@
 package com.payabli.sdk.payin.form
 
+import com.payabli.sdk.payin.model.PayInAccountHolderType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -351,10 +353,9 @@ class PayInFormConfigurationTest {
     }
 
     @Test
-    fun `formatting defaults to grouping the card number and masking the account`() {
+    fun `formatting defaults to grouping the card number and a slash in the expiry`() {
         val formatting = PayInFormatting()
         assertTrue(formatting.groupsCardNumber)
-        assertTrue(formatting.masksAccountNumber)
         assertEquals("/", formatting.expirySeparator)
     }
 
@@ -406,16 +407,72 @@ class PayInFormConfigurationTest {
             )
 
         methods += PayInMethodType.BankAccount
-        required += PayInField.MethodDescription
+        required += PayInField.Amount
         hidden.clear()
         sectionFields += PayInField.BillingEmail
 
         assertEquals(listOf(PayInMethodType.Card), configuration.methodsOffered)
-        assertFalse(configuration.isRequired(PayInField.MethodDescription))
+        assertFalse(configuration.isRequired(PayInField.Amount))
         assertFalse(configuration.showsLabelFor(PayInField.CardNumber))
         assertEquals(
             CARD_INSTRUMENT_FIELDS,
             configuration.sectionsFor(PayInMethodType.Card).single().fields,
         )
+    }
+
+    // --- placements ---
+
+    @Test
+    fun `the placements default to a trailing icon, a message above the submit button, and the message shown`() {
+        val configuration = PayInFormConfiguration()
+
+        assertEquals(PayInCardBrandIconPlacement.Trailing, configuration.cardBrandIconPlacement)
+        assertEquals(PayInFailureMessagePlacement.AboveSubmitButton, configuration.failureMessagePlacement)
+        assertTrue(configuration.showsFailureMessage)
+    }
+
+    @Test
+    fun `copy keeps the placements, and can replace them`() {
+        val configuration =
+            PayInFormConfiguration(
+                cardBrandIconPlacement = PayInCardBrandIconPlacement.Hidden,
+                failureMessagePlacement = PayInFailureMessagePlacement.Top,
+                showsFailureMessage = false,
+                accountHolderType = PayInAccountHolderType.Business,
+            )
+
+        val kept = configuration.copy(labelLayout = PayInLabelLayout.Placeholder)
+        assertEquals(PayInCardBrandIconPlacement.Hidden, kept.cardBrandIconPlacement)
+        assertEquals(PayInFailureMessagePlacement.Top, kept.failureMessagePlacement)
+        assertFalse(kept.showsFailureMessage)
+        assertEquals(PayInAccountHolderType.Business, kept.accountHolderType)
+        assertNull(configuration.copy(accountHolderType = null).accountHolderType)
+
+        assertEquals(
+            PayInCardBrandIconPlacement.Leading,
+            configuration.copy(cardBrandIconPlacement = PayInCardBrandIconPlacement.Leading).cardBrandIconPlacement,
+        )
+        assertEquals(
+            PayInFailureMessagePlacement.AboveSubmitButton,
+            configuration
+                .copy(failureMessagePlacement = PayInFailureMessagePlacement.AboveSubmitButton)
+                .failureMessagePlacement,
+        )
+        assertTrue(configuration.copy(showsFailureMessage = true).showsFailureMessage)
+    }
+
+    @Test
+    fun `two configurations differing only in a placement, the opt-out or the holder type are not equal`() {
+        val plain = PayInFormConfiguration()
+
+        listOf(
+            PayInFormConfiguration(cardBrandIconPlacement = PayInCardBrandIconPlacement.Hidden),
+            PayInFormConfiguration(failureMessagePlacement = PayInFailureMessagePlacement.Top),
+            PayInFormConfiguration(showsFailureMessage = false),
+            PayInFormConfiguration(accountHolderType = PayInAccountHolderType.Personal),
+        ).forEach { other ->
+            assertNotEquals(plain, other)
+            assertNotEquals(plain.hashCode(), other.hashCode())
+        }
     }
 }

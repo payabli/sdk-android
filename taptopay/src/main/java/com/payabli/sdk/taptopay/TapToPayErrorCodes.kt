@@ -8,6 +8,7 @@ import com.payabli.sdk.core.storage.SecureStorageException
 import com.payabli.sdk.taptopay.adapters.CardReaderException
 import com.payabli.sdk.taptopay.attestation.AttestationException
 import com.payabli.sdk.taptopay.attestation.device.DeviceServiceException
+import com.payabli.sdk.taptopay.attestation.device.RedactedCause
 import com.payabli.sdk.taptopay.enrollment.DeviceActivationException
 import com.payabli.sdk.taptopay.network.CustomerDataRefusal
 import com.payabli.sdk.taptopay.network.TTPTransactionException
@@ -23,7 +24,17 @@ import com.payabli.sdk.taptopay.session.TapToPaySessionException
  * host to check before repeating: an unexamined failure is the one whose outcome nobody knows.
  */
 internal object TapToPayErrorCodes {
-    fun typeFor(failure: Throwable): PayabliErrorType =
+    fun typeFor(failure: Throwable): PayabliErrorType = recognised(failure) ?: PayabliErrorType.UNKNOWN
+
+    /**
+     * Whether [failure] is one this SDK raised or classified, rather than one it never examined.
+     *
+     * @param failure what a run or a call failed with.
+     * @return false for a failure [typeFor] reports only because nothing recognised it.
+     */
+    fun isRecognised(failure: Throwable): Boolean = recognised(failure) != null
+
+    private fun recognised(failure: Throwable): PayabliErrorType? =
         when (failure) {
             is PayabliException -> failure.type
             is TapToPayCallException -> callCode(failure)
@@ -38,9 +49,8 @@ internal object TapToPayErrorCodes {
             is TTPTransactionException -> transactionCode(failure)
             is ChargeKeyStoreFullException -> PayabliErrorType.TOO_MANY_OPEN_CHARGES
             is TapToPayArgumentException -> PayabliErrorType.VALIDATION_ERROR
-            // A guard inside this SDK that refused its own sequence, which is a defect rather than a refusal.
-            is IllegalStateException -> PayabliErrorType.SDK_INTERNAL_ERROR
-            else -> PayabliErrorType.UNKNOWN
+            is TapToPayGuardException -> PayabliErrorType.SDK_INTERNAL_ERROR
+            else -> null
         }
 
     /**
@@ -54,17 +64,45 @@ internal object TapToPayErrorCodes {
         type: PayabliErrorType,
         paymentTransId: String?,
         capture: TapToPayCapture,
-    ): TapToPayException =
-        TapToPayException.of(
+    ): TapToPayException {
+        val (httpStatus, rawCode) = answerOf(failure)
+        return TapToPayException.of(
             type = type,
             reason = (failure as? PayabliException)?.takeIf { it.type == type }?.reason ?: type.message,
-            cause = failure,
+            cause = hostCauseOf(failure),
             detail = serviceTextOf(failure),
             paymentTransId = paymentTransId,
             capture = capture,
             retryAfterMillis = retryAfterOf(failure),
             refusal = refusalOf(failure),
+            httpStatus = httpStatus,
+            rawCode = rawCode,
         )
+    }
+
+    /**
+     * [failure] as a host may read it, as a cause or suppressed on one.
+     *
+     * @param failure what the call failed with.
+     * @return [failure] when this SDK recognises it; otherwise a cause keeping its type and stack trace and
+     *   dropping its message. What it suppressed rides along, each one under the same rule.
+     */
+    fun hostCauseOf(failure: Throwable): Throwable =
+        if (isRecognised(failure)) {
+            failure
+        } else {
+            RedactedCause(failure).also { redacted ->
+                failure.suppressed.forEach { redacted.addSuppressed(if (isRecognised(it)) it else RedactedCause(it)) }
+            }
+        }
+
+    /**
+     * The HTTP status that answered the call [failure] ended.
+     *
+     * @param failure what the call failed with.
+     * @return the status on the first link of its chain that carries one, or null when nothing answered.
+     */
+    fun httpStatusOf(failure: Throwable): Int? = answerOf(failure).first
 
     /** The charge's own refusal [failure] carries, or null when it is not one. */
     private fun refusalOf(failure: Throwable): TapToPayChargeRefusal? =
@@ -76,6 +114,36 @@ internal object TapToPayErrorCodes {
             .take(MAX_CAUSES)
             .firstOrNull { it is PayabliRetryAfter }
             ?.let { (it as PayabliRetryAfter).retryAfterMillis }
+
+    /**
+     * The status and code of the first link in [failure]'s chain that carries either, so the pair is always one
+     * response's.
+     *
+     * @param failure the failure a host is about to be told about.
+     * @return the status and the service's code, each null when no link carried it.
+     */
+    private fun answerOf(failure: Throwable): Pair<Int?, String?> =
+        generateSequence(failure) { it.cause }
+            .take(MAX_CAUSES)
+            .map(::ownAnswerOf)
+            .firstOrNull { (status, code) -> status != null || code != null }
+            ?: (null to null)
+
+    /**
+     * The status and the service's code [failure] itself carries, without reading its causes.
+     *
+     * @param failure one link of a chain.
+     * @return the status and the code, each null when [failure] carries none. A card-present failure's code
+     *   counts only beside a status, since one read off the card reader names the gateway's state.
+     */
+    private fun ownAnswerOf(failure: Throwable): Pair<Int?, String?> =
+        when (failure) {
+            is PayabliException -> failure.httpStatus to failure.rawCode
+            is TTPTransactionException -> failure.httpStatus to failure.code?.takeIf { failure.httpStatus != null }
+            is DeviceServiceException -> failure.httpStatus to null
+            is DeviceActivationException -> failure.httpStatus to null
+            else -> null to null
+        }
 
     /**
      * The first text a service sent, anywhere in [failure]'s chain. A session refusal wraps the service's own
@@ -99,7 +167,6 @@ internal object TapToPayErrorCodes {
         when (failure) {
             is TapToPayCallException.TerminalNotReady -> PayabliErrorType.TERMINAL_NOT_READY
             is TapToPayCallException.NoDeviceToChargeAs -> PayabliErrorType.DEVICE_SETUP_REQUIRED
-            is TapToPayCallException.PaymentNotHeld -> PayabliErrorType.PAYMENT_NOT_HELD
         }
 
     private fun sessionCode(failure: TapToPaySessionException): PayabliErrorType =
@@ -111,6 +178,7 @@ internal object TapToPayErrorCodes {
             // Nothing was sent for this caller, and this cause has no code of its own.
             is TapToPaySessionException.SetupAbandoned -> PayabliErrorType.UNKNOWN
             is TapToPaySessionException.SetupFailed -> PayabliErrorType.SDK_INTERNAL_ERROR
+            is TapToPaySessionException.Unexpected -> PayabliErrorType.SDK_INTERNAL_ERROR
         }
 
     private fun serviceCode(failure: DeviceServiceException): PayabliErrorType =
@@ -193,6 +261,7 @@ internal object TapToPayErrorCodes {
             is TTPTransactionException.ServiceRejected -> PayabliErrorType.PAYMENT_NOT_OPENED
             is TTPTransactionException.CardRefused -> PayabliErrorType.CARD_DECLINED
             is TTPTransactionException.OutcomeUnknown -> PayabliErrorType.PAYMENT_OUTCOME_UNKNOWN
+            is TTPTransactionException.OpenOutcome -> failure.type
             is TTPTransactionException.Undecodable -> PayabliErrorType.DECODING_ERROR
         }
 

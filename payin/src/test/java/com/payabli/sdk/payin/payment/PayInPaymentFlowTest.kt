@@ -35,6 +35,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -75,7 +76,10 @@ class PayInPaymentFlowTest {
             val outcome = flow.capture(testOptions(), cardForm())
 
             assertEquals("A0000", outcome.getOrNull()?.code)
-            assertTrue("${flow.state.value}", flow.state.value is PayInSubmissionState.Succeeded.Payment)
+            assertTrue(
+                "${flow.submissionState.value}",
+                flow.submissionState.value is PayInSubmissionState.Succeeded.Payment,
+            )
         }
 
     @Test
@@ -157,39 +161,39 @@ class PayInPaymentFlowTest {
     fun `a host that collected the card captures without drawing a form`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(APPROVED_TRANSACTION)
-            val flow: PayabliPayIn = flowOver(transport)
+            val flow = flowOver(transport)
 
             val outcome = flow.capture(cardRequest())
 
             assertEquals("A0000", outcome.getOrNull()?.code)
             assertEquals("/api/v2/MoneyIn/getpaid", transport.request?.path)
-            assertEquals(PayInSubmissionState.Idle, flow.state.value)
+            assertEquals(PayInSubmissionState.Idle, flow.submissionState.value)
         }
 
     @Test
     fun `a host that collected the card authorizes without drawing a form`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(APPROVED_TRANSACTION)
-            val flow: PayabliPayIn = flowOver(transport)
+            val flow = flowOver(transport)
 
             val outcome = flow.authorize(cardRequest())
 
             assertEquals("A0000", outcome.getOrNull()?.code)
             assertEquals("/api/v2/MoneyIn/authorize", transport.request?.path)
-            assertEquals(PayInSubmissionState.Idle, flow.state.value)
+            assertEquals(PayInSubmissionState.Idle, flow.submissionState.value)
         }
 
     @Test
     fun `a host that collected the card stores it without drawing a form`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(STORED_METHOD)
-            val flow: PayabliPayIn = flowOver(transport)
+            val flow = flowOver(transport)
 
             val outcome = flow.storeMethod(cardStoreRequest())
 
             assertEquals("tok-77", outcome.getOrNull()?.storedMethodId)
             assertEquals(PayInRoutes.STORE_METHOD, transport.request?.path)
-            assertEquals(PayInSubmissionState.Idle, flow.state.value)
+            assertEquals(PayInSubmissionState.Idle, flow.submissionState.value)
         }
 
     @Test
@@ -216,7 +220,7 @@ class PayInPaymentFlowTest {
         }
 
     @Test
-    fun `a direct store leaves the caller's buffers intact`() =
+    fun `a direct store leaves the host's card to be sent again`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(STORED_METHOD)
             val flow: PayabliPayIn = flowOver(transport)
@@ -225,13 +229,13 @@ class PayInPaymentFlowTest {
             flow.storeMethod(cardStoreRequest(cardData))
 
             assertTrue(transport.bodyText(), transport.bodyText().contains(TEST_PAN))
-            assertEquals(TEST_PAN, String(cardData.cardNumber.rawCopy()))
-            assertEquals(TEST_SECURITY_CODE, String(cardData.securityCode.rawCopy()))
+            assertEquals(TEST_PAN, String(cardData.cardNumberDigits.rawCopy()))
+            assertEquals(TEST_SECURITY_CODE, String(cardData.securityCodeDigits.rawCopy()))
 
-            cardData.cardNumber.close()
-            cardData.securityCode.close()
-            assertEquals(0, cardData.cardNumber.length)
-            assertEquals(0, cardData.securityCode.length)
+            val again = flow.storeMethod(cardStoreRequest(cardData))
+            assertTrue("${again.exceptionOrNull()}", again.isSuccess)
+            assertEquals(2, transport.count)
+            assertTrue(transport.bodyText(), transport.bodyText().contains(TEST_PAN))
         }
 
     /** Storing moves no money, so a dropped link is the failure it is rather than an open outcome. */
@@ -278,15 +282,9 @@ class PayInPaymentFlowTest {
             assertNotNull("an authorization went out under no key", authorized.sentKey())
         }
 
-    /**
-     * The buffers came from the caller, so the call does not close them.
-     *
-     * The form's own path builds the instrument per submission and closes it with the submission. A host
-     * that built its own has to be able to close it when it decides to, and a member that closed it first
-     * would leave a second call reading a wiped card.
-     */
+    /** Each call sends from its own copy, so a host can send the same card again, a declared retry included. */
     @Test
-    fun `a direct capture leaves the caller's buffers intact`() =
+    fun `a direct capture leaves the host's card to be sent again`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(APPROVED_TRANSACTION)
             val flow: PayabliPayIn = flowOver(transport)
@@ -300,19 +298,19 @@ class PayInPaymentFlowTest {
             assertTrue(transport.bodyText(), transport.bodyText().contains(TEST_PAN))
 
             // Both buffers, because a card carries two and wiping either one is the same defect.
-            assertEquals(TEST_PAN, String(cardData.cardNumber.rawCopy()))
-            assertEquals(TEST_SECURITY_CODE, String(cardData.securityCode.rawCopy()))
+            assertEquals(TEST_PAN, String(cardData.cardNumberDigits.rawCopy()))
+            assertEquals(TEST_SECURITY_CODE, String(cardData.securityCodeDigits.rawCopy()))
 
-            // Still the caller's to close, and closing them still works.
-            cardData.cardNumber.close()
-            cardData.securityCode.close()
-            assertEquals(0, cardData.cardNumber.length)
-            assertEquals(0, cardData.securityCode.length)
+            val again = flow.capture(cardRequest(cardData = cardData))
+            assertTrue("${again.exceptionOrNull()}", again.isSuccess)
+            assertEquals(2, transport.count)
+            assertTrue(transport.bodyText(), transport.bodyText().contains(TEST_PAN))
+            assertTrue(transport.bodyText(), transport.bodyText().contains(TEST_SECURITY_CODE))
         }
 
-    /** The same ownership on the other money-moving member, which delegates separately and can regress alone. */
+    /** The same on the other money-moving member, which delegates separately and can regress alone. */
     @Test
-    fun `a direct authorization leaves the caller's buffers intact`() =
+    fun `a direct authorization leaves the host's card to be sent again`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(APPROVED_TRANSACTION)
             val flow: PayabliPayIn = flowOver(transport)
@@ -323,13 +321,13 @@ class PayInPaymentFlowTest {
             assertEquals("/api/v2/MoneyIn/authorize", transport.request?.path)
             assertTrue(transport.bodyText(), transport.bodyText().contains(TEST_PAN))
 
-            assertEquals(TEST_PAN, String(cardData.cardNumber.rawCopy()))
-            assertEquals(TEST_SECURITY_CODE, String(cardData.securityCode.rawCopy()))
+            assertEquals(TEST_PAN, String(cardData.cardNumberDigits.rawCopy()))
+            assertEquals(TEST_SECURITY_CODE, String(cardData.securityCodeDigits.rawCopy()))
 
-            cardData.cardNumber.close()
-            cardData.securityCode.close()
-            assertEquals(0, cardData.cardNumber.length)
-            assertEquals(0, cardData.securityCode.length)
+            val again = flow.authorize(cardRequest(cardData = cardData))
+            assertTrue("${again.exceptionOrNull()}", again.isSuccess)
+            assertEquals(2, transport.count)
+            assertTrue(transport.bodyText(), transport.bodyText().contains(TEST_PAN))
         }
 
     /** A decline is an outcome the caller acts on, so it comes back rather than being thrown. */
@@ -344,11 +342,10 @@ class PayInPaymentFlowTest {
         }
 
     /**
-     * The reason the two calls above publish nothing to [PayabliPayIn.state].
+     * The reason the two calls above publish nothing to the state the form renders.
      *
      * A terminal state stands until the form consumes it, and nothing draws these, so a first call that
-     * published would leave the second refused with no public way to clear it. Asserted through the
-     * interface, because that is the surface a host holds.
+     * published would leave the second refused with no public way to clear it.
      */
     @Test
     fun `two calls in a row both reach the wire`() =
@@ -369,11 +366,11 @@ class PayInPaymentFlowTest {
     @Test
     fun `a void leaves the form's state alone`() =
         runTest(timeout = timeout) {
-            val flow: PayabliPayIn = flowOver(FakePayInTransport.answering(APPROVED_TRANSACTION))
+            val flow = flowOver(FakePayInTransport.answering(APPROVED_TRANSACTION))
 
             flow.voidTransaction("101-abc")
 
-            assertEquals(PayInSubmissionState.Idle, flow.state.value)
+            assertEquals(PayInSubmissionState.Idle, flow.submissionState.value)
         }
 
     @Test
@@ -582,7 +579,7 @@ class PayInPaymentFlowTest {
             val flow = flowOver(transport)
 
             val cause = flow.capture(testOptions(), cardForm()).exceptionOrNull()
-            val published = flow.state.value as PayInSubmissionState.Failed
+            val published = flow.submissionState.value as PayInSubmissionState.Failed
             val first = transport.request?.headers?.get("idempotencyKey")
             flow.consume()
             val reference = (cause as PayInException.Unsettled).paymentReference
@@ -622,7 +619,7 @@ class PayInPaymentFlowTest {
             val flow = flowOver(FakePayInTransport.answering("Duplicated idempotencyKey", statusCode = 409))
 
             val cause = flow.capture(testOptions(), cardForm()).exceptionOrNull()
-            val published = flow.state.value as PayInSubmissionState.Failed
+            val published = flow.submissionState.value as PayInSubmissionState.Failed
 
             assertTrue("$cause", cause is PayInException.Unsettled)
             assertEquals(PayabliErrorType.CONFLICT, (cause as PayInException.Unsettled).type)
@@ -630,7 +627,7 @@ class PayInPaymentFlowTest {
         }
 
     @Test
-    fun `a second call while one is in flight answers that one already is`() =
+    fun `a second call while one is in flight is refused as an invalid request`() =
         runTest(timeout = timeout) {
             val transport = GatedPayInTransport.answering(APPROVED_TRANSACTION)
             val flow = flowOver(transport)
@@ -638,9 +635,10 @@ class PayInPaymentFlowTest {
             val first = launch { flow.capture(testOptions(), cardForm()) }
             transport.arrived.await()
 
-            val refused = flow.capture(testOptions(), cardForm())
+            val refused = flow.capture(testOptions(), cardForm()).exceptionOrNull()
 
-            assertTrue("$refused", refused.exceptionOrNull() is PayInException.AlreadySubmitting)
+            assertTrue("$refused", refused is PayInException.AlreadySubmitting)
+            assertEquals(PayabliErrorType.VALIDATION_ERROR, (refused as PayInException).type)
             assertEquals("a request reached the wire twice", 1, transport.sent.size)
             transport.release()
             first.join()
@@ -652,9 +650,9 @@ class PayInPaymentFlowTest {
             val transport = GatedPayInTransport.answering(APPROVED_TRANSACTION)
             val flow = flowOver(transport)
 
-            assertTrue("the first tap was refused", flow.start(captureOf(), cardForm()))
+            assertTrue("the first tap was refused", flow.start(captureOf(), cardForm(), null))
             transport.arrived.await()
-            assertFalse("the second tap was accepted", flow.start(captureOf(), cardForm()))
+            assertFalse("the second tap was accepted", flow.start(captureOf(), cardForm(), null))
 
             assertEquals(1, transport.sent.size)
             transport.release()
@@ -673,19 +671,19 @@ class PayInPaymentFlowTest {
             transport.release()
             running.join()
             assertTrue(flow.consume())
-            assertEquals(PayInSubmissionState.Idle, flow.state.value)
+            assertEquals(PayInSubmissionState.Idle, flow.submissionState.value)
         }
 
     @Test
-    fun `nothing the payer typed reaches the state a host reads`() =
+    fun `nothing the payer typed reaches the state the form renders`() =
         runTest(timeout = timeout) {
             val flow = flowOver(FakePayInTransport.answering(APPROVED_TRANSACTION))
 
             flow.capture(testOptions(), cardForm())
 
             assertFalse(
-                "${flow.state.value}",
-                flow.state.value
+                "${flow.submissionState.value}",
+                flow.submissionState.value
                     .toString()
                     .contains(TEST_PAN),
             )
@@ -696,26 +694,157 @@ class PayInPaymentFlowTest {
         runTest(timeout = timeout) {
             assertEquals(
                 PayInSubmissionState.Idle,
-                flowOver(FakePayInTransport.answering(APPROVED_TRANSACTION)).state.value,
+                flowOver(FakePayInTransport.answering(APPROVED_TRANSACTION)).submissionState.value,
             )
             assertNull(FakePayInTransport.answering(APPROVED_TRANSACTION).request)
+        }
+
+    @Test
+    fun `isSubmitting starts false, before anything has been submitted`() =
+        runTest(timeout = timeout) {
+            assertFalse(flowOver(FakePayInTransport.answering(APPROVED_TRANSACTION)).isSubmitting.value)
+        }
+
+    @Test
+    fun `a form submission publishes isSubmitting true, and false once it has answered`() =
+        runTest(timeout = timeout) {
+            val transport = GatedPayInTransport.answering(APPROVED_TRANSACTION)
+            val flow = flowOver(transport)
+
+            val running = launch { flow.capture(testOptions(), cardForm()) }
+            transport.arrived.await()
+            assertTrue("the submission in flight was not reported", flow.isSubmitting.value)
+
+            transport.release()
+            running.join()
+            assertFalse("the ended submission was still reported as in flight", flow.isSubmitting.value)
+        }
+
+    /**
+     * The flight is one per flow, whatever started it, and a host refused by a flight it cannot see has only
+     * this flag for when that flight ends.
+     */
+    @Test
+    fun `every direct call reports its submission in flight, and none once it has answered`() =
+        runTest(timeout = timeout) {
+            directCalls().forEach { (what, answers, call) ->
+                val transport = GatedPayInTransport.answering(answers)
+                val flow = flowOver(transport)
+
+                val running = launch { call(flow) }
+                transport.arrived.await()
+                assertTrue("$what did not report its submission in flight", flow.isSubmitting.value)
+
+                transport.release()
+                running.join()
+                assertFalse("$what was still reported as in flight", flow.isSubmitting.value)
+            }
+        }
+
+    /** Every paying entry point a host calls directly, what it answers, and the call. */
+    private fun directCalls(): List<Triple<String, String, suspend (PayInPaymentFlow) -> Result<*>>> =
+        listOf(
+            Triple("a capture", APPROVED_TRANSACTION) { it.capture(cardRequest()) },
+            Triple("an authorization", APPROVED_TRANSACTION) { it.authorize(cardRequest()) },
+            Triple("a store", STORED_METHOD) { it.storeMethod(cardStoreRequest()) },
+            Triple("an authorization's capture", APPROVED_TRANSACTION) {
+                it.captureAuthorizedTransaction(PayInAuthorizedRequest("101-abc", testDetails()))
+            },
+            Triple("a void", APPROVED_TRANSACTION) { it.voidTransaction("101-abc") },
+        )
+
+    @Test
+    fun `every direct call the transport fails clears the flag, and the next call is not refused`() =
+        runTest(timeout = timeout) {
+            directCalls().forEach { (what, _, call) ->
+                val flow = flowOver(FakePayInTransport.failingWith(dropped()))
+
+                call(flow)
+                assertFalse("$what's failure was still reported as in flight", flow.isSubmitting.value)
+
+                val next = call(flow).exceptionOrNull()
+                assertFalse("$what's failure left the flight held: $next", next is PayInException.AlreadySubmitting)
+            }
+        }
+
+    @Test
+    fun `every direct call cancelled after its request arrived clears the flag, and the next call is not refused`() =
+        runTest(timeout = timeout) {
+            directCalls().forEach { (what, answers, call) ->
+                val transport = GatedPayInTransport.answering(answers)
+                val flow = flowOver(transport)
+
+                val running = launch { call(flow) }
+                transport.arrived.await()
+                running.cancelAndJoin()
+                assertFalse("$what's cancellation was still reported as in flight", flow.isSubmitting.value)
+
+                transport.release()
+                val next = call(flow).exceptionOrNull()
+                assertFalse(
+                    "$what's cancellation left the flight held: $next",
+                    next is PayInException.AlreadySubmitting,
+                )
+            }
+        }
+
+    @Test
+    fun `a refused second call leaves the flag to the submission in flight`() =
+        runTest(timeout = timeout) {
+            val transport = GatedPayInTransport.answering(APPROVED_TRANSACTION)
+            val flow = flowOver(transport)
+
+            val running = launch { flow.capture(cardRequest()) }
+            transport.arrived.await()
+            val refused = flow.capture(cardRequest())
+
+            assertTrue("$refused", refused.exceptionOrNull() is PayInException.AlreadySubmitting)
+            assertTrue("the refusal cleared the submission's flag", flow.isSubmitting.value)
+
+            transport.release()
+            running.join()
+            assertFalse("the ended submission was still reported as in flight", flow.isSubmitting.value)
+        }
+
+    @Test
+    fun `a submission the transport fails clears isSubmitting`() =
+        runTest(timeout = timeout) {
+            val flow = flowOver(FakePayInTransport.failingWith(dropped()))
+
+            flow.capture(testOptions(), cardForm())
+
+            assertFalse("the failed submission was still reported as in flight", flow.isSubmitting.value)
+        }
+
+    @Test
+    fun `a submission cancelled after its request arrived clears isSubmitting`() =
+        runTest(timeout = timeout) {
+            val transport = GatedPayInTransport.answering(APPROVED_TRANSACTION)
+            val flow = flowOver(transport)
+
+            val running = launch { flow.capture(testOptions(), cardForm()) }
+            transport.arrived.await()
+            assertTrue("the submission in flight was not reported", flow.isSubmitting.value)
+
+            running.cancelAndJoin()
+            assertFalse("the cancelled submission was still reported as in flight", flow.isSubmitting.value)
         }
 
     @Test
     fun `the second start is refused without waiting for a dispatch`() =
         runTest(timeout = timeout) {
             // Two forms share one flow whenever a host mounts the sheet over the inline one. Launched
-            // dispatched, `start` returned before `Submitting` was published, so both callers were told their
+            // dispatched, `start` returned before the flight was published, so both callers were told their
             // submission was accepted and both then waited on one outcome.
             val transport = GatedPayInTransport.answering(APPROVED_TRANSACTION)
             val flow = flowOver(transport)
 
-            val first = flow.start(captureOf(), cardForm())
-            val second = flow.start(captureOf(), cardForm())
+            val first = flow.start(captureOf(), cardForm(), null)
+            val second = flow.start(captureOf(), cardForm(), null)
 
             assertTrue("the first start was refused", first)
             assertFalse("a second submission was accepted", second)
-            assertEquals(PayInSubmissionState.Submitting, flow.state.value)
+            assertTrue("the flight was not observable before start returned", flow.isSubmitting.value)
 
             transport.arrived.await()
             transport.release()
@@ -735,9 +864,9 @@ class PayInPaymentFlowTest {
 
             val collector =
                 launch(Dispatchers.Unconfined) {
-                    flow.state.collect { state ->
+                    flow.submissionState.collect { state ->
                         if (state is PayInSubmissionState.Succeeded && secondTap == null) {
-                            secondTap = flow.start(captureOf(), cardForm())
+                            secondTap = flow.start(captureOf(), cardForm(), null)
                         }
                     }
                 }
@@ -1088,7 +1217,7 @@ class PayInPaymentFlowTest {
             val clock = AtomicLong(0)
             val failing = ErrorTransport(handsOver = true)
             val other = FakePayInTransport.answering(APPROVED_TRANSACTION)
-            val thrown = runCatching { flowOver(failing, clock = clock::get).capture(cardRequest("order-1")) }
+            val thrown = flowOver(failing, clock = clock::get).capture(cardRequest("order-1"))
 
             val refused = flowOver(other, clock = clock::get).capture(cardRequest("order-1")).exceptionOrNull()
             // A dropped retry keeps the key held, so only the window can free it.
@@ -1097,8 +1226,10 @@ class PayInPaymentFlowTest {
             clock.addAndGet(IDEMPOTENCY_KEY_MAX_AGE.inWholeNanoseconds + 1)
             val later = flowOver(other, clock = clock::get).capture(cardRequest("order-1"))
 
-            // The premise: the error escapes the facade.
-            assertTrue("$thrown", thrown.exceptionOrNull() is LinkageError)
+            // The premise: the error arrives converted, its outcome unknown because the send may have left.
+            val converted = thrown.exceptionOrNull()
+            assertTrue("$thrown", converted is PayInException.Unsettled)
+            assertEquals(PayabliErrorType.UNKNOWN, (converted as PayabliException).type)
             assertEquals("$refused", PayabliErrorType.PAYMENT_REFERENCE_OPEN, (refused as? PayabliException)?.type)
             assertEquals(failing.keys, dropping.keys)
             assertTrue("${later.exceptionOrNull()}", later.isSuccess)
@@ -1109,11 +1240,14 @@ class PayInPaymentFlowTest {
     fun `a send ending in an error before the hand-off leaves its reference free`() =
         runTest(timeout = timeout) {
             val other = FakePayInTransport.answering(APPROVED_TRANSACTION)
-            val thrown = runCatching { flowOver(ErrorTransport(handsOver = false)).capture(cardRequest("order-1")) }
+            val thrown = flowOver(ErrorTransport(handsOver = false)).capture(cardRequest("order-1"))
 
             val next = flowOver(other).capture(cardRequest("order-1"))
 
-            assertTrue("$thrown", thrown.exceptionOrNull() is LinkageError)
+            // The premise: the error arrives converted, and settled, because nothing left.
+            val converted = thrown.exceptionOrNull()
+            assertFalse("$thrown", converted is PayInException.Unsettled)
+            assertEquals("$thrown", PayabliErrorType.UNKNOWN, (converted as? PayabliException)?.type)
             assertTrue("${next.exceptionOrNull()}", next.isSuccess)
             assertEquals(1, other.count)
         }

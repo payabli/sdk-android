@@ -58,7 +58,6 @@ data class FormSettings(
     val requireCustomerNumber: Boolean = false,
     val groupCardNumber: Boolean = true,
     val dashExpirySeparator: Boolean = false,
-    val maskAccountNumber: Boolean = true,
     val offerAuthorize: Boolean = false,
 ) {
     /** The operations the screen offers. Authorize only when [offerAuthorize] is on. */

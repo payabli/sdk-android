@@ -41,13 +41,8 @@ internal class FakeTransactionTransport(
     }
 
     /**
-     * Unsupported, loudly.
-     *
-     * Nothing in this module decodes through the transport's typed overload: every client here reads the
-     * status, then the envelope, then the payload, in that order and in its own code, because the two
-     * envelope shapes this SDK meets are classified differently. A client reaching this is a defect, and
-     * throwing names it at the moment it happens where returning a plausible empty envelope would let the
-     * client decode nothing successfully and the test pass.
+     * Always throws: every client in this module reads its answers in its own code, because the two envelope shapes
+     * are classified differently, and an empty envelope here would let a test of the wrong path pass.
      */
     override suspend fun <T> execute(
         request: PayabliRequest,

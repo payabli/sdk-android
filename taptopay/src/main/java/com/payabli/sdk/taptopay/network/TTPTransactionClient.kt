@@ -8,6 +8,7 @@ import com.payabli.sdk.core.logging.debug
 import com.payabli.sdk.core.logging.warn
 import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
+import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.model.PayabliValidationException
 import com.payabli.sdk.core.network.HttpMethod
 import com.payabli.sdk.core.network.PayabliHttpErrors
@@ -16,6 +17,7 @@ import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliTransport
 import com.payabli.sdk.core.network.PayabliV2Envelope
+import com.payabli.sdk.core.network.PaymentAnswerCode
 import com.payabli.sdk.core.network.Retry
 import com.payabli.sdk.core.network.RetryPolicy
 import com.payabli.sdk.taptopay.model.TapToPayCustomerData
@@ -24,6 +26,9 @@ import com.payabli.sdk.taptopay.model.TapToPayPaymentDetails
 import com.payabli.sdk.taptopay.provider.CardReadResult
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.net.HttpURLConnection
+import java.net.HttpURLConnection.HTTP_CONFLICT
 import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import java.util.Locale
 
@@ -103,8 +108,45 @@ internal class TTPTransactionClient(
                 bodySerializer = InitiateBody.serializer(),
                 route = TTPRoutes.INITIATE,
                 headers = mapOf(PayabliRequest.IDEMPOTENCY_KEY_HEADER to idempotencyKey),
+                isCallerRefusal = PaymentAnswerCode.Companion::isPayerRefusalAnswered401,
+                isOpenOutcome = PaymentAnswerCode.Companion::isOpenOutcomeAnswered401,
             )
-        return read(TTPRoutes.INITIATE, transport.execute(request)).paymentTransId
+        val response = transport.execute(request)
+        return when (val decided = PaymentAnswerCode.of(response)) {
+            is PaymentAnswerCode.PayerRefused -> {
+                logger.warn(
+                    LogField.safe("event", "ttp_transaction_not_approved"),
+                    LogField.safe("route", TTPRoutes.INITIATE),
+                    LogField.safe("statusCode", response.statusCode),
+                    LogField.safe("errorCode", decided.code),
+                ) { "the service refused the payer" }
+                throw TTPTransactionException.Refused(
+                    decided.code,
+                    stringField(response, "reason"),
+                    response.statusCode,
+                )
+            }
+
+            is PaymentAnswerCode.OutcomeOpen -> {
+                logger.warn(
+                    LogField.safe("event", "ttp_transaction_not_approved"),
+                    LogField.safe("route", TTPRoutes.INITIATE),
+                    LogField.safe("statusCode", response.statusCode),
+                    LogField.safe("errorCode", decided.code),
+                ) { "the service left the payment's outcome open" }
+                throw TTPTransactionException.OpenOutcome(
+                    code = decided.code,
+                    reason = stringField(response, "reason"),
+                    httpStatus = response.statusCode,
+                    type = decided.type,
+                    paymentTransId = namedTransId(response),
+                )
+            }
+
+            null -> {
+                read(TTPRoutes.INITIATE, response).paymentTransId
+            }
+        }
     }
 
     /**
@@ -145,11 +187,18 @@ internal class TTPTransactionClient(
     )
 
     /**
-     * The shared half of the two closes: a `PATCH` carrying [body], retried.
+     * Closes a transaction this SDK holds no reader answer for.
      *
-     * **Any 2xx is success and the response is not decoded.** The outcome the payer saw was decided at the
-     * reader, so nothing that comes back here changes it. Decoding it would invite a caller to treat a lag
-     * between the two as a different payment.
+     * The body claims no outcome, because nothing here knows one.
+     *
+     * @param paymentTransId the transaction to close.
+     */
+    suspend fun close(paymentTransId: String) = send(paymentTransId, NO_OUTCOME_BODY)
+
+    /**
+     * The closes' shared `PATCH` carrying [body], retried. **Any 2xx is success and the response is not
+     * decoded:** the reader decided the outcome, and decoding it would invite a caller to read a lag as a
+     * different payment.
      */
     private suspend fun send(
         paymentTransId: String,
@@ -168,7 +217,7 @@ internal class TTPTransactionClient(
                         body = encoded,
                     ),
                 )
-            failureFor(TTPRoutes.UPDATE, response)?.let { throw it }
+            failureFor(TTPRoutes.UPDATE, response, notPermittedOrNull(response))?.let { throw it }
             logger.debug(
                 LogField.safe("event", "ttp_transaction_closed"),
                 LogField.safe("route", TTPRoutes.UPDATE),
@@ -179,27 +228,21 @@ internal class TTPTransactionClient(
     }
 
     /**
-     * Reads an opening response, in the order the classification depends on.
+     * Reads an opening no code decided: the status, then the envelope, because an error code behind a 2xx otherwise
+     * reads as an approval, then the payload. The payload is checked here so no success is logged for an empty one.
      *
-     * 1. The status first, because a transport failure means what follows is not this service speaking.
-     * 2. Then the envelope, because a refusal arrives as a `D`-prefixed code behind a 2xx and skipping this
-     *    is how a decline reads as an approval. A success is a 201 as often as a 200, so neither is
-     *    asserted.
-     * 3. Only then the payload, and an approval carrying none is a failure like any other.
-     *
-     * **That last check belongs here rather than above.** The success record is written in this function, so
-     * a caller rejecting an empty payload afterwards would throw with a call-succeeded record already in the
-     * log and no failure beside it, and an incident would read as a success the caller never received.
+     * @param route the route template a log may carry.
+     * @param response an answer that names no [PaymentAnswerCode].
+     * @return the opened transaction.
      */
     private fun read(
         route: String,
         response: PayabliResponse,
     ): InitiatePayload {
         failureFor(route, response)?.let { failure ->
-            // A 409 whose body is not a JSON object is the idempotency check refusing the key. Any other 409,
-            // such as a refused duplicate sale, stays a conflict.
+            // A 409 naming the earlier sale is a conflict. Any other 409, and any 422, refuses the key.
             throw when {
-                failure.isConflict() && !response.bodyAsText().isJsonObject() -> ChargeKeyRefusal()
+                failure is PayabliException && refusesTheKey(response) -> ChargeKeyRefusal(failure)
                 failure is PayabliValidationException -> CustomerDataRefusal.of(failure) ?: failure
                 else -> failure
             }
@@ -222,13 +265,7 @@ internal class TTPTransactionClient(
                 LogField.safe("statusCode", response.statusCode),
                 LogField.safe("errorCode", envelope.code),
             ) { "the service did not approve the transaction" }
-            // Only a `D` is the payment being refused. Anything else is the service reporting a problem, and
-            // a caller acts on the two differently.
-            throw if (envelope.isDeclined) {
-                TTPTransactionException.Refused(envelope.code, envelope.reason)
-            } else {
-                TTPTransactionException.ServiceRejected(envelope.code, envelope.reason)
-            }
+            throw TTPTransactionException.ServiceRejected(envelope.code, envelope.reason, response.statusCode)
         }
         // Blank counts as absent. The field is required, so kotlinx accepts `""` and the identifier is the
         // one part of an approval this has to get right: a blank one reaches the reader, takes a card, and
@@ -254,16 +291,23 @@ internal class TTPTransactionClient(
      *
      * A 404 is classified before the shared table, because it means something on these two routes that it
      * does not mean anywhere else and the shared table has no way to know that.
+     *
+     * @param route the route answered, for the log record.
+     * @param response the answered request.
+     * @param refusal what the route itself reads [response] as, which wins over the shared table.
+     * @return the failure, or null when [response] is a success.
      */
     private fun failureFor(
         route: String,
         response: PayabliResponse,
+        refusal: PayabliException? = null,
     ): Throwable? {
         val failure =
-            if (response.statusCode == HTTP_NOT_FOUND) {
-                TTPTransactionException.NotEnabled()
-            } else {
-                PayabliHttpErrors.from(response)
+            when {
+                response.statusCode == HTTP_NOT_FOUND ->
+                    TTPTransactionException.NotEnabled(PayabliHttpErrors.from(response)?.rawCode)
+                refusal != null -> refusal
+                else -> PayabliHttpErrors.from(response)
             } ?: return null
         logger.warn(
             LogField.safe("event", "ttp_transaction_call_failed"),
@@ -286,7 +330,7 @@ internal class TTPTransactionClient(
             LogField.safe("route", route),
             LogField.safe("statusCode", statusCode),
         ) { "the transaction response could not be read" }
-        return TTPTransactionException.Undecodable(cause)
+        return TTPTransactionException.Undecodable(cause, statusCode)
     }
 
     private companion object {
@@ -319,15 +363,8 @@ internal class TTPTransactionClient(
 }
 
 /**
- * Whether this identifier can address the transaction it names.
- *
- * Blank cannot, and neither can a dot segment: `.` and `..` are unreserved, so percent-encoding leaves them
- * as they are and the resolved path addresses the collection or its parent instead of one transaction.
- *
- * The invariant is this client's: it closes a transaction only over a path that names that transaction, so
- * an identifier it cannot address is refused before a card is taken rather than after.
- *
- * Internal so a test can name a value, which is the half of this that rots.
+ * Whether this identifier can address one transaction: not blank, and not `.` or `..`, which percent-encoding
+ * leaves as they are and which resolve to the collection or its parent.
  */
 internal fun String.isUsableTransId(): Boolean {
     val trimmed = trim()
@@ -335,11 +372,20 @@ internal fun String.isUsableTransId(): Boolean {
 }
 
 /**
- * The service refused the opening's idempotency key because it had already seen it.
+ * An answer that refuses the opening's idempotency key rather than answering the opening.
  *
- * A conflict like any other until the charge reads it, which tells a resent held key from a new one.
+ * Only a resent key can be refused this way. The charge reads which one it sent: a resent key is an earlier charge
+ * not finished, and a new key lands as [answer].
+ *
+ * @property answer the failure this response is when the key was new, whose type, status and code this carries.
  */
-internal class ChargeKeyRefusal : PayabliException(PayabliErrorType.CONFLICT, "Conflict (409)")
+internal class ChargeKeyRefusal(
+    val answer: PayabliException,
+) : PayabliException(answer.type, answer.reason, answer.detail, answer) {
+    override val httpStatus: Int? get() = answer.httpStatus
+
+    override val rawCode: String? get() = answer.rawCode
+}
 
 /**
  * The service refused the customer the opening carried, before any card was read.
@@ -353,6 +399,10 @@ internal class CustomerDataRefusal(
     val validation: PayabliValidationException,
     val requiredFields: List<String>,
 ) : PayabliException(PayabliErrorType.VALIDATION_ERROR, validation.reason, validation.detail, validation) {
+    override val httpStatus: Int get() = validation.httpStatus
+
+    override val rawCode: String? get() = validation.rawCode
+
     companion object {
         private const val CODE = "E7020"
         private const val FIELD = "customerData"
@@ -408,16 +458,92 @@ internal class CustomerDataRefusal(
     }
 }
 
-private fun Throwable.isConflict(): Boolean = this is PayabliException && type == PayabliErrorType.CONFLICT
+/**
+ * The transaction a failed answer names under `data`.
+ *
+ * @param response the answered request.
+ * @return the identifier trimmed, or null when absent or unusable.
+ */
+private fun namedTransId(response: PayabliResponse): String? =
+    try {
+        val data = (PayabliJson.format.parseToJsonElement(response.bodyAsText()) as? JsonObject)?.get("data")
+        ((data as? JsonObject)?.get("paymentTransId") as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.trim()
+            ?.takeIf { it.isUsableTransId() }
+    } catch (_: SerializationException) {
+        null
+    }
 
 /**
- * Whether this body is a JSON object, which the idempotency check's refusal never is.
+ * The refusal of a caller that may not act on the transaction, which a token refresh cannot fix.
  *
- * @return true when the body parses as a JSON object.
+ * @param response the answered request.
+ * @return the refusal, carrying the response's status and code, for a 400 whose body carries `E9001`; null
+ *   otherwise.
  */
-private fun String.isJsonObject(): Boolean =
+private fun notPermittedOrNull(response: PayabliResponse): PayabliGenericException? =
+    if (response.statusCode != HttpURLConnection.HTTP_BAD_REQUEST ||
+        PayabliHttpErrors.from(response)?.rawCode != NOT_PERMITTED_CODE
+    ) {
+        null
+    } else {
+        PayabliGenericException(
+            PayabliErrorType.PERMISSION_DENIED,
+            PayabliErrorType.PERMISSION_DENIED.message,
+            null,
+            null,
+            response.statusCode,
+            NOT_PERMITTED_CODE,
+        )
+    }
+
+private const val NOT_PERMITTED_CODE = "E9001"
+
+private const val NO_OUTCOME_BODY = "{}"
+
+private fun stringField(
+    response: PayabliResponse,
+    name: String,
+): String? =
     try {
-        PayabliJson.format.parseToJsonElement(this) is JsonObject
-    } catch (unreadable: SerializationException) {
+        ((PayabliJson.format.parseToJsonElement(response.bodyAsText()) as? JsonObject)?.get(name) as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+    } catch (_: SerializationException) {
+        null
+    }
+
+/**
+ * Whether an answer refuses the opening's idempotency key rather than answering the opening. A 409 naming the
+ * earlier sale at `responseData.referenceId` answers it, as a conflict.
+ *
+ * @param response the opening's answer.
+ * @return true for a 422, and for a 409 that names no earlier sale.
+ */
+private fun refusesTheKey(response: PayabliResponse): Boolean =
+    when (response.statusCode) {
+        HTTP_UNPROCESSABLE_ENTITY -> true
+        HTTP_CONFLICT -> !namesTheEarlierSale(response)
+        else -> false
+    }
+
+/**
+ * Whether a refusal names the earlier sale it duplicates.
+ *
+ * @param response the answered request.
+ * @return true when the body carries `responseData.referenceId` as a string that is not blank.
+ */
+private fun namesTheEarlierSale(response: PayabliResponse): Boolean =
+    try {
+        val root = PayabliJson.format.parseToJsonElement(response.bodyAsText()) as? JsonObject
+        ((root?.get("responseData") as? JsonObject)?.get("referenceId") as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.isNotBlank() == true
+    } catch (_: SerializationException) {
         false
     }
+
+private const val HTTP_UNPROCESSABLE_ENTITY = 422

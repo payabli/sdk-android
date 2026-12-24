@@ -7,6 +7,7 @@ import com.payabli.sdk.core.logging.LogField
 import com.payabli.sdk.core.logging.LoggerRegistry
 import com.payabli.sdk.core.logging.SdkLogger
 import com.payabli.sdk.core.logging.warn
+import com.payabli.sdk.core.model.PayabliErrorType
 import com.payabli.sdk.core.model.PayabliException
 import com.payabli.sdk.core.model.PayabliGenericException
 import com.payabli.sdk.core.network.AuthRecoveryPolicy
@@ -23,8 +24,8 @@ import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 
 /**
  * Runs [AuthRecoveryPolicy]: one 401, one refresh, one replay, second 401 terminal. What counts as a
- * rejection is the policy's; what may be replayed, a pinned request and a refused caller are this class's,
- * because the policy is `open`. The bearer is `BearerDecoration`'s, inside [base]'s chain.
+ * rejection is the policy's; what may be replayed, a pinned request, a refused caller and an open outcome are
+ * this class's, because the policy is `open`. The bearer is `BearerDecoration`'s, inside [base]'s chain.
  *
  * @property logger where the replay and pin decisions are logged, [LogCategory.NETWORK] because they are this layer's.
  * @property onAuthFailure told only when auth is finished for good. See [AuthFailureListener] for why it is told rather than inferred.
@@ -40,11 +41,17 @@ internal class AuthenticatedTransport(
         // Fail without a round trip on an instance already known to be finished. This is a convenience, not
         // the guard: [PayabliAuth] refuses a refresh claim on its own, so a request that slips past this
         // line still cannot reach the host's broker.
-        auth.terminalFailure?.let { throw PayabliGenericException(it.type, it.reason) }
+        auth.terminalFailure?.let {
+            if (request.sendsOnHeldCredentialOnly) {
+                throw PayabliGenericException(PayabliErrorType.MISSING_TOKEN, REASON_NOT_READY)
+            }
+            throw PayabliGenericException(it.type, it.reason)
+        }
 
         val stamped = SentToken()
         val first = withContext(stamped) { base.execute(request) }
-        // Every 401 is refused before the service acts on a request, so that send ran nothing; a replay marks again.
+        // Before the mark is lowered: the service acted on this request, so the send may have taken effect.
+        if (request.isOpenOutcome(first)) return declineOpenOutcome(request, first)
         lowerOnUnauthorized(first)
         if (!recovery.isCredentialRejection(first)) return first
 
@@ -71,6 +78,16 @@ internal class AuthenticatedTransport(
             return first
         }
 
+        // A refresh calls the host's provider, which this request never does.
+        if (request.sendsOnHeldCredentialOnly) {
+            logger.warn(
+                LogField.safe("method", request.method.wireName),
+                LogField.safe("statusCode", first.statusCode),
+                routeField(request),
+            ) { "recovery declined: the route sends on the held credential only" }
+            return first
+        }
+
         // The token the chain stamped, not one this class read earlier: a rotation between the two reads would
         // make them disagree, and reporting the earlier one replays the credential just refused.
         refresh(stamped.value ?: auth.accessToken())
@@ -89,6 +106,7 @@ internal class AuthenticatedTransport(
         // No re-authorizing: re-entering the transport re-runs the chain, which reads the token again.
         val replayed = SentToken()
         val second = withContext(replayed) { base.execute(request) }
+        if (request.isOpenOutcome(second)) return declineOpenOutcome(request, second)
         lowerOnUnauthorized(second)
         if (!recovery.isCredentialRejection(second)) return second
 
@@ -125,7 +143,7 @@ internal class AuthenticatedTransport(
 
         // Outside the lock: telling the session runs a listener, and a listener is foreign code.
         if (finished) onAuthFailure.onUnrecoverable(exhausted)
-        throw exhausted
+        throw recovery.exhaustedBy(second)
     }
 
     /**
@@ -148,6 +166,25 @@ internal class AuthenticatedTransport(
      */
     private suspend fun refresh(rejected: String) {
         auth.invalidateAndRefresh(rejected)
+    }
+
+    /**
+     * Returns an answer the request reads as an open outcome without refreshing, replaying or ending the session.
+     *
+     * @param request the request the answer belongs to.
+     * @param answer the service's answer, returned as it arrived.
+     * @return [answer].
+     */
+    private fun declineOpenOutcome(
+        request: PayabliRequest,
+        answer: PayabliResponse,
+    ): PayabliResponse {
+        logger.warn(
+            LogField.safe("method", request.method.wireName),
+            LogField.safe("statusCode", answer.statusCode),
+            routeField(request),
+        ) { "recovery declined: the answer leaves the request's outcome open" }
+        return answer
     }
 
     /**

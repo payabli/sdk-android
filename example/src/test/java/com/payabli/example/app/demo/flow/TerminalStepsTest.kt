@@ -13,13 +13,14 @@ import org.junit.Test
  * This screen has the most states, and the only step that can be skipped.
  */
 class TerminalStepsTest {
-    /** Readiness, session, activation refused, charge failed, which action is in flight. */
+    /** Readiness, session, activation refused, charge failed, which action is in flight, setup asked for again. */
     private data class Combination(
         val readiness: Readiness,
         val session: TerminalSessionState,
         val activationFailed: Boolean,
         val chargeFailed: Boolean,
         val working: TerminalAction?,
+        val setupAskedAgain: Boolean,
     )
 
     private val everyState: List<Combination> =
@@ -27,8 +28,17 @@ class TerminalStepsTest {
             TerminalSessionState.entries.flatMap { session ->
                 listOf(true, false).flatMap { activationFailed ->
                     listOf(true, false).flatMap { chargeFailed ->
-                        (TerminalAction.entries + null).map { working ->
-                            Combination(readiness, session, activationFailed, chargeFailed, working)
+                        (TerminalAction.entries + null).flatMap { working ->
+                            listOf(true, false).map { setupAskedAgain ->
+                                Combination(
+                                    readiness,
+                                    session,
+                                    activationFailed,
+                                    chargeFailed,
+                                    working,
+                                    setupAskedAgain,
+                                )
+                            }
                         }
                     }
                 }
@@ -36,7 +46,14 @@ class TerminalStepsTest {
         }
 
     private fun steps(c: Combination) =
-        TerminalSteps.forCharging(c.readiness, c.session, c.activationFailed, c.chargeFailed, c.working)
+        TerminalSteps.forCharging(
+            c.readiness,
+            c.session,
+            c.activationFailed,
+            c.chargeFailed,
+            c.working,
+            setupAskedAgain = c.setupAskedAgain,
+        )
 
     @Test
     fun `no two steps ask for something at once, in any session state`() {
@@ -118,10 +135,45 @@ class TerminalStepsTest {
     }
 
     @Test
+    fun `a device waiting for a code is asked for one, whatever an earlier activation did`() {
+        val asked =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = false,
+                activated = true,
+            )
+        assertEquals(StepStatus.Current, asked[2].status)
+        val refused =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = true,
+                activated = true,
+            )
+        assertEquals(StepStatus.Failed, refused[2].status)
+    }
+
+    @Test
     fun `a refused activation keeps its own step and blocks the charge`() {
         val sequence = TerminalSteps.forCharging(Readiness.Ready, TerminalSessionState.PendingActivation, true)
         assertEquals(StepStatus.Failed, sequence[2].status)
         assertTrue("the code field went with the failure", sequence[2].status.showsContent)
+        assertEquals(StepStatus.Blocked, sequence[3].status)
+    }
+
+    @Test
+    fun `an activation refused because the device is not waiting for one sends the sequence back to setup`() {
+        val sequence =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = true,
+                setupAskedAgain = true,
+            )
+        assertEquals(StepStatus.Failed, sequence[1].status)
+        assertTrue("the setup button went with the failure", sequence[1].status.showsContent)
+        assertEquals(StepStatus.Blocked, sequence[2].status)
         assertEquals(StepStatus.Blocked, sequence[3].status)
     }
 
@@ -139,6 +191,18 @@ class TerminalStepsTest {
         assertEquals("setup did everything it owns", StepStatus.Done, sequence[1].status)
         assertEquals(StepStatus.Done, sequence[2].status)
         assertEquals("the refusal belongs where it bites", StepStatus.Failed, sequence[3].status)
+    }
+
+    @Test
+    fun `a session waiting for a code again asks for one after an earlier activation`() {
+        val again =
+            TerminalSteps.forCharging(
+                Readiness.Ready,
+                TerminalSessionState.PendingActivation,
+                activationFailed = false,
+                activated = true,
+            )
+        assertEquals(StepStatus.Current, again[2].status)
     }
 
     @Test
@@ -277,7 +341,7 @@ class TerminalStepsTest {
 
     @Test
     fun `only the step an action belongs to reports it`() {
-        everyState.filter { it.working != null }.forEach { combination ->
+        everyState.filter { it.working in stepActions }.forEach { combination ->
             val working = steps(combination).withIndex().filter { it.value.status == StepStatus.InProgress }
             working.forEach { (index, _) ->
                 val expected =
@@ -306,7 +370,7 @@ class TerminalStepsTest {
                 TerminalAction.Activate to 2,
                 TerminalAction.Charge to 3,
             )
-        everyState.filter { it.working != null }.forEach { combination ->
+        everyState.filter { it.working in stepActions }.forEach { combination ->
             val sequence = steps(combination)
             val index = owner.getValue(combination.working!!)
             val step = sequence[index]
@@ -321,6 +385,20 @@ class TerminalStepsTest {
             }
         }
     }
+
+    @Test
+    fun `a close in flight belongs to no step, so it moves none`() {
+        everyState.filter { it.working == TerminalAction.Close }.forEach { combination ->
+            assertEquals(
+                "$combination",
+                steps(combination.copy(working = null)).map { it.status },
+                steps(combination).map { it.status },
+            )
+        }
+    }
+
+    /** The actions a step runs. A close runs whatever the session's state, so it is not one. */
+    private val stepActions = TerminalAction.entries - TerminalAction.Close
 
     @Test
     fun `charging is only ever offered by a ready terminal`() {

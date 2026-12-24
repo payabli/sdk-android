@@ -1,25 +1,45 @@
 package com.payabli.sdk.core.network.impl
 
+import com.payabli.sdk.core.logging.impl.ThrowableRenderer
 import com.payabli.sdk.core.model.RedactedFailure
 
 /**
- * Stands in for a failure whose own message cannot be allowed out, keeping the type and the stack
- * trace and dropping the text.
+ * Stands in for a failure whose message can quote its input, such as a response body or a request path,
+ * keeping the type and the stack trace and dropping the text. Crash reporters render a whole cause chain,
+ * so a redacted cause built here ends the chain unless it is given a redacted [cause].
  *
- * `kotlinx.serialization` appends the input it could not parse to its message, so a decoding failure
- * carries the response body verbatim. `PayabliException.message` is the catalog's fixed text and nothing
- * else, and a cause defeats that on its own: crash reporters and `printStackTrace` render the whole chain, and the
- * host app's reporter is outside anything this SDK scrubs.
- *
- * The class name is kept as the message because a type name carries no subject, and the original stack
- * trace is kept because a class, method, file and line are the whole diagnostic value. The cause chain
- * stops here.
+ * @param original the failure whose type and frames are kept.
+ * @param cause the next redacted link, or `null` to end the chain here.
  */
 internal class RedactedCause(
     original: Throwable,
-) : Exception(original.javaClass.name),
+    cause: RedactedCause? = null,
+) : Exception(original.javaClass.name, cause),
     RedactedFailure {
     init {
         stackTrace = original.stackTrace
+    }
+
+    internal companion object {
+        /**
+         * Redacts [original] and each of its causes, up to the depth [ThrowableRenderer] renders, and stops at a
+         * cause already in the chain.
+         *
+         * @param original the outermost failure.
+         * @return the redacted outermost failure, carrying each redacted cause in order.
+         */
+        fun chainOf(original: Throwable): RedactedCause {
+            val links = mutableListOf(original)
+            var next = original.cause
+            while (next != null && links.size <= ThrowableRenderer.MAX_CAUSE_DEPTH && links.none { it === next }) {
+                links += next
+                next = next.cause
+            }
+            var redacted = RedactedCause(links.last())
+            for (index in links.lastIndex - 1 downTo 0) {
+                redacted = RedactedCause(links[index], redacted)
+            }
+            return redacted
+        }
     }
 }
