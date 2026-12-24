@@ -173,7 +173,6 @@ public object TelemetryCatalog {
      */
     private val WAITS: Set<String> = setOf(TelemetryEvents.AUTH_TOKEN_FAILED)
 
-    /** The events that may carry the correlator of the payment they belong to. */
     private val CORRELATED: Set<String> =
         setOf(
             TelemetryEvents.PAYIN_CAPTURE_COMPLETED,

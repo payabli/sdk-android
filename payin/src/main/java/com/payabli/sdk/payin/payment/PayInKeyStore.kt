@@ -147,11 +147,9 @@ internal class PayInKeyStore(
     ): String = "${environment.name}/$entry"
 
     /**
-     * A key [reserve] chose, whether it was already recorded, the payment it was first sent for, and which
-     * reservation of the key this is. A minted key is 1, whether or not it was recorded: a key past the capacity is
-     * not recorded, so each of its sends is 1. A recorded key counts every reservation of it, a send that failed
-     * before it left the device included. Not a `data class`, and the key's getter is `@get:JvmSynthetic`, so
-     * neither a `toString` nor Java reaches the key.
+     * A key [reserve] chose, whether it was recorded, its payment, and its reservation count: 1 when minted, past the
+     * capacity too, and one more per reservation of a recorded key, even a send that never left the device. Not a
+     * `data class`, and the key's getter is `@get:JvmSynthetic`, so neither a `toString` nor Java reaches the key.
      */
     internal class Reserved(
         @get:JvmSynthetic val key: String,
