@@ -639,10 +639,10 @@ internal class PayInSubmission(
         // The entry point the request was sent to, which a capability can be pointed at independently of the
         // one the session was configured with. Reporting the session's would file it under another merchant.
         val attributed = if (entryPoint == null) session else session?.forEntryPoint(entryPoint)
-        // Only a submission that reserved a key reports its attempt and correlator; the catalog keeps each on the
-        // events that may carry it.
+        // Only a submission that reserved a key reports its attempt and correlator, and an attempt counts from 1;
+        // the catalog keeps each on the events that may carry it.
         val key = retry?.key
-        val attempt = retry?.attempt?.takeIf { key != null }
+        val attempt = retry?.attempt?.takeIf { key != null && it >= 1 }
 
         TelemetryRecorders.recordForPayment(
             attributed,
