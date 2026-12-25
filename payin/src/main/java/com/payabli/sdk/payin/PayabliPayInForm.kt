@@ -45,7 +45,8 @@ import kotlinx.coroutines.flow.first
  *
  * The code is the one the method on screen asks for: the card's postal code for a card, the billing postal code for a
  * bank account. It is given once it passes the form's own check and differs from the last one given. A form opening
- * over a code the payer typed gives it one time, and a form opening empty gives nothing.
+ * over a code the payer typed gives it one time, and a form opening empty gives nothing. Pass the callback from the
+ * start: one passed later hears the next change only, not a code typed before it.
  *
  * Null says the code last given no longer stands: the method on screen changed to one with no valid code, the
  * configuration removed the field, or the form emptied itself, which on a success is before [onCompleted]. The payer

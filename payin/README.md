@@ -101,6 +101,7 @@ onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a Stri
 - `null` means the last postal code you got no longer stands: the payer or your configuration changed the method to one
   that has none yet, your configuration removed the field, or the form emptied itself. After a success, `null` arrives
   before `onCompleted`. The payer editing or erasing the postal code doesn't send `null`.
+- Pass the callback from the start. One passed later hears the next change only, not a postal code already typed.
 - When the method and the postal code change together, `onMethodChanged` is called first.
 - The postal code is the payer's personal data. Don't log it.
 
