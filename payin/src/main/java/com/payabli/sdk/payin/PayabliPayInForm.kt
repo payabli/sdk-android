@@ -41,12 +41,13 @@ import kotlinx.coroutines.flow.first
  *
  * **[onPostalCodeChanged] carries the payer's postal code, and nothing else the payer typed.** A host whose fee
  * depends on it can reprice while the form is on screen. Card and bank account numbers and the security code are
- * passed to no callback. This version accepts the callback and never calls it.
+ * passed to no callback.
  *
  * The code is the one the method on screen asks for: the card's postal code for a card, the billing postal code for a
  * bank account. It is given once it passes the form's own check and differs from the last one given. A form opening
  * over a code the payer typed gives it one time, and a form opening empty gives nothing. Pass the callback from the
- * start: one passed later hears the next change only, not a code typed before it.
+ * start: one passed later hears the next change only, not a code typed before it. Keep the code as long as [payIn]: a
+ * rotation, or the form returning to the screen, doesn't give it again.
  *
  * Null says the code last given no longer stands: the method on screen changed to one with no valid code, the
  * configuration removed the field, or the form emptied itself, which on a success is before [onCompleted]. The payer
@@ -131,6 +132,7 @@ public fun PayabliPayInForm(
             onCompleted,
             onFailed,
             onMethodChanged,
+            onPostalCodeChanged,
         )
     } else {
         SideEffect { drafts.handedAway(impl.draft) }
@@ -150,6 +152,7 @@ public fun PayabliPayInForm(
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete.
  * @param onMethodChanged the displayed method moved.
+ * @param onPostalCodeChanged takes the payer's postal code as it changes, or null for a host that takes none.
  */
 @Composable
 private fun LeasedPayInForm(
@@ -163,6 +166,7 @@ private fun LeasedPayInForm(
     onCompleted: (PayInFormSuccess) -> Unit,
     onFailed: (PayabliException) -> Unit,
     onMethodChanged: (PayInMethodType) -> Unit,
+    onPostalCodeChanged: ((String?) -> Unit)?,
 ) {
     val shown = rememberPayInFormSlot(drafts, impl.draft)
     // After the composition is applied, so a discarded one empties nothing.
@@ -181,19 +185,7 @@ private fun LeasedPayInForm(
     // when the form on screen does. Not the operation itself: written inline it is a new instance on every
     // recomposition, which would count one opened form once per keystroke.
     val step = operation.step
-    LaunchedEffect(impl, step) { impl.reports.presented(step) }
-
-    // A flow submitted and then replaced before its outcome landed still reports it to the host, drawing nothing.
-    val completed by rememberUpdatedState(onCompleted)
-    val failed by rememberUpdatedState(onFailed)
-    shown.awaited.filter { it !== impl }.forEach { submitted ->
-        key(submitted) {
-            LaunchedEffect(submitted) {
-                submitted.deliverWhenItLands(shown, { completed(it) }, { failed(it) })
-                shown.awaited.remove(submitted)
-            }
-        }
-    }
+    LaunchedEffect(impl, step) { impl.reports.presented(step, postalCallbackProvided = onPostalCodeChanged != null) }
 
     PayInFormContent(
         submission = submission,
@@ -230,9 +222,24 @@ private fun LeasedPayInForm(
             }
         },
         onMethodChanged = onMethodChanged,
+        onPostalCodeChanged = onPostalCodeChanged,
         formMethod = shown.method,
+        formPostalCode = shown.postalCode,
         submitter = shown,
     )
+
+    // A flow submitted and then replaced before its outcome landed still reports it to the host, drawing nothing.
+    // After the form, so a host handed another flow has null for the replaced one's postal code before its outcome.
+    val completed by rememberUpdatedState(onCompleted)
+    val failed by rememberUpdatedState(onFailed)
+    shown.awaited.filter { it !== impl }.forEach { submitted ->
+        key(submitted) {
+            LaunchedEffect(submitted) {
+                submitted.deliverWhenItLands(shown, { completed(it) }, { failed(it) })
+                shown.awaited.remove(submitted)
+            }
+        }
+    }
 }
 
 /**

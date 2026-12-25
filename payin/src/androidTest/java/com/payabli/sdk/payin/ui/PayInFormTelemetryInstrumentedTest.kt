@@ -80,9 +80,84 @@ class PayInFormTelemetryInstrumentedTest {
         rule.waitForIdle()
 
         assertEquals(
-            listOf(TelemetryEvents.FORM_PRESENTED to mapOf(TelemetryProperty.STEP.key to "capture")),
+            listOf(TelemetryEvents.FORM_PRESENTED to mapOf("step" to "capture", "postal_callback" to "absent")),
             recorded,
         )
+    }
+
+    @Test
+    fun aFormGivenAPostalCodeCallbackSaysSo() {
+        listen()
+
+        showForm(onPostalCodeChanged = mutableStateOf({}))
+        rule.waitForIdle()
+
+        assertEquals(
+            listOf(TelemetryEvents.FORM_PRESENTED to mapOf("step" to "capture", "postal_callback" to "provided")),
+            recorded,
+        )
+    }
+
+    @Test
+    fun togglingThePostalCodeCallbackDoesNotReportTheFormAgain() {
+        listen()
+        val callback = mutableStateOf<((String?) -> Unit)?>({})
+        showForm(onPostalCodeChanged = callback)
+
+        rule.runOnIdle { callback.value = null }
+        rule.waitForIdle()
+        rule.runOnIdle { callback.value = {} }
+        rule.waitForIdle()
+
+        assertEquals(
+            listOf(TelemetryEvents.FORM_PRESENTED to mapOf("step" to "capture", "postal_callback" to "provided")),
+            recorded,
+        )
+    }
+
+    /** The callback hears the payer's postal code, and no event of the whole funnel does. */
+    @Test
+    fun thePostalCodeGivenToTheCallbackIsInNoEvent() {
+        listen()
+        val heard = mutableListOf<String?>()
+        showForm(
+            onPostalCodeChanged = mutableStateOf({ heard += it }),
+            configuration = bankForm(BANK_INSTRUMENT_FIELDS + PayInField.BillingPostalCode),
+        )
+        rule.onNodeWithText(label(PayInField.BillingPostalCode)).performTextInput(ZIP)
+        fillBank()
+        submit()
+        rule.waitForIdle()
+
+        assertEquals(listOf(ZIP, null), heard)
+        assertEquals(
+            listOf(
+                TelemetryEvents.FORM_PRESENTED,
+                TelemetryEvents.FORM_SUBMITTED,
+                TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+            ),
+            recorded.map { it.first },
+        )
+        assertTrue(recorded.toString(), recorded.none { ZIP in it.toString() })
+    }
+
+    @Test
+    fun aRefusedPostalCodeIsInNoEvent() {
+        listen()
+        showForm(
+            transport = refusing(PayInRoutes.FIELD_CUSTOMER_BILLING_ZIP),
+            onPostalCodeChanged = mutableStateOf({}),
+            configuration = bankForm(BANK_INSTRUMENT_FIELDS + PayInField.BillingPostalCode),
+        )
+        rule.onNodeWithText(label(PayInField.BillingPostalCode)).performTextInput(ZIP)
+        fillBank()
+        submit()
+        rule.waitForIdle()
+
+        val refused = recorded.single { it.first == TelemetryEvents.FORM_VALIDATION_ERROR }.second
+        assertEquals("billing_postal_code", refused["field"])
+        assertEquals(setOf("field", "reason"), refused.keys)
+        assertTrue(recorded.toString(), recorded.none { ZIP in it.toString() })
     }
 
     /**
@@ -355,27 +430,30 @@ class PayInFormTelemetryInstrumentedTest {
         operation: State<PayabliPayInOperation> = mutableStateOf(PayabliPayInOperation.Capture(testOptions())),
         telemetry: TelemetrySessionContext? = null,
         flow: State<PayInPaymentFlow> = mutableStateOf(aFlow(transport, telemetry)),
+        onPostalCodeChanged: State<((String?) -> Unit)?> = mutableStateOf(null),
+        configuration: PayInFormConfiguration = bankForm(),
     ) {
         rule.setContent {
             MaterialTheme {
                 PayabliPayInForm(
                     payIn = flow.value,
                     operation = operation.value,
-                    configuration = bankForm(),
+                    configuration = configuration,
                     onCompleted = {},
                     onFailed = {},
                     onMethodChanged = {},
+                    onPostalCodeChanged = onPostalCodeChanged.value,
                 )
             }
         }
     }
 
-    private fun bankForm() =
+    private fun bankForm(fields: List<PayInField> = BANK_INSTRUMENT_FIELDS) =
         PayInFormConfiguration(
             allowedMethods = listOf(PayInMethodType.BankAccount),
             defaultMethod = PayInMethodType.BankAccount,
             cardSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)),
-            bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)),
+            bankSections = listOf(PayInFormSection(fields = fields)),
             labelLayout = PayInLabelLayout.Placeholder,
         )
 
@@ -395,7 +473,12 @@ class PayInFormTelemetryInstrumentedTest {
                 PayInField.AccountHolder -> R.string.payabli_payin_field_account_holder
                 PayInField.RoutingNumber -> R.string.payabli_payin_field_routing_number
                 PayInField.AccountNumber -> R.string.payabli_payin_field_account_number
+                PayInField.BillingPostalCode -> R.string.payabli_payin_field_billing_postal_code
                 else -> error("no label mapped for $field")
             },
         )
+
+    private companion object {
+        const val ZIP = "94107"
+    }
 }

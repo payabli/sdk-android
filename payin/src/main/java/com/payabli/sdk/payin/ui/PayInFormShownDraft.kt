@@ -13,6 +13,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.payabli.sdk.payin.PayInPaymentFlow
 import com.payabli.sdk.payin.form.PayInFormDraft
 import com.payabli.sdk.payin.form.PayInFormMethod
+import com.payabli.sdk.payin.form.PayInFormPostalCode
 import com.payabli.sdk.payin.form.PayInFormSubmitter
 
 /**
@@ -25,8 +26,8 @@ internal class PayInFormShownDraft : ViewModel() {
 
     /**
      * The free slot that last drew [draft], else a free one, else a new one. Forms sharing a position cannot be told
-     * apart, so a slot reused there is handed none of the outcomes it awaited, and with several free, every draft left
-     * that no form on screen draws is emptied rather than one kept by a guess.
+     * apart, so a slot reused there is handed none of the outcomes it awaited and its postal code is in doubt. With
+     * several free, every draft left that no form on screen draws is emptied rather than one kept by a guess.
      *
      * @param draft the draft of the flow the form enters with.
      * @return the slot, now held.
@@ -38,6 +39,7 @@ internal class PayInFormShownDraft : ViewModel() {
             free.firstOrNull { it.drawn === draft }
                 ?: (free.firstOrNull() ?: Slot().also { slots += it }).apply {
                     if (free.size > 1) unclaimed = free.mapNotNull { it.shown }
+                    if (slots.size > 1) postalCode.takenOver()
                 }
         slot.held = true
         slot.guessed = slots.size > 1
@@ -99,6 +101,9 @@ internal class PayInFormShownDraft : ViewModel() {
 
         /** The method this form shows, kept across the flows it is handed. */
         internal val method = PayInFormMethod()
+
+        /** The postal code this form last gave the host, kept across the flows it is handed. */
+        internal val postalCode = PayInFormPostalCode()
 
         /** The flows this form submitted to whose outcome may not have reached the host yet. */
         internal val awaited = mutableStateListOf<PayInPaymentFlow>()

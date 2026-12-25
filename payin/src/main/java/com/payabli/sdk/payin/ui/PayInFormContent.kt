@@ -32,11 +32,11 @@ import com.payabli.sdk.payin.R
 import com.payabli.sdk.payin.form.PayInFailureMessagePlacement
 import com.payabli.sdk.payin.form.PayInFailureNotice
 import com.payabli.sdk.payin.form.PayInField
-import com.payabli.sdk.payin.form.PayInFieldRules
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInFormDraft
 import com.payabli.sdk.payin.form.PayInFormLabels
 import com.payabli.sdk.payin.form.PayInFormMethod
+import com.payabli.sdk.payin.form.PayInFormPostalCode
 import com.payabli.sdk.payin.form.PayInFormSection
 import com.payabli.sdk.payin.form.PayInFormStyle
 import com.payabli.sdk.payin.form.PayInFormSubmitter
@@ -44,12 +44,16 @@ import com.payabli.sdk.payin.form.PayInFormValues
 import com.payabli.sdk.payin.form.PayInMethodType
 import com.payabli.sdk.payin.form.PayInSectionStyle
 import com.payabli.sdk.payin.form.PayInSummaryRows
+import com.payabli.sdk.payin.form.accepts
+import com.payabli.sdk.payin.form.postalCodeFieldOf
+import com.payabli.sdk.payin.form.validPostalCode
 import com.payabli.sdk.payin.model.ExpiryValue
 import com.payabli.sdk.payin.model.PayInException
 import com.payabli.sdk.payin.model.PayInPaymentDetails
 import com.payabli.sdk.payin.payment.PayInSubmissionState
 import com.payabli.sdk.payin.telemetry.PayInFormReports
 import java.math.BigDecimal
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The form itself, which knows a submission state and nothing about where one comes from, split
@@ -70,6 +74,8 @@ import java.math.BigDecimal
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change.
+ * @param onPostalCodeChanged takes the method's own postal code, or null once the last one given no longer stands.
+ * @param formPostalCode the postal code the host was last given, which is the form's.
  * @param submitter this form, recorded on a submission it makes so that only it is handed the outcome while drawn.
  */
 @Composable
@@ -88,7 +94,9 @@ internal fun PayInFormContent(
     onCompleted: (PayInFormSuccess) -> Unit = {},
     onFailed: (PayabliException) -> Unit = {},
     onMethodChanged: (PayInMethodType) -> Unit = {},
+    onPostalCodeChanged: ((String?) -> Unit)? = null,
     formMethod: PayInFormMethod = remember { PayInFormMethod() },
+    formPostalCode: PayInFormPostalCode = remember { PayInFormPostalCode() },
     submitter: PayInFormSubmitter? = null,
 ) {
     // The newest lambdas without re-registering anything. A host that writes them inline passes new objects
@@ -98,6 +106,7 @@ internal fun PayInFormContent(
     val failed by rememberUpdatedState(onFailed)
     val wasSent by rememberUpdatedState(sent)
     val methodChanged by rememberUpdatedState(onMethodChanged)
+    val postalCodeChanged by rememberUpdatedState(onPostalCodeChanged)
 
     val isSubmitting = submission is PayInSubmissionState.Submitting
 
@@ -113,12 +122,19 @@ internal fun PayInFormContent(
     val method = formMethod.current
     val typed = draft.typed
 
-    // The form holds what the host was last told, not this composition: the method can move while no form is
-    // composed, so the next showing has to read a move as a change rather than as an opening.
-    LaunchedEffect(formMethod, method) {
+    // The form holds what the host was last told, not this composition: either can move while no form is composed, so
+    // the next showing has to read a move as a change. The method goes first, so a host pricing by both has it.
+    val postalCodeField = configuration.postalCodeFieldOf(method)
+    val postalCode = configuration.validPostalCode(postalCodeField, typed)
+    val filling = draft.filling
+    LaunchedEffect(formMethod, method, postalCodeField, filling, postalCode) {
         val previous = formMethod.told
         formMethod.told = method
-        if (previous != null && previous != method) methodChanged(method)
+        // The code as composed, never the draft as it stands: a tap since then has a method of its own to tell first.
+        runBoth(
+            { if (previous != null && previous != method) methodChanged(method) },
+            { formPostalCode.tell(postalCodeField, filling, postalCode, postalCodeChanged) },
+        )
     }
 
     // `enabled` only stops the second tap once the state has reached Submitting and the button has recomposed,
@@ -169,7 +185,13 @@ internal fun PayInFormContent(
                 ?.let { PayInFailureNotice(PayInFailureMessage.categoryOf(it), draft.sentSavesMethod) }
         // On the composition's dispatcher; moving either call to the flow's coroutine needs withContext(Main).
         // Only once the service may have acted on it: a refusal before that, of any kind, leaves what the payer typed.
-        val clearAfter = { succeeded: Boolean -> if (wasSent(outcome)) draft.clearAfter(succeeded) }
+        val clearAfter = { succeeded: Boolean ->
+            if (wasSent(outcome)) draft.clearAfter(succeeded)
+            // Here, because the host's callback for the outcome can take the form off screen before the next frame.
+            val field = configuration.postalCodeFieldOf(formMethod.current)
+            val emptied = draft.filling
+            formPostalCode.tell(field, emptied, configuration.validPostalCode(field, draft.typed), postalCodeChanged)
+        }
         draft.submissionPending = outcome.deliver(clearAfter, completed, failed)
         if (!draft.submissionPending) draft.submitter = null
     }
@@ -264,20 +286,36 @@ internal fun PayInSubmissionState.deliver(
 ): Boolean =
     when (this) {
         is PayInSubmissionState.Succeeded -> {
-            clearAfter(true)
-            onCompleted(asSuccess())
+            runBoth({ clearAfter(true) }, { onCompleted(asSuccess()) })
             false
         }
 
         is PayInSubmissionState.Failed -> {
-            clearAfter(false)
-            onFailed(cause)
+            runBoth({ clearAfter(false) }, { onFailed(cause) })
             false
         }
 
         PayInSubmissionState.Idle -> false
         PayInSubmissionState.Submitting -> true
     }
+
+/**
+ * Runs [first] and then [second], whatever [first] throws. Once both have run it throws the first failure with the
+ * other suppressed in it, taking a cancellation only when there is nothing else.
+ *
+ * @param first runs first.
+ * @param second runs once [first] has returned or thrown.
+ */
+private inline fun runBoth(
+    first: () -> Unit,
+    second: () -> Unit,
+) {
+    val failures = listOf(runCatching(first), runCatching(second)).mapNotNull { it.exceptionOrNull() }
+    val thrown = failures.firstOrNull { it !is CancellationException } ?: failures.firstOrNull() ?: return
+    // A throwable refuses to be suppressed in itself, and a host can throw one object twice.
+    failures.filter { it !== thrown }.forEach(thrown::addSuppressed)
+    throw thrown
+}
 
 /**
  * The success the form holds, in the type the caller's callback takes.
@@ -316,11 +354,7 @@ private fun PayInFormConfiguration.isComplete(
     typed: Map<PayInField, String>,
     method: PayInMethodType,
     at: ExpiryValue,
-): Boolean {
-    val fields = inputFieldsFor(method)
-    return fields.none { isRequired(it) && PayInFieldRules.missing(it, typed[it].orEmpty()) } &&
-        fields.none { PayInFieldRules.error(it, typed[it].orEmpty(), at) != null }
-}
+): Boolean = inputFieldsFor(method).all { accepts(it, typed[it].orEmpty(), at) }
 
 /**
  * The caller's heading and standfirst, each shown only when they gave one.

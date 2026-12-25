@@ -10,6 +10,7 @@ import com.payabli.sdk.payin.form.PayInFormMethod
 import com.payabli.sdk.payin.form.PayInMethodType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.IdentityHashMap
@@ -129,6 +130,46 @@ class PayInFormShownDraftTest {
     }
 
     @Test
+    fun aFormThatMayHaveTakenAnothersSlotGivesACodeTheOtherHadGiven() {
+        val heard = mutableListOf<String?>()
+        val gives: (String?) -> Unit = { heard += it }
+        val first = PayInFormDraft()
+        val other = holder.lease(PayInFormDraft())
+        shown.draw(first)
+        other.draw(PayInFormDraft())
+        shown.postalCode.tell(PayInField.CardPostalCode, first.filling, TEST_ZIP, gives)
+        shown.leave()
+
+        val another = PayInFormDraft()
+        val taken = holder.lease(another)
+        taken.draw(another)
+        taken.postalCode.tell(PayInField.CardPostalCode, another.filling, TEST_ZIP, gives)
+
+        assertSame(shown, taken)
+        assertEquals(listOf(TEST_ZIP, TEST_ZIP), heard)
+    }
+
+    @Test
+    fun aFormThatTakesBackTheSlotItLeftGivesNothingAgain() {
+        val heard = mutableListOf<String?>()
+        val gives: (String?) -> Unit = { heard += it }
+        val first = PayInFormDraft()
+        val other = holder.lease(PayInFormDraft())
+        shown.draw(first)
+        other.draw(PayInFormDraft())
+        shown.postalCode.tell(PayInField.CardPostalCode, first.filling, TEST_ZIP, gives)
+        shown.leave()
+
+        val back = holder.lease(first)
+        back.draw(first)
+        back.postalCode.tell(PayInField.CardPostalCode, first.filling, TEST_ZIP, gives)
+        assertEquals(listOf(TEST_ZIP), heard)
+
+        back.postalCode.tell(PayInField.CardPostalCode, first.filling, "10001", gives)
+        assertEquals(listOf(TEST_ZIP, "10001"), heard)
+    }
+
+    @Test
     fun aDraftAFormOnScreenStillShowsIsNotEmptiedByAnAmbiguousReturn() {
         // Three forms at one position, two of them over the first flow. All leave, and one of those two returns.
         val first = filled()
@@ -233,5 +274,6 @@ class PayInFormShownDraftTest {
 
     private companion object {
         const val TEST_NUMBER = "4111111111111111"
+        const val TEST_ZIP = "94107"
     }
 }

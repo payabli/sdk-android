@@ -28,6 +28,13 @@ internal class PayInFormDraft {
 
     private val entered = mutableStateMapOf<PayInField, String>()
 
+    /**
+     * Stands for everything typed since the form last emptied itself, and is replaced each time it does. Dropping a
+     * postal code a form gave its host replaces it too, so a box emptied that way is not read as the payer's edit.
+     */
+    var filling: PayInFormFilling by mutableStateOf(PayInFormFilling())
+        private set
+
     /** Every value the payer has typed, for the instrument on screen. */
     val typed: Map<PayInField, String> get() = entered
 
@@ -137,7 +144,11 @@ internal class PayInFormDraft {
         configuration: PayInFormConfiguration,
         method: PayInMethodType,
     ) {
-        entered.keys.retainAll(configuration.inputFieldsFor(method).toSet())
+        val dropped = entered.keys - configuration.inputFieldsFor(method).toSet()
+        if (dropped.isEmpty()) return
+        entered.keys.removeAll(dropped)
+        // A composition writes this at most once: the next finds nothing to drop.
+        if (filling.gaveFrom(dropped)) filling = PayInFormFilling()
     }
 
     /**
@@ -149,11 +160,17 @@ internal class PayInFormDraft {
      */
     fun clearAfter(succeeded: Boolean) {
         if (succeeded) {
-            entered.clear()
+            empty()
             rejectedFields = emptyMap()
         } else {
             PayInSensitiveFields.CLEARED_ON_OUTCOME.forEach { entered.remove(it) }
         }
+    }
+
+    private fun empty() {
+        // In this order, because the form can read between the two: no emptied value is seen in the new filling.
+        entered.clear()
+        filling = PayInFormFilling()
     }
 
     /** Everything the payer entered goes, and the next composition starts the draft again. */
@@ -169,7 +186,7 @@ internal class PayInFormDraft {
      */
     fun clearEntries() {
         seededFrom.set(null)
-        entered.clear()
+        empty()
         rejectedFields = emptyMap()
         failureNotice = null
     }
