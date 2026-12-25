@@ -67,6 +67,12 @@ public enum class TelemetryProperty {
 
     /** The HTTP status that answered the call, as text. Absent when nothing answered. */
     HTTP_STATUS,
+
+    /**
+     * Whether the host passed the form a postal code callback. Values come from
+     * [TelemetryProperties.PostalCallback]. Never the postal code.
+     */
+    POSTAL_CALLBACK,
     ;
 
     /** The key as it goes on the wire. */
@@ -122,5 +128,14 @@ public object TelemetryProperties {
 
         /** A host retried a retained payment's close. */
         public const val RETRY: String = "retry"
+    }
+
+    /** The values [POSTAL_CALLBACK] may take, read as the form appears: a callback passed later isn't counted. */
+    public object PostalCallback {
+        /** The form appeared with a callback to give the postal code to. */
+        public const val PROVIDED: String = "provided"
+
+        /** The form appeared with none, so the host learns no postal code from it. */
+        public const val ABSENT: String = "absent"
     }
 }
