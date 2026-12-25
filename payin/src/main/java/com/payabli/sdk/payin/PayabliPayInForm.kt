@@ -54,6 +54,9 @@ import kotlinx.coroutines.flow.first
  * editing or erasing the code doesn't give null, and neither does the form leaving the screen. **It is the payer's
  * personal data: don't log it.**
  *
+ * The submit button stays enabled while the host works out a new amount, and a tap submits the amount in the
+ * [operation] the form has at that moment.
+ *
  * **It looks like the app it is in.** With no [style] it takes its colors, type and shapes from the host's
  * `MaterialTheme`, so light, dark and dynamic color arrive with nothing passed. Use
  * `PayInFormStyleOverrides` to change one value, or `LocalPayInFormStyle` for every form in a tree.

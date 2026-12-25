@@ -107,6 +107,9 @@ onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a Stri
 - When the method and the postal code change together, `onMethodChanged` is called first.
 - The postal code is the payer's personal data. Don't log it.
 
+Pay stays enabled while your app works out a new amount, and a tap submits the amount the form has at that moment. Have
+the fee ready to look up, so the new amount doesn't wait on the network.
+
 ### Call the API from your own UI
 
 Pass the card number and security code as `String`s. The request copies them into buffers that can't be read
