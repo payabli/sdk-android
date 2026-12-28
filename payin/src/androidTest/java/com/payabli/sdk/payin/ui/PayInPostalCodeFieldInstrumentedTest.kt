@@ -67,7 +67,6 @@ class PayInPostalCodeFieldInstrumentedTest {
 
     private var contentSet = false
 
-    /** The last request a box made to open a keyboard, held by the interceptor and never passed to the IME. */
     @Volatile
     private var inputRequest: PlatformTextInputMethodRequest? = null
 
