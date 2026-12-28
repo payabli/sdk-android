@@ -468,6 +468,53 @@ class TelemetryClientTest {
             }
         }
 
+    /** A correlator an event may not carry is dropped before the event is queued, not only on the wire. */
+    @Test
+    fun aCorrelatorAnEventMayNotCarryIsNeverQueued() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val queue = TelemetryQueue(capacity = 100)
+            val client =
+                TelemetryClient(
+                    context = context,
+                    queue = queue,
+                    uploader = TelemetryUploader(FakeTransport(), context, logger),
+                    scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+                    flushInterval = FLUSH_INTERVAL,
+                    batchSize = 1_000,
+                    maxEventsPerRequest = 1_000,
+                    logger = logger,
+                    now = { FIXED_NOW },
+                )
+            try {
+                val rawKey = "3f2a1c4e-0b6d-4e8f-9a1b-2c3d4e5f6a7b"
+                recordCapture(client, context.forPayment(CORRELATOR))
+                recordCapture(client, context.forPayment(rawKey))
+                client.record(
+                    TelemetryEvents.AUTH_TOKEN_ACQUIRED,
+                    mapOf(TelemetryProperty.DURATION_MS.key to "12"),
+                    context.forPayment(CORRELATOR),
+                )
+                client.recordForPayment(
+                    TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED,
+                    mapOf(TelemetryProperty.OUTCOME.key to TelemetryProperties.Outcome.APPROVED),
+                    CORRELATOR,
+                )
+
+                val queued = queue.drain(100).map { it.name to it.session.paymentCorrelator }
+                assertEquals(
+                    listOf(
+                        TelemetryEvents.PAYIN_CAPTURE_COMPLETED to CORRELATOR,
+                        TelemetryEvents.PAYIN_CAPTURE_COMPLETED to null,
+                        TelemetryEvents.AUTH_TOKEN_ACQUIRED to null,
+                        TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED to null,
+                    ),
+                    queued,
+                )
+            } finally {
+                client.stop()
+            }
+        }
+
     /**
      * A record reaching a stopped client is dropped out loud.
      *
