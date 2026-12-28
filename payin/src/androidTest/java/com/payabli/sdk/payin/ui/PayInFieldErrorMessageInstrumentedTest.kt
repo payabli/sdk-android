@@ -95,7 +95,7 @@ class PayInFieldErrorMessageInstrumentedTest {
         }
 
     /**
-     * The four counted messages say their number, which is the argument a plural resource can silently drop.
+     * The counted messages say their number, which is the argument a plural resource can silently drop.
      *
      * A resource that takes the count for pluralisation but never formats it reads as a working message and
      * omits the only part a payer needs.
