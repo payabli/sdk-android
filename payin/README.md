@@ -109,8 +109,67 @@ onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a Stri
 - When the method and the postal code change together, `onMethodChanged` is called first.
 - The postal code is the payer's personal data. Don't log it.
 
-Pay stays enabled while your app works out a new amount, and a tap submits the amount the form has at that moment. Have
-the fee ready to look up, so the new amount doesn't wait on the network.
+#### Hold Pay while you reprice
+
+Pass `holdsSubmit = true` to keep Pay off while your app works out a new amount, so a tap can't submit the old one. The
+button keeps its text and shows a spinner, and the rest of the form stays usable. A tap on it is dropped, not kept for
+later. Start the hold before `onPostalCodeChanged` returns:
+
+```kotlin
+data class Price(val total: BigDecimal, val isHeld: Boolean = false)
+
+class CheckoutViewModel(private val fees: Fees) : ViewModel() {
+    private val standardTotal = BigDecimal("12.34")
+    private var latestPostalCode: String? = null // don't log it
+    val price = MutableStateFlow(Price(standardTotal))
+
+    fun reprice(postalCode: String?) {
+        latestPostalCode = postalCode
+        if (postalCode == null) { // no code to price by, so nothing to wait for
+            price.value = Price(standardTotal)
+            return
+        }
+        price.update { it.copy(isHeld = true) } // before the callback returns
+        viewModelScope.launch {
+            val total = try {
+                fees.totalFor(postalCode)
+            } catch (e: IOException) {
+                standardTotal // the lookup failed: release with the total you charge without it
+            }
+            if (postalCode != latestPostalCode) return@launch // an answer for an older postal code
+            price.value = Price(total) // the new total and the release together
+        }
+    }
+}
+```
+
+```kotlin
+val price by viewModel.price.collectAsState()
+
+PayabliPayInForm(
+    payIn = payIn,
+    operation = PayabliPayInOperation.Capture(
+        PayInTransactionOptions(PayInPaymentDetails(totalAmount = price.total)),
+    ),
+    configuration = PayInFormConfiguration(),
+    holdsSubmit = price.isHeld,
+    onCompleted = { },
+    onFailed = { },
+    onMethodChanged = { },
+    onPostalCodeChanged = viewModel::reprice,
+)
+```
+
+- Start the hold on the main thread, before the callback returns. The form takes no tap between the payer's edit and
+  that hold. A hold you start later, after a suspending call or from another thread, can come after a tap that submits
+  the old amount.
+- Release every hold you start, also when the lookup fails and when the postal code is `null`. The form never releases
+  one, so Pay stays off until you do. Catch every exception your lookup can throw.
+- Pass the new `operation` and `holdsSubmit = false` together. If you keep them in two places, change the `operation`
+  first.
+- While Pay is held, the summary shows the amounts in the `operation` the form has.
+- A payment the payer already submitted isn't held, and still reaches `onCompleted` or `onFailed`.
+- You can hold Pay for any other reason to reprice, with or without `onPostalCodeChanged`.
 
 ### Call the API from your own UI
 
