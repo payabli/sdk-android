@@ -307,9 +307,7 @@ internal class PayInSubmission(
             val transaction = withContext(dispatcher) { moneyIn.readTransaction(transId) }
             report(
                 event,
-                TelemetryProperties.Outcome.APPROVED,
-                null,
-                null,
+                Ending(TelemetryProperties.Outcome.APPROVED, null, null),
                 startedAt,
                 entryPoint,
                 fromForm = false,
@@ -319,9 +317,7 @@ internal class PayInSubmission(
         } catch (cancellation: CancellationException) {
             report(
                 event,
-                TelemetryProperties.Outcome.INTERRUPTED,
-                null,
-                cancellation.javaClass.simpleName,
+                Ending(TelemetryProperties.Outcome.INTERRUPTED, null, cancellation.javaClass.simpleName),
                 startedAt,
                 entryPoint,
                 fromForm = false,
@@ -359,9 +355,7 @@ internal class PayInSubmission(
                 )
         report(
             event,
-            outcomeOf(cause),
-            cause.type,
-            failureTypeOf(this),
+            Ending(outcomeOf(cause), cause.type, failureTypeOf(this)),
             startedAt,
             entryPoint,
             fromForm = false,
@@ -425,7 +419,7 @@ internal class PayInSubmission(
             logger.debug(LogField.safe("event", "payin_submission_already_in_flight")) {
                 "a submission is already in flight, so this one was refused"
             }
-            report(event, TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null, null, entryPoint, publishes, null)
+            report(event, Ending.REFUSED_LOCALLY, null, entryPoint, publishes, null)
             return null
         }
         // An outcome nothing has read yet stays until `reset`, so a taken payment keeps its record. A caller that
@@ -436,7 +430,7 @@ internal class PayInSubmission(
             logger.debug(LogField.safe("event", "payin_submission_outcome_unacknowledged")) {
                 "an outcome has not been acknowledged, so this submission was refused"
             }
-            report(event, TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null, null, entryPoint, publishes, null)
+            report(event, Ending.REFUSED_LOCALLY, null, entryPoint, publishes, null)
             return null
         }
         onReserved(true)
@@ -482,9 +476,7 @@ internal class PayInSubmission(
                 }
                 report(
                     event,
-                    outcomeOf(finished),
-                    codeOf(finished),
-                    failingType,
+                    Ending(outcomeOf(finished), codeOf(finished), failingType),
                     startedAt,
                     entryPoint,
                     publishes,
@@ -614,13 +606,10 @@ internal class PayInSubmission(
 
     /**
      * Reports how one submission ended, over the span a payment incident asks about and no per-request
-     * record can answer. Carries no instrument, no payer and no amount. [code] is the classification
-     * the failure already published to the caller, which is a fixed set.
+     * record can answer. Carries no instrument, no payer and no amount.
      *
      * @param event the telemetry event naming the operation.
-     * @param outcome how the submission ended.
-     * @param code the failure's classification, or null when it succeeded.
-     * @param failureType the failing type's simple name as it reached this holder, or null when it succeeded.
+     * @param ending how the submission ended.
      * @param startedAt when the submission began, or null when it never started.
      * @param entryPoint the integration point the request was sent to, or null for the session's.
      * @param fromForm whether a form started the submission.
@@ -628,9 +617,7 @@ internal class PayInSubmission(
      */
     private fun report(
         event: String,
-        outcome: String,
-        code: PayabliErrorType?,
-        failureType: String?,
+        ending: Ending,
         startedAt: Long?,
         entryPoint: String?,
         fromForm: Boolean,
@@ -648,7 +635,26 @@ internal class PayInSubmission(
             attributed,
             event,
             { key?.let(::correlatorOrNull) },
-        ) { measurements(outcome, code, failureType, startedAt, fromForm, attempt) }
+        ) { measurements(ending, startedAt, fromForm, attempt) }
+    }
+
+    /**
+     * How one submission ended, as its report records it.
+     *
+     * @property outcome the outcome, in the report's vocabulary.
+     * @property code the classification the failure already published to the caller, which is a fixed set, or null
+     * when it succeeded.
+     * @property failureType the failing type's simple name as it reached this holder, or null when it succeeded.
+     */
+    private class Ending(
+        val outcome: String,
+        val code: PayabliErrorType?,
+        val failureType: String?,
+    ) {
+        companion object {
+            /** A submission refused before anything was sent. */
+            val REFUSED_LOCALLY = Ending(TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null)
+        }
     }
 
     /**
@@ -676,27 +682,25 @@ internal class PayInSubmission(
     }
 
     private fun measurements(
-        outcome: String,
-        code: PayabliErrorType?,
-        failureType: String?,
+        ending: Ending,
         startedAt: Long?,
         fromForm: Boolean,
         attempt: Int?,
     ): Map<String, String> =
         buildMap {
-            put(TelemetryProperty.OUTCOME.key, outcome)
+            put(TelemetryProperty.OUTCOME.key, ending.outcome)
             attempt?.let { put(TelemetryProperty.ATTEMPT.key, it.toString()) }
             put(
                 TelemetryProperty.ORIGIN.key,
                 if (fromForm) TelemetryProperties.Origin.FORM else TelemetryProperties.Origin.DIRECT,
             )
-            code?.let {
+            ending.code?.let {
                 put(TelemetryProperty.CODE.key, it.wireName)
                 put(TelemetryProperty.ERROR_NUMBER.key, it.code.toString())
             }
-            failureType?.let { put(TelemetryProperty.FAILURE_TYPE.key, it) }
+            ending.failureType?.let { put(TelemetryProperty.FAILURE_TYPE.key, it) }
             // A submission refused before anything is sent has nothing to time.
-            if (outcome != TelemetryProperties.Outcome.REFUSED_LOCALLY) {
+            if (ending.outcome != TelemetryProperties.Outcome.REFUSED_LOCALLY) {
                 startedAt?.let {
                     put(
                         TelemetryProperty.DURATION_MS.key,
