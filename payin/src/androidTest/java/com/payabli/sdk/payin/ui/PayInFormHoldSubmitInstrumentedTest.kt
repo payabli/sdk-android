@@ -560,6 +560,37 @@ class PayInFormHoldSubmitInstrumentedTest {
     }
 
     @Test
+    fun aDroppedPostalCodeFieldHoldsATapUntilTheHostHearsNull() {
+        show()
+        fill()
+        val press = pressAction()
+        var pressedWhenDrawn = 0
+        val dropped = configuration.copy(bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)))
+        whenDrawn = {
+            // The code emptied with its field is drawn a frame after the field goes, which is after the callback.
+            if (pressedWhenDrawn == 0) {
+                assertEquals(listOf("postal $A"), heard)
+                press()
+                pressedWhenDrawn++
+            }
+        }
+
+        rule.mainClock.autoAdvance = false
+        rule.runOnUiThread { configuration = dropped }
+        advanceUntilHeard("postal null")
+        assertEquals(1, pressedWhenDrawn)
+        assertNothingSubmitted("between the field being dropped and the callback")
+        tap(press)
+        assertNothingSubmitted("after the callback")
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+
+        submit()
+        assertSentOnce(OLD)
+        assertHeard("postal $A", "postal null", "completed")
+    }
+
+    @Test
     fun aHoldAndAnEditOnOneFormLeaveAnotherFormsButtonAlone() {
         otherOnScreen = true
         show()

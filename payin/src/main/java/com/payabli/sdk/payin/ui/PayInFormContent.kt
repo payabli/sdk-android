@@ -208,8 +208,9 @@ internal fun PayInFormContent(
      */
     fun postalCodeUnanswered(chosen: PayInMethodType): Boolean {
         if (postalCodeChanged == null) return false
-        val live = configuration.validPostalCode(configuration.postalCodeFieldOf(chosen), typed)
-        return postalCallsMade != postalCallsDrawn || formPostalCode.hasYetToGive(live)
+        val field = configuration.postalCodeFieldOf(chosen)
+        val live = configuration.validPostalCode(field, typed)
+        return postalCallsMade != postalCallsDrawn || formPostalCode.hasYetToGive(field, draft.filling, live)
     }
 
     val savesMethod = submitText == PayInSubmitText.StoreMethod

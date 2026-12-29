@@ -32,8 +32,7 @@ internal class PayInFormPostalCode {
         onChanged: ((String?) -> Unit)?,
     ) {
         val stands = !inDoubt && filling.agreesWith(told)
-        val edited = stands && field == this.field && filling === this.filling
-        if (valid == null && edited) return
+        if (valid == null && stands && isLastToldFrom(field, filling)) return
         this.field = field
         this.filling = filling
         inDoubt = false
@@ -45,12 +44,32 @@ internal class PayInFormPostalCode {
     }
 
     /**
-     * Whether the host has yet to be given a code the form would submit.
+     * Whether the next [tell] changes what the host holds: another valid code, or null for a code whose field or filling
+     * went. An equal code it may give again isn't counted: nothing has to make that call, so a tap waiting for it could
+     * wait for good.
      *
-     * @param valid the code the form would submit now, or null for none.
-     * @return true when [valid] is a code other than the last one given; false otherwise.
+     * @param field the postal code field of the method on screen, or null when it has none.
+     * @param filling the draft's [PayInFormDraft.filling].
+     * @param valid the code in [field] when the form would submit it, or null.
+     * @return true when a [tell] with the same arguments would change the host's code; false otherwise.
      */
-    fun hasYetToGive(valid: String?): Boolean = valid != null && valid != told
+    fun hasYetToGive(
+        field: PayInField?,
+        filling: PayInFormFilling,
+        valid: String?,
+    ): Boolean = valid != told && (valid != null || !isLastToldFrom(field, filling))
+
+    /**
+     * Whether the last [tell] was for this field and filling, so a code missing from it now is the payer's edit.
+     *
+     * @param field the postal code field of the method on screen, or null when it has none.
+     * @param filling the draft's filling.
+     * @return true when both are the last ones told from; false otherwise.
+     */
+    private fun isLastToldFrom(
+        field: PayInField?,
+        filling: PayInFormFilling,
+    ): Boolean = field == this.field && filling === this.filling
 
     /**
      * Records that another form may have taken this memory over, so the host of the one that has it now may hold
