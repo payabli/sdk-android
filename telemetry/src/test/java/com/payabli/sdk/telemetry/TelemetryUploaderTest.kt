@@ -185,7 +185,10 @@ class TelemetryUploaderTest {
                 }
         }
 
-    /** An event of one payment carries its correlator beside the device facts, not in properties. */
+    /**
+     * An event of one payment carries its correlator as `idempotencyKeyHash`, beside the device facts and not
+     * in properties, and under no other name.
+     */
     @Test
     fun aPaymentsEventCarriesItsCorrelator() =
         runTest {
@@ -196,7 +199,8 @@ class TelemetryUploaderTest {
                 .send(listOf(anEvent(grouped, TelemetryEvents.PAYIN_CAPTURE_COMPLETED)))
 
             val body = transport.bodyAsText()
-            assertTrue(body, body.endsWith(""""modelName":"Pixel 7a","paymentCorrelator":"$CORRELATOR"}]}"""))
+            assertTrue(body, body.endsWith(""""modelName":"Pixel 7a","idempotencyKeyHash":"$CORRELATOR"}]}"""))
+            assertFalse(body, body.contains("paymentCorrelator"))
         }
 
     /** An event of no payment has no correlator, and the field is left out rather than sent as null. */
@@ -208,7 +212,7 @@ class TelemetryUploaderTest {
             TelemetryUploader(transport, context, logger).send(listOf(anEvent()))
 
             val body = transport.bodyAsText()
-            assertFalse(body, body.contains("paymentCorrelator"))
+            assertFalse(body, body.contains("idempotencyKeyHash"))
         }
 
     /**
@@ -225,7 +229,7 @@ class TelemetryUploaderTest {
                 .send(listOf(anEvent(grouped), anEvent(grouped, TelemetryEvents.TELEMETRY_OVERFLOW)))
 
             val body = transport.bodyAsText()
-            assertFalse(body, body.contains("paymentCorrelator"))
+            assertFalse(body, body.contains("idempotencyKeyHash"))
             assertFalse(body, body.contains(CORRELATOR))
         }
 

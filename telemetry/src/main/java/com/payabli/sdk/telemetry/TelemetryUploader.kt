@@ -138,7 +138,7 @@ internal class TelemetryUploader(
             osVersion = session.device.osVersion.ifBlank { null },
             modelName = session.device.modelName.ifBlank { null },
             packageName = session.device.packageName.ifBlank { null },
-            paymentCorrelator = TelemetryCatalog.paymentCorrelator(name, session.paymentCorrelator),
+            idempotencyKeyHash = TelemetryCatalog.paymentCorrelator(name, session.paymentCorrelator),
         )
 
     internal companion object {

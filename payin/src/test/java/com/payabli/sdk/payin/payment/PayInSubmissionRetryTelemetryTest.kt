@@ -523,6 +523,10 @@ class PayInSubmissionRetryTelemetryTest {
         assertEquals("sD9wxoBu3KEEGFZArKUC6Q", paymentCorrelatorOf("3f2a1c4e-0b6d-4e8f-9a1b-2c3d4e5f6a7b"))
         // Standard base64 writes this digest `47DEQpj8HBSa+/TImW+5JA==`.
         assertEquals("47DEQpj8HBSa-_TImW-5JA", paymentCorrelatorOf(""))
+        // Hashed exactly as sent: an upper-case key gives a different value from its lower-case form.
+        assertEquals("EeWU9IGVjBDjAV0L8ER6Ig", paymentCorrelatorOf("00000000-0000-4000-8000-000000000001"))
+        assertEquals("vX_skCADic-QnADpau-7VQ", paymentCorrelatorOf("ABCDEFAB-0000-4000-8000-000000000001"))
+        assertEquals("JOIrWuJZ5V3sbIoy8lYCQA", paymentCorrelatorOf("abcdefab-0000-4000-8000-000000000001"))
     }
 
     @Test

@@ -282,7 +282,7 @@ class TelemetryClientTest {
 
                 val body = transport.bodyAsText()
                 assertEquals("the count did not arrive: $body", listOf("3"), overflowCounts(body))
-                assertFalse(body, body.contains("paymentCorrelator"))
+                assertFalse(body, body.contains("idempotencyKeyHash"))
             } finally {
                 client.stop()
             }
@@ -394,7 +394,7 @@ class TelemetryClientTest {
                 recordCapture(client, context.forPayment(CORRELATOR))
 
                 val body = transport.bodyAsText()
-                assertTrue(body, body.contains(""""paymentCorrelator":"$CORRELATOR""""))
+                assertTrue(body, body.contains(""""idempotencyKeyHash":"$CORRELATOR""""))
             }
         }
 
@@ -418,7 +418,7 @@ class TelemetryClientTest {
 
                 val bodies = transport.bodiesAsText()
                 assertEquals(2, bodies.size)
-                assertTrue(bodies[0], bodies[0].contains(""""paymentCorrelator":"$CORRELATOR""""))
+                assertTrue(bodies[0], bodies[0].contains(""""idempotencyKeyHash":"$CORRELATOR""""))
                 assertTrue(bodies[0], bodies[0].contains(""""sessionId":"${context.sessionId}""""))
                 assertFalse(bodies[1], bodies[1].contains(CORRELATOR))
             }
@@ -438,7 +438,7 @@ class TelemetryClientTest {
                 val bodies = transport.bodiesAsText()
                 assertEquals(4, bodies.size)
                 bodies.forEach { body ->
-                    assertFalse(body, body.contains("paymentCorrelator"))
+                    assertFalse(body, body.contains("idempotencyKeyHash"))
                     assertFalse(body, body.contains(rawKey))
                 }
             }
