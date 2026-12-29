@@ -120,11 +120,11 @@ data class Price(val total: BigDecimal, val isHeld: Boolean = false)
 
 class CheckoutViewModel(private val fees: Fees) : ViewModel() {
     private val standardTotal = BigDecimal("12.34")
-    private var latestPostalCode: String? = null // don't log it
+    private var latestCall = 0
     val price = MutableStateFlow(Price(standardTotal))
 
     fun reprice(postalCode: String?) {
-        latestPostalCode = postalCode
+        val call = ++latestCall // every call, null included, makes the answers before it out of date
         if (postalCode == null) { // no code to price by, so nothing to wait for
             price.value = Price(standardTotal)
             return
@@ -136,7 +136,7 @@ class CheckoutViewModel(private val fees: Fees) : ViewModel() {
             } catch (e: IOException) { // add the other exceptions your lookup throws
                 standardTotal // the lookup failed: release with the total you charge without it
             }
-            if (postalCode != latestPostalCode) return@launch // an answer for an older postal code
+            if (call != latestCall) return@launch // the answer to an older call
             price.value = Price(total) // the new total and the release together
         }
     }
