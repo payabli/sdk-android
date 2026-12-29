@@ -57,8 +57,12 @@ import kotlinx.coroutines.flow.first
  * editing or erasing the code doesn't give null, and neither does the form leaving the screen. **It is the payer's
  * personal data: don't log it.**
  *
- * The submit button stays enabled while the host works out a new amount, and a tap submits the amount in the
- * [operation] the form has at that moment.
+ * **[holdsSubmit] keeps the submit button off while the host works out a new amount.** The button keeps its text and
+ * shows a spinner, and a tap on it is dropped, not kept for later. Every other control stays live, a payment already
+ * submitted still delivers its outcome, and the summary shows the amounts in the [operation] the form has.
+ *
+ * To release, pass the new [operation] and false together, or the [operation] first. The form never releases a hold:
+ * release it when the new amount can't be worked out and when the postal code is null, or the payer can't submit.
  *
  * **It looks like the app it is in.** With no [style] it takes its colors, type and shapes from the host's
  * `MaterialTheme`, so light, dark and dynamic color arrive with nothing passed. Use
@@ -97,7 +101,7 @@ import kotlinx.coroutines.flow.first
  * @param modifier the layout modifier.
  * @param labels wording decided at runtime; anything left out or blank comes from string resources.
  * @param style null takes `LocalPayInFormStyle`, then the host's theme.
- * @param holdsSubmit true asks the form to keep its submit button off while the host works out a new amount; false, the default, leaves the button to the form. Nothing reads it yet.
+ * @param holdsSubmit true keeps the submit button off while the host works out a new amount; false, the default, leaves the button to the form.
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete, with the typed cause; where the outcome is unknown the cause is `Unsettled` and the operation may have been carried out.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change; no value the payer typed is passed.
@@ -137,6 +141,7 @@ public fun PayabliPayInForm(
             modifier,
             labels,
             style,
+            holdsSubmit,
             onCompleted,
             onFailed,
             onMethodChanged,
@@ -157,6 +162,7 @@ public fun PayabliPayInForm(
  * @param modifier the layout modifier.
  * @param labels the caller's wording.
  * @param style the form's style, or the theme's.
+ * @param holdsSubmit whether the host holds the submit button.
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete.
  * @param onMethodChanged the displayed method moved.
@@ -171,6 +177,7 @@ private fun LeasedPayInForm(
     modifier: Modifier,
     labels: PayInFormLabels,
     style: PayInFormStyle?,
+    holdsSubmit: Boolean,
     onCompleted: (PayInFormSuccess) -> Unit,
     onFailed: (PayabliException) -> Unit,
     onMethodChanged: (PayInMethodType) -> Unit,
@@ -206,6 +213,7 @@ private fun LeasedPayInForm(
         modifier = modifier,
         labels = labels,
         style = style,
+        holdsSubmit = holdsSubmit,
         onSubmit = { values ->
             // Before the send, so a submit that never reaches the service is still counted.
             impl.reports.submitted(operation.step)

@@ -70,6 +70,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * @param amounts what the summary shows, or null for none.
  * @param labels the caller's wording, or the resources.
  * @param style the form's style, or the theme's.
+ * @param holdsSubmit whether the host holds the submit button. It is kept nowhere.
  * @param onSubmit starts a submission; true once one is accepted.
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete; where the outcome is unknown the cause is `Unsettled`.
@@ -90,6 +91,7 @@ internal fun PayInFormContent(
     amounts: PayInPaymentDetails? = null,
     labels: PayInFormLabels = PayInFormLabels(),
     style: PayInFormStyle? = null,
+    holdsSubmit: Boolean = false,
     onSubmit: (PayInFormValues) -> Boolean = { false },
     onCompleted: (PayInFormSuccess) -> Unit = {},
     onFailed: (PayabliException) -> Unit = {},
@@ -244,8 +246,9 @@ internal fun PayInFormContent(
         PayInSubmitButton(
             text = labels.submitButtonOrNull() ?: stringResource(submitText.idle),
             busyText = stringResource(submitText.busy),
-            enabled = complete && !isSubmitting,
+            enabled = complete && !isSubmitting && !holdsSubmit,
             isSubmitting = isSubmitting,
+            isHeld = holdsSubmit,
             style = context.style,
             onClick = {
                 // Checked again here, and read from the draft: `enabled` reflects the last composition, not
@@ -254,6 +257,7 @@ internal fun PayInFormContent(
                 val chosen = formMethod.current
                 val readyToSend =
                     !justSubmitted &&
+                        !holdsSubmit &&
                         !anyRejectedFieldStands(chosen) &&
                         configuration.isComplete(typed, chosen, today)
                 if (readyToSend) {
