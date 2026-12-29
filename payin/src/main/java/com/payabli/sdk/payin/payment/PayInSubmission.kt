@@ -643,8 +643,8 @@ internal class PayInSubmission(
      *
      * @property outcome the outcome, in the report's vocabulary.
      * @property code the classification the failure already published to the caller, which is a fixed set, or null
-     * when it succeeded.
-     * @property failureType the failing type's simple name as it reached this holder, or null when it succeeded.
+     * when no classified failure was published.
+     * @property failureType the failing type's simple name as it reached this holder, or null when nothing failed.
      */
     private class Ending(
         val outcome: String,
