@@ -81,6 +81,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.math.BigDecimal
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -96,9 +97,10 @@ class PayInFormHoldSubmitInstrumentedTest {
 
     private val transport = FakePayInTransport.answering(APPROVED_TRANSACTION)
 
-    private val events = mutableListOf<String>()
+    // Written on the main thread and read on the test thread.
+    private val events = CopyOnWriteArrayList<String>()
 
-    private val heard = mutableListOf<String>()
+    private val heard = CopyOnWriteArrayList<String>()
 
     private var pricing: Pricing = PlainPricing()
 
@@ -591,23 +593,27 @@ class PayInFormHoldSubmitInstrumentedTest {
     }
 
     @Test
-    fun aHoldAndAnEditOnOneFormLeaveAnotherFormsButtonAlone() {
-        otherOnScreen = true
-        show()
-        listOf(payIn, otherPayIn).forEach { flow ->
-            rule.runOnIdle {
-                flow.draft.enter(PayInField.AccountHolder, "Ada Lovelace")
-                flow.draft.enter(PayInField.RoutingNumber, TEST_ROUTING)
-                flow.draft.enter(PayInField.AccountNumber, TEST_ACCOUNT)
-                flow.draft.enter(PayInField.BillingPostalCode, A)
-            }
-        }
+    fun aHoldOnOneFormLeavesAnotherFormsButtonAlone() {
+        val pressOther = showTwoFilledForms()
         rule.runOnIdle { pricing.hold() }
+        rule.waitForIdle()
+        pay().assertIsNotEnabled()
+        pay(OTHER_PAY).assertIsEnabled()
+
         tap(pressAction())
-        rule.runOnIdle { pricing.unhold() }
-        pay().performScrollTo()
+        assertNothingSubmitted("on the held form")
+        rule.runOnUiThread { pressOther() }
+        rule.waitForIdle()
+
+        pay().assertIsNotEnabled()
+        assertEquals(0, transport.count)
+        assertEquals(1, otherTransport.count)
+    }
+
+    @Test
+    fun anEditOnOneFormLeavesAnotherFormsButtonAlone() {
+        val pressOther = showTwoFilledForms()
         val press = pressAction()
-        val pressOther = pressAction(pay(OTHER_PAY))
 
         rule.mainClock.autoAdvance = false
         rule.runOnUiThread { payIn.draft.enter(PayInField.BillingPostalCode, B) }
@@ -626,6 +632,23 @@ class PayInFormHoldSubmitInstrumentedTest {
         submit()
         assertEquals(1, transport.count)
         assertEquals(1, otherTransport.count)
+    }
+
+    /** Shows both forms with every field filled, and returns the other form's click action. */
+    private fun showTwoFilledForms(): () -> Unit {
+        otherOnScreen = true
+        show()
+        rule.runOnIdle {
+            listOf(payIn, otherPayIn).forEach { flow ->
+                flow.draft.enter(PayInField.AccountHolder, "Ada Lovelace")
+                flow.draft.enter(PayInField.RoutingNumber, TEST_ROUTING)
+                flow.draft.enter(PayInField.AccountNumber, TEST_ACCOUNT)
+                flow.draft.enter(PayInField.BillingPostalCode, A)
+            }
+        }
+        rule.waitForIdle()
+        pay().performScrollTo()
+        return pressAction(pay(OTHER_PAY))
     }
 
     @Test
@@ -769,9 +792,12 @@ class PayInFormHoldSubmitInstrumentedTest {
         show()
         fill()
         rule.runOnIdle { pricing.hold() }
+        rule.waitForIdle()
+        pay().assertIsNotEnabled()
         rule.runOnIdle { pricing.unhold() }
-
         submit()
+        rule.runOnIdle { pricing.reprice(NEW) }
+
         assertSentOnce(OLD)
     }
 
