@@ -30,6 +30,7 @@ import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -1035,9 +1036,12 @@ class PayInFormHoldSubmitInstrumentedTest {
         val drawnText = rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val buttonBounds = button.fetchSemanticsNode().boundsInRoot
         assertEquals("room for a spinner beside $text", spinner, drawnText.center.x > buttonBounds.center.x + 1)
+        // A held button is one stop for a screen reader; a submitting one has its spinner beside it.
+        val submitting = spinner && state == null
         rule
             .onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate), useUnmergedTree = true)
-            .assertCountEquals(if (spinner) 1 else 0)
+            .assertCountEquals(if (submitting) 1 else 0)
+        if (!submitting) button.onChildren().assertCountEquals(0)
     }
 
     private fun assertHeard(vararg lines: String) {

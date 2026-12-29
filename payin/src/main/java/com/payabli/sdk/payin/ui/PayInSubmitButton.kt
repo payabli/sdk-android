@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -75,8 +76,10 @@ internal fun PayInSubmitButton(
                     } else {
                         MINIMUM_TOUCH_TARGET / 3
                     }
+                // The spinner is a stop of its own for a screen reader, and a held button already says it is in progress.
+                val spoken = if (heldState == null) Modifier else Modifier.clearAndSetSemantics { }
                 CircularProgressIndicator(
-                    modifier = Modifier.size(diameter),
+                    modifier = spoken.size(diameter),
                     strokeWidth = diameter * SPINNER_STROKE_FRACTION,
                     color = LocalContentColor.current,
                 )
