@@ -61,9 +61,10 @@ import kotlinx.coroutines.flow.first
  * shows a spinner, and a tap on it is dropped, not kept for later. Every other control stays live, a payment already
  * submitted still delivers its outcome, and the summary shows the amounts in the [operation] the form has.
  *
- * Set the hold on the main thread before [onPostalCodeChanged] returns. The form takes no tap between the payer's edit
- * and that hold being drawn. A hold set later, after a suspension or from another thread, can come after a tap that
- * submits the old amount. To release, pass the new [operation] and false together, or the [operation] first. The form
+ * Change the state the hold is read from on the main thread, before [onPostalCodeChanged] returns. The form takes no tap
+ * between the payer's edit and that hold being drawn. A hold set later, after a suspension, from another thread or
+ * through a background dispatcher, can come after a tap that submits the old amount. So can one set anywhere other than
+ * in [onPostalCodeChanged]: it stops taps only once it is drawn. To release, pass the new [operation] and false together, or the [operation] first. The form
  * never releases a hold: release it when the new amount can't be worked out and when the postal code is null, or the
  * payer can't submit.
  *
