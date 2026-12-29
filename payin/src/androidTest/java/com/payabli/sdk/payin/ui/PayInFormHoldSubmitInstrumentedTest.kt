@@ -6,6 +6,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -30,6 +32,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.ViewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.payabli.sdk.core.network.PayabliTransport
 import com.payabli.sdk.core.telemetry.TelemetryEvents
@@ -58,6 +61,8 @@ import com.payabli.sdk.testutils.logging.RecordingSdkLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -87,7 +92,7 @@ class PayInFormHoldSubmitInstrumentedTest {
 
     private val heard = mutableListOf<String>()
 
-    private val pricing: Pricing = PlainPricing()
+    private var pricing: Pricing = PlainPricing()
 
     private var whenPostalCodeChanged: (String?) -> Unit = {}
 
@@ -97,6 +102,9 @@ class PayInFormHoldSubmitInstrumentedTest {
             whenPostalCodeChanged(it)
         },
     )
+
+    /** Runs once a typed postal code is drawn and before the form's own effects. */
+    private var whenDrawn: (String?) -> Unit = {}
 
     private var payIn by mutableStateOf(flowOver(transport))
 
@@ -129,6 +137,110 @@ class PayInFormHoldSubmitInstrumentedTest {
     @After
     fun clear() {
         TelemetryRecorders.clear()
+    }
+
+    @Test
+    fun aHoldKeptInPlainStateStopsEveryTapUntilItIsReleased() = holdsFromTheEditToTheRelease()
+
+    @Test
+    fun aHoldKeptInAViewModelStopsEveryTapUntilItIsReleased() {
+        pricing = PricingViewModel()
+
+        holdsFromTheEditToTheRelease()
+    }
+
+    private fun holdsFromTheEditToTheRelease() {
+        whenPostalCodeChanged = { if (it == B) pricing.hold() }
+        show()
+        fill()
+        val press = pressAction()
+        var pressedWhenDrawn = 0
+        whenDrawn = {
+            if (it == B) {
+                assertEquals(listOf("postal $A"), heard)
+                press()
+                pressedWhenDrawn++
+            }
+        }
+
+        rule.mainClock.autoAdvance = false
+        box(BILLING_POSTAL).performTextReplacement(B)
+        assertEquals(listOf("postal $A"), heard)
+        tap(press)
+        assertNothingSubmitted("before the edit was drawn")
+
+        advanceUntilHeard("postal $B")
+        assertEquals(1, pressedWhenDrawn)
+        assertNothingSubmitted("between the edit being drawn and the callback")
+        pay().assertIsEnabled()
+        tap(press)
+        assertNothingSubmitted("after the callback, before the hold was drawn")
+
+        repeat(FRAMES) { frame ->
+            rule.mainClock.advanceTimeByFrame()
+            pay().assertIsNotEnabled()
+            tap(press)
+            assertNothingSubmitted("${frame + 1} frames after the callback")
+        }
+
+        rule.mainClock.autoAdvance = true
+        rule.runOnIdle { pricing.release(NEW) }
+        assertNothingSent()
+        submit()
+        assertSentOnce(NEW)
+    }
+
+    @Test
+    fun aTapIsRefusedForOneFrameAfterTheCallbackAndThenTaken() {
+        show()
+        fill()
+        val press = pressAction()
+
+        rule.mainClock.autoAdvance = false
+        box(BILLING_POSTAL).performTextReplacement(B)
+        advanceUntilHeard("postal $B")
+        tap(press)
+        assertNothingSubmitted("in the callback's frame")
+        rule.mainClock.advanceTimeByFrame()
+        tap(press)
+        assertNothingSubmitted("in the next frame")
+
+        rule.mainClock.advanceTimeByFrame()
+        tap(press)
+        rule.mainClock.autoAdvance = true
+
+        assertSentOnce(OLD)
+    }
+
+    @Test
+    fun aTapInsideTheCallbackIsRefused() {
+        show()
+        fill()
+        val press = pressAction()
+        whenPostalCodeChanged = { press() }
+
+        box(BILLING_POSTAL).performTextReplacement(B)
+
+        assertHeard("postal $A", "postal $B")
+        assertNothingSent()
+    }
+
+    @Test
+    fun aFirstPostalCodeHoldsATapToo() {
+        show()
+        fillBank()
+        val press = pressAction()
+
+        rule.mainClock.autoAdvance = false
+        box(BILLING_POSTAL).performTextReplacement(A)
+        tap(press)
+        assertNothingSubmitted("before the first code was given")
+        rule.mainClock.autoAdvance = true
+
+        assertHeard("postal $A")
+        assertNothingSent()
+        submit()
+        assertSentOnce(OLD)
     }
 
     @Test
@@ -194,6 +306,30 @@ class PayInFormHoldSubmitInstrumentedTest {
     }
 
     @Test
+    fun aCancelledCallbackKeepsItsHoldAndLeavesPayWorkingOnceReleased() {
+        whenPostalCodeChanged = {
+            if (it == B) {
+                pricing.hold()
+                throw CancellationException(HOSTS_OWN)
+            }
+        }
+        show()
+        fill()
+        val press = pressAction()
+
+        rule.mainClock.autoAdvance = false
+        box(BILLING_POSTAL).performTextReplacement(B)
+        advanceUntilHeard("postal $B")
+        tap(press)
+        rule.mainClock.autoAdvance = true
+        assertNothingSent()
+
+        rule.runOnIdle { pricing.release(NEW) }
+        submit()
+        assertSentOnce(NEW)
+    }
+
+    @Test
     fun aCancelledCallbackWithNoHoldLeavesPayWorking() {
         whenPostalCodeChanged = { if (it == B) throw CancellationException(HOSTS_OWN) }
         show()
@@ -220,6 +356,26 @@ class PayInFormHoldSubmitInstrumentedTest {
         rule.mainClock.autoAdvance = true
 
         assertHeard("postal $A", "postal $B")
+        submit()
+        assertSentOnce(OLD)
+    }
+
+    @Test
+    fun anotherPostalCodeInTheFrameAfterTheCallbackHasAFrameOfItsOwnAndLeavesPayWorking() {
+        show()
+        fill()
+        val press = pressAction()
+
+        rule.mainClock.autoAdvance = false
+        box(BILLING_POSTAL).performTextReplacement(B)
+        advanceUntilHeard("postal $B")
+        box(BILLING_POSTAL).performTextReplacement(A)
+        advanceUntilHeard("postal $A", times = 2)
+        rule.mainClock.advanceTimeByFrame()
+        tap(press)
+        assertNothingSubmitted("in the frame after the second callback")
+        rule.mainClock.autoAdvance = true
+
         submit()
         assertSentOnce(OLD)
     }
@@ -495,6 +651,23 @@ class PayInFormHoldSubmitInstrumentedTest {
         }
     }
 
+    private class PricingViewModel :
+        ViewModel(),
+        Pricing {
+        private val quotes = MutableStateFlow(Quote(OLD, held = false))
+
+        @Composable
+        override fun quote() = quotes.collectAsState().value
+
+        override fun hold() = quotes.update { it.copy(held = true) }
+
+        override fun unhold() = quotes.update { it.copy(held = false) }
+
+        override fun reprice(amount: String) = quotes.update { it.copy(amount = amount) }
+
+        override fun release(amount: String) = quotes.update { Quote(amount, held = false) }
+    }
+
     private fun show() {
         rule.setContent { Host() }
         rule.waitForIdle()
@@ -504,6 +677,11 @@ class PayInFormHoldSubmitInstrumentedTest {
     private fun Host() {
         MaterialTheme {
             Column(Modifier.verticalScroll(rememberScrollState())) {
+                val drawn = payIn.draft.typed[PayInField.BillingPostalCode]
+                DisposableEffect(drawn) {
+                    whenDrawn(drawn)
+                    onDispose {}
+                }
                 val quote = pricing.quote()
                 if (onScreen) {
                     PayabliPayInForm(

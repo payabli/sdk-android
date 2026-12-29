@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -34,6 +35,7 @@ import com.payabli.sdk.payin.form.PayInFailureNotice
 import com.payabli.sdk.payin.form.PayInField
 import com.payabli.sdk.payin.form.PayInFormConfiguration
 import com.payabli.sdk.payin.form.PayInFormDraft
+import com.payabli.sdk.payin.form.PayInFormFilling
 import com.payabli.sdk.payin.form.PayInFormLabels
 import com.payabli.sdk.payin.form.PayInFormMethod
 import com.payabli.sdk.payin.form.PayInFormPostalCode
@@ -112,6 +114,39 @@ internal fun PayInFormContent(
 
     val isSubmitting = submission is PayInSubmissionState.Submitting
 
+    // What the host changes in a call is drawn a frame later, so the call counts as drawn only after that frame. An
+    // effect of its own counts it, because the effect making the call can be cancelled part way.
+    var postalCallsMade by remember { mutableIntStateOf(0) }
+    var postalCallsDrawn by remember { mutableIntStateOf(0) }
+    val made = postalCallsMade
+    LaunchedEffect(made) {
+        withFrameNanos { }
+        postalCallsDrawn = made
+    }
+
+    /**
+     * Gives the host the postal code, counting the call before it is made.
+     *
+     * @param field the postal code field of the method on screen, or null when it has none.
+     * @param filling the draft's filling.
+     * @param valid the code the form would submit, or null.
+     */
+    fun tellPostalCode(
+        field: PayInField?,
+        filling: PayInFormFilling,
+        valid: String?,
+    ) = formPostalCode.tell(
+        field,
+        filling,
+        valid,
+        postalCodeChanged?.let { changed ->
+            { code ->
+                postalCallsMade++
+                changed(code)
+            }
+        },
+    )
+
     // State, so refreshing it recomposes. Read on every composition instead, an idle form across
     // the turn of a month kept the month it opened in: the button stayed enabled, the expired field
     // showed nothing, and only the click knew better, so tapping did nothing and said nothing.
@@ -135,7 +170,7 @@ internal fun PayInFormContent(
         // The code as composed, never the draft as it stands: a tap since then has a method of its own to tell first.
         runBoth(
             { if (previous != null && previous != method) methodChanged(method) },
-            { formPostalCode.tell(postalCodeField, filling, postalCode, postalCodeChanged) },
+            { tellPostalCode(postalCodeField, filling, postalCode) },
         )
     }
 
@@ -164,6 +199,19 @@ internal fun PayInFormContent(
     fun anyRejectedFieldStands(chosen: PayInMethodType): Boolean =
         draft.rejectedFields.keys.any { it in configuration.inputFieldsFor(chosen) }
 
+    /**
+     * Whether the host has yet to answer the payer's postal code: it hasn't been given the code typed now, or what it
+     * changed when it was given one isn't drawn. Never for a host that takes no postal code.
+     *
+     * @param chosen the instrument on screen.
+     * @return true when a tap now could submit an amount the host is about to replace; false otherwise.
+     */
+    fun postalCodeUnanswered(chosen: PayInMethodType): Boolean {
+        if (postalCodeChanged == null) return false
+        val live = configuration.validPostalCode(configuration.postalCodeFieldOf(chosen), typed)
+        return postalCallsMade != postalCallsDrawn || formPostalCode.hasYetToGive(live)
+    }
+
     val savesMethod = submitText == PayInSubmitText.StoreMethod
 
     // Keyed on the state itself, so a second rejection of the same field marks it again. `Succeeded` and
@@ -191,8 +239,7 @@ internal fun PayInFormContent(
             if (wasSent(outcome)) draft.clearAfter(succeeded)
             // Here, because the host's callback for the outcome can take the form off screen before the next frame.
             val field = configuration.postalCodeFieldOf(formMethod.current)
-            val emptied = draft.filling
-            formPostalCode.tell(field, emptied, configuration.validPostalCode(field, draft.typed), postalCodeChanged)
+            tellPostalCode(field, draft.filling, configuration.validPostalCode(field, draft.typed))
         }
         draft.submissionPending = outcome.deliver(clearAfter, completed, failed)
         if (!draft.submissionPending) draft.submitter = null
@@ -258,6 +305,7 @@ internal fun PayInFormContent(
                 val readyToSend =
                     !justSubmitted &&
                         !holdsSubmit &&
+                        !postalCodeUnanswered(chosen) &&
                         !anyRejectedFieldStands(chosen) &&
                         configuration.isComplete(typed, chosen, today)
                 if (readyToSend) {

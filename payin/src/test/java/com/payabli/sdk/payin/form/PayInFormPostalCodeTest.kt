@@ -408,6 +408,20 @@ class PayInFormPostalCodeTest {
         assertEquals(B, form.validPostalCode(BANK, typed))
     }
 
+    @Test
+    fun aCodeIsYetToBeGivenOnlyWhileItDiffersFromTheLastOneGiven() {
+        assertEquals(true, postalCode.hasYetToGive(A))
+        assertEquals(false, postalCode.hasYetToGive(null))
+
+        tell(CARD, filling, A)
+        assertEquals(false, postalCode.hasYetToGive(A))
+        assertEquals(true, postalCode.hasYetToGive(B))
+        assertEquals(false, postalCode.hasYetToGive(null))
+
+        postalCode.takenOver()
+        assertEquals(false, postalCode.hasYetToGive(A))
+    }
+
     private fun form(
         card: List<PayInField>,
         bank: List<PayInField>,

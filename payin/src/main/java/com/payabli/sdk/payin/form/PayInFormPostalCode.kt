@@ -45,6 +45,14 @@ internal class PayInFormPostalCode {
     }
 
     /**
+     * Whether the host has yet to be given a code the form would submit.
+     *
+     * @param valid the code the form would submit now, or null for none.
+     * @return true when [valid] is a code other than the last one given; false otherwise.
+     */
+    fun hasYetToGive(valid: String?): Boolean = valid != null && valid != told
+
+    /**
      * Records that another form may have taken this memory over, so the host of the one that has it now may hold
      * something else. The next [tell] then gives a valid code even when it is equal. With none valid it gives null, and
      * only when this memory gave a code.
