@@ -613,6 +613,9 @@ class PayInFormHoldSubmitInstrumentedTest {
         rule.runOnUiThread { payIn.draft.enter(PayInField.BillingPostalCode, B) }
         tap(press)
         assertNothingSubmitted("on the edited form")
+        advanceUntilHeard("postal $B")
+        tap(press)
+        assertNothingSubmitted("on the edited form after its callback")
         rule.runOnUiThread { pressOther() }
         assertEquals(1, submitted())
         rule.mainClock.autoAdvance = true
