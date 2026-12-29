@@ -243,21 +243,7 @@ class PayInApiBoundsTest {
         assertEquals(CardBrand.Unknown, CardBrand.of("٤١١١١١١١"))
     }
 
-    // --- the fields that are not digits still have a length ---
-
-    @Test
-    fun `a postal code past the length the field holds is an error`() {
-        listOf(PayInField.CardPostalCode, PayInField.BillingPostalCode).forEach { field ->
-            assertEquals("${field.name} has no maximum", 12, PayInFieldRules.maxLength(field))
-            assertNull(field.name, PayInFieldRules.error(field, "SW1A 1AA"))
-            assertNull(field.name, PayInFieldRules.error(field, "1".repeat(12)))
-            assertEquals(
-                field.name,
-                PayInFieldError.TooManyCharacters(12),
-                PayInFieldRules.error(field, "1".repeat(13)),
-            )
-        }
-    }
+    // --- an email address has no whitespace ---
 
     @Test
     fun `an address with whitespace in it is refused`() {

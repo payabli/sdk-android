@@ -1006,6 +1006,33 @@ class MoneyInClientTest {
         }
 
     @Test
+    fun `a host's own billing ZIP is sent trimmed, and not held to five digits`() =
+        runTest(timeout = timeout) {
+            val request =
+                PayInRequest(
+                    paymentMethod = PayInPaymentMethod.Card(testCard()),
+                    options =
+                        PayInTransactionOptions(
+                            paymentDetails = testDetails(),
+                            customerData = PayInCustomerData(billingZip = " 90001-1234 "),
+                        ),
+                )
+            val calls: Map<String, suspend (MoneyInClient) -> Unit> =
+                mapOf(
+                    "capture" to { it.capture("merchant-entry", request) },
+                    "authorize" to { it.authorize("merchant-entry", request) },
+                )
+
+            calls.forEach { (call, send) ->
+                val transport = FakePayInTransport.answering(approved)
+                send(MoneyInClient(transport, RecordingSdkLogger()))
+
+                assertEquals(call, 1, transport.count)
+                assertTrue(call, transport.bodyText().contains(""""billingZip":"90001-1234""""))
+            }
+        }
+
+    @Test
     fun `a capture sends the customer block under the names the service reads`() =
         runTest(timeout = timeout) {
             val transport = FakePayInTransport.answering(approved)

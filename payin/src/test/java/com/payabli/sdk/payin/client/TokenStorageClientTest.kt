@@ -351,6 +351,22 @@ class TokenStorageClientTest {
         }
 
     @Test
+    fun `a host's own billing ZIP is stored trimmed, and not held to five digits`() =
+        runTest(timeout = timeout) {
+            val transport = FakePayInTransport.answering(stored)
+
+            TokenStorageClient(transport, RecordingSdkLogger())
+                .storeMethod(
+                    "merchant-entry",
+                    PayInInstrument.Card(testCard()),
+                    PayInStoreOptions(customerData = PayInCustomerData(billingZip = " 90001-1234 ")),
+                )
+
+            assertEquals(1, transport.count)
+            assertTrue(transport.bodyText().contains(""""billingZip":"90001-1234""""))
+        }
+
+    @Test
     fun `a stored method's description is sent trimmed, and a blank one not at all`() =
         runTest(timeout = timeout) {
             val trimmed = FakePayInTransport.answering(stored)
