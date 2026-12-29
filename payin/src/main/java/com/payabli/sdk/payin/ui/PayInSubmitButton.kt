@@ -33,7 +33,7 @@ import com.payabli.sdk.payin.payment.PayabliPayInOperation
  * @param busyText what it reads while a submission runs.
  * @param enabled whether the payer may tap it.
  * @param isSubmitting whether a submission is running.
- * @param isHeld whether the host holds the button, which then keeps [text], shows the spinner and says it is in progress. A running submission shows instead.
+ * @param isHeld whether the host holds the button: [text], a spinner and "in progress", unless a submission runs.
  * @param style the form's style.
  * @param onClick what a tap does.
  */
@@ -76,7 +76,7 @@ internal fun PayInSubmitButton(
                     } else {
                         MINIMUM_TOUCH_TARGET / 3
                     }
-                // The spinner is a stop of its own for a screen reader, and a held button already says it is in progress.
+                // The spinner is a stop of its own for a screen reader, and a held button already says that.
                 val spoken = if (heldState == null) Modifier else Modifier.clearAndSetSemantics { }
                 CircularProgressIndicator(
                     modifier = spoken.size(diameter),

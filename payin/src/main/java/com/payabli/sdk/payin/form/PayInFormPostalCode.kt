@@ -44,14 +44,14 @@ internal class PayInFormPostalCode {
     }
 
     /**
-     * Whether the next [tell] changes what the host holds: another valid code, or null for a code whose field or filling
-     * went. An equal code it may give again isn't counted: nothing has to make that call, so a tap waiting for it could
-     * wait for good.
+     * Whether the next [tell] gives another valid code, or null for a code whose field or filling went. What it gives
+     * only because of doubt, an equal code or null, isn't counted: nothing has to make that call, so a tap waiting for
+     * it could wait for good.
      *
      * @param field the postal code field of the method on screen, or null when it has none.
      * @param filling the draft's [PayInFormDraft.filling].
      * @param valid the code in [field] when the form would submit it, or null.
-     * @return true when a [tell] with the same arguments would change the host's code; false otherwise.
+     * @return true when the code, or the field or filling of one that is gone, changed; false otherwise, in doubt too.
      */
     fun hasYetToGive(
         field: PayInField?,

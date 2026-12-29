@@ -61,12 +61,12 @@ import kotlinx.coroutines.flow.first
  * shows a spinner, and a tap on it is dropped, not kept for later. Every other control stays live, a payment already
  * submitted still delivers its outcome, and the summary shows the amounts in the [operation] the form has.
  *
- * Change the state the hold is read from on the main thread, before [onPostalCodeChanged] returns. The form takes no tap
- * between the payer's edit and that hold being drawn. A hold set later, after a suspension, from another thread or
- * through a background dispatcher, can come after a tap that submits the old amount. So can one set anywhere other than
- * in [onPostalCodeChanged]: it stops taps only once it is drawn. To release, pass the new [operation] and false together, or the [operation] first. The form
- * never releases a hold: release it when the new amount can't be worked out and when the postal code is null, or the
- * payer can't submit.
+ * Change the state the hold is read from on the main thread, before [onPostalCodeChanged] returns. The form takes no
+ * tap between the payer's edit and that hold being drawn. A hold set later, after a suspension, from another thread or
+ * through a background dispatcher, can come after a tap that submits the old amount. So can one set anywhere other
+ * than in [onPostalCodeChanged]: it stops taps only once it is drawn. To release, pass the new [operation] and false
+ * together, or the [operation] first. The form never releases a hold: release it when the new amount can't be worked
+ * out and when the postal code is null, or the payer can't submit.
  *
  * **It looks like the app it is in.** With no [style] it takes its colors, type and shapes from the host's
  * `MaterialTheme`, so light, dark and dynamic color arrive with nothing passed. Use
@@ -105,7 +105,7 @@ import kotlinx.coroutines.flow.first
  * @param modifier the layout modifier.
  * @param labels wording decided at runtime; anything left out or blank comes from string resources.
  * @param style null takes `LocalPayInFormStyle`, then the host's theme.
- * @param holdsSubmit true keeps the submit button off while the host works out a new amount; false, the default, leaves the button to the form.
+ * @param holdsSubmit true keeps the submit button off, for a host working out a new amount; false is the default.
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete, with the typed cause; where the outcome is unknown the cause is `Unsettled` and the operation may have been carried out.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change; no value the payer typed is passed.

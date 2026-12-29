@@ -432,11 +432,14 @@ class PayInFormPostalCodeTest {
     }
 
     @Test
-    fun anEqualCodeThatMayBeGivenAgainIsNotYetToBeGiven() {
+    fun whatIsGivenOnlyBecauseOfDoubtIsNotYetToBeGiven() {
         tell(CARD, filling, A)
         postalCode.takenOver()
 
         assertFalse(postalCode.hasYetToGive(CARD, filling, A))
+        assertFalse(postalCode.hasYetToGive(CARD, filling, null))
+        tell(CARD, filling, null)
+        assertHeard(A, null)
     }
 
     @Test
