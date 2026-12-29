@@ -141,8 +141,8 @@ class PayInPostalCodeFieldInstrumentedTest {
             box(label).performTextInput("2203")
             rule.waitForIdle()
 
-            box(label).assert(markedWith(exactlyFive())).assertIsEnabled()
-            rule.onNodeWithText(exactlyFive()).assertExists()
+            box(label).assert(markedWith(ENTER_FIVE_DIGITS)).assertIsEnabled()
+            rule.onNodeWithText(ENTER_FIVE_DIGITS).assertExists()
             submitButton().assertIsNotEnabled()
             submitButton().performClick()
             rule.waitForIdle()
@@ -163,7 +163,7 @@ class PayInPostalCodeFieldInstrumentedTest {
             rule.waitForIdle()
 
             box(label).assert(notMarked())
-            rule.onNodeWithText(exactlyFive()).assertDoesNotExist()
+            rule.onNodeWithText(ENTER_FIVE_DIGITS).assertDoesNotExist()
             submitButton().assertIsEnabled().performClick()
             rule.waitForIdle()
             rule.runOnIdle {
@@ -267,9 +267,6 @@ class PayInPostalCodeFieldInstrumentedTest {
     private fun submitButton(): SemanticsNodeInteraction =
         rule.onNodeWithText(string(R.string.payabli_payin_submit_capture))
 
-    private fun exactlyFive(): String =
-        rule.activity.resources.getQuantityString(R.plurals.payabli_payin_error_not_exactly, 5, 5)
-
     private fun marked(): SemanticsMatcher = SemanticsMatcher.keyIsDefined(SemanticsProperties.Error)
 
     /**
@@ -293,4 +290,8 @@ class PayInPostalCodeFieldInstrumentedTest {
         SemanticsMatcher("EditableText = $text") { it.config.getOrNull(SemanticsProperties.EditableText)?.text == text }
 
     private fun string(resource: Int): String = rule.activity.getString(resource)
+
+    private companion object {
+        const val ENTER_FIVE_DIGITS = "Enter 5 digits"
+    }
 }
