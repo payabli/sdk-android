@@ -1,6 +1,7 @@
 package com.payabli.sdk.payin.ui
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -9,6 +10,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -18,13 +21,14 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasProgressBarRangeInfo
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -32,6 +36,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.ViewModel
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.payabli.sdk.core.network.PayabliTransport
@@ -57,6 +62,7 @@ import com.payabli.sdk.payin.payment.APPROVED_TRANSACTION
 import com.payabli.sdk.payin.payment.GatedPayInTransport
 import com.payabli.sdk.payin.payment.PayabliPayInOperation
 import com.payabli.sdk.payin.payment.TEST_ENTRY_POINT
+import com.payabli.sdk.payin.payment.cardForm
 import com.payabli.sdk.testutils.logging.RecordingSdkLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +70,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -103,12 +110,22 @@ class PayInFormHoldSubmitInstrumentedTest {
         },
     )
 
-    /** Runs once a typed postal code is drawn and before the form's own effects. */
+    /** Runs once a typed postal code or a configuration is drawn, and before the form's own effects. */
     private var whenDrawn: (String?) -> Unit = {}
 
     private var payIn by mutableStateOf(flowOver(transport))
 
     private var onScreen by mutableStateOf(true)
+
+    private var formKey by mutableIntStateOf(0)
+
+    private var inDialog by mutableStateOf(false)
+
+    private val otherTransport = FakePayInTransport.answering(APPROVED_TRANSACTION)
+
+    private val otherPayIn = flowOver(otherTransport)
+
+    private var otherOnScreen by mutableStateOf(false)
 
     private var labels by mutableStateOf(PayInFormLabels())
 
@@ -149,7 +166,30 @@ class PayInFormHoldSubmitInstrumentedTest {
         holdsFromTheEditToTheRelease()
     }
 
-    private fun holdsFromTheEditToTheRelease() {
+    @Test
+    fun aHoldStopsEveryTapOnAFormInADialog() {
+        inDialog = true
+
+        holdsFromTheEditToTheRelease()
+    }
+
+    @Test
+    fun aHoldStopsEveryTapAroundACardsPostalCode() {
+        configuration = cardOnly
+
+        holdsFromTheEditToTheRelease(CARD_POSTAL) {
+            rule.runOnIdle {
+                cardForm(postalCode = A).values.forEach { (field, value) -> payIn.draft.enter(field, value) }
+            }
+            rule.waitForIdle()
+            pay().performScrollTo()
+        }
+    }
+
+    private fun holdsFromTheEditToTheRelease(
+        postalCode: Int = BILLING_POSTAL,
+        fill: () -> Unit = ::fill,
+    ) {
         whenPostalCodeChanged = { if (it == B) pricing.hold() }
         show()
         fill()
@@ -164,7 +204,7 @@ class PayInFormHoldSubmitInstrumentedTest {
         }
 
         rule.mainClock.autoAdvance = false
-        box(BILLING_POSTAL).performTextReplacement(B)
+        box(postalCode).performTextReplacement(B)
         assertEquals(listOf("postal $A"), heard)
         tap(press)
         assertNothingSubmitted("before the edit was drawn")
@@ -186,7 +226,7 @@ class PayInFormHoldSubmitInstrumentedTest {
         rule.mainClock.autoAdvance = true
         rule.runOnIdle { pricing.release(NEW) }
         assertNothingSent()
-        submit()
+        touch()
         assertSentOnce(NEW)
     }
 
@@ -206,7 +246,8 @@ class PayInFormHoldSubmitInstrumentedTest {
         assertNothingSubmitted("in the next frame")
 
         rule.mainClock.advanceTimeByFrame()
-        tap(press)
+        touch()
+        assertEquals("the touch missed the button", 1, submitted())
         rule.mainClock.autoAdvance = true
 
         assertSentOnce(OLD)
@@ -398,22 +439,176 @@ class PayInFormHoldSubmitInstrumentedTest {
     }
 
     @Test
-    fun aRotationKeepsTheHoldAndPayWorksOnceItIsReleased() {
+    fun aRecreatedActivityKeepsTheHoldAndPayWorksOnceItIsReleased() {
         whenPostalCodeChanged = { if (it == B) pricing.hold() }
-        val restorer = StateRestorationTester(rule)
-        restorer.setContent { Host() }
+        showInActivity()
         fill()
         type(BILLING_POSTAL, B)
 
-        restorer.emulateSavedInstanceStateRestore()
-        val press = pressAction()
-        tap(press)
+        recreate()
+        pay().performScrollTo()
+        tap(pressAction())
         assertNothingSent()
 
         rule.runOnIdle { pricing.release(NEW) }
         submit()
         assertSentOnce(NEW)
         assertHeard("postal $A", "postal $B", "postal null", "completed")
+    }
+
+    @Test
+    fun anActivityRecreatedInTheCallbacksFrameLeavesPayWorking() {
+        recreatedInTheCallbacksFrame()
+
+        submit()
+        assertSentOnce(OLD)
+        assertHeard("postal $A", "postal $B", "postal null", "completed")
+    }
+
+    @Test
+    fun anActivityRecreatedInTheCallbacksFrameKeepsTheHold() {
+        whenPostalCodeChanged = { if (it == B) pricing.hold() }
+        recreatedInTheCallbacksFrame()
+
+        pay().performScrollTo()
+        tap(pressAction())
+        assertNothingSent()
+        rule.runOnIdle { pricing.release(NEW) }
+        submit()
+        assertSentOnce(NEW)
+    }
+
+    private fun recreatedInTheCallbacksFrame() {
+        showInActivity()
+        fill()
+        rule.mainClock.autoAdvance = false
+        box(BILLING_POSTAL).performTextReplacement(B)
+        advanceUntilHeard("postal $B")
+        recreate()
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+    }
+
+    /** As a host's `onCreate` does. One call site for both activities, so the form's position in the content is one. */
+    private fun showInActivity() {
+        val activity = rule.activity
+        rule.runOnUiThread { activity.setContent { Host() } }
+        rule.waitForIdle()
+    }
+
+    private fun recreate() {
+        val before = rule.activity
+        rule.activityRule.scenario.recreate()
+        val after = rule.activity
+        assertTrue("the activity was not recreated", before !== after)
+        showInActivity()
+    }
+
+    @Test
+    fun aFormGivenAnotherKeyInTheFrameAfterTheCallbackSubmitsOnce() {
+        changedInTheCallbacksFrame { formKey++ }
+
+        submit()
+        assertSentOnce(OLD)
+    }
+
+    @Test
+    fun aFormGivenAnotherKeyInTheFrameAfterTheCallbackIsStillHeld() {
+        whenPostalCodeChanged = { if (it == B) pricing.hold() }
+        changedInTheCallbacksFrame { formKey++ }
+
+        staysHeldUntilReleased()
+    }
+
+    @Test
+    fun aFlowReplacedInTheFrameAfterTheCallbackSubmitsOnce() {
+        changedInTheCallbacksFrame { payIn = flowOver(transport) }
+
+        fill()
+        submit()
+        assertSentOnce(OLD)
+    }
+
+    @Test
+    fun aFlowReplacedInTheFrameAfterTheCallbackIsStillHeld() {
+        whenPostalCodeChanged = { if (it == B) pricing.hold() }
+        changedInTheCallbacksFrame { payIn = flowOver(transport) }
+
+        fill()
+        staysHeldUntilReleased()
+    }
+
+    private fun changedInTheCallbacksFrame(change: () -> Unit) {
+        show()
+        fill()
+        rule.mainClock.autoAdvance = false
+        box(BILLING_POSTAL).performTextReplacement(B)
+        advanceUntilHeard("postal $B")
+        rule.runOnUiThread { change() }
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+    }
+
+    private fun staysHeldUntilReleased() {
+        pay().performScrollTo()
+        tap(pressAction())
+        assertNothingSent()
+        rule.runOnIdle { pricing.release(NEW) }
+        submit()
+        assertSentOnce(NEW)
+    }
+
+    @Test
+    fun aHoldAndAnEditOnOneFormLeaveAnotherFormsButtonAlone() {
+        otherOnScreen = true
+        show()
+        listOf(payIn, otherPayIn).forEach { flow ->
+            rule.runOnIdle {
+                flow.draft.enter(PayInField.AccountHolder, "Ada Lovelace")
+                flow.draft.enter(PayInField.RoutingNumber, TEST_ROUTING)
+                flow.draft.enter(PayInField.AccountNumber, TEST_ACCOUNT)
+                flow.draft.enter(PayInField.BillingPostalCode, A)
+            }
+        }
+        rule.runOnIdle { pricing.hold() }
+        tap(pressAction())
+        rule.runOnIdle { pricing.unhold() }
+        pay().performScrollTo()
+        val press = pressAction()
+        val pressOther = pressAction(pay(OTHER_PAY))
+
+        rule.mainClock.autoAdvance = false
+        rule.runOnUiThread { payIn.draft.enter(PayInField.BillingPostalCode, B) }
+        tap(press)
+        assertNothingSubmitted("on the edited form")
+        rule.runOnUiThread { pressOther() }
+        assertEquals(1, submitted())
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+
+        assertEquals(0, transport.count)
+        assertEquals(1, otherTransport.count)
+        submit()
+        assertEquals(1, transport.count)
+        assertEquals(1, otherTransport.count)
+    }
+
+    @Test
+    fun aSecondPaymentIsHeldAndSubmittedAsTheFirstWas() {
+        whenPostalCodeChanged = { if (it != null) pricing.hold() }
+        show()
+        repeat(2) { paid ->
+            fill()
+            tap(pressAction())
+            rule.waitForIdle()
+            assertEquals(paid, transport.count)
+            rule.runOnIdle { pricing.release(NEW) }
+            submit()
+            assertEquals(paid + 1, transport.count)
+        }
+
+        assertHeard("postal $A", "postal null", "completed", "postal $A", "postal null", "completed")
+        assertEquals(2, submitted())
     }
 
     @Test
@@ -560,7 +755,7 @@ class PayInFormHoldSubmitInstrumentedTest {
         assertPay("Pay", enabled = true, spinner = false)
 
         submit()
-        runBlocking { gated.arrived.await() }
+        runBlocking { withTimeout(ARRIVAL_MILLIS) { gated.arrived.await() } }
         assertPay("Paying…", enabled = false, spinner = true)
         rule.runOnIdle { pricing.hold() }
         assertPay("Paying…", enabled = false, spinner = true)
@@ -591,7 +786,7 @@ class PayInFormHoldSubmitInstrumentedTest {
         show()
         fill()
         submit()
-        runBlocking { gated.arrived.await() }
+        runBlocking { withTimeout(ARRIVAL_MILLIS) { gated.arrived.await() } }
 
         rule.runOnIdle {
             pricing.hold()
@@ -676,14 +871,22 @@ class PayInFormHoldSubmitInstrumentedTest {
     @Composable
     private fun Host() {
         MaterialTheme {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                val drawn = payIn.draft.typed[PayInField.BillingPostalCode]
-                DisposableEffect(drawn) {
-                    whenDrawn(drawn)
-                    onDispose {}
-                }
-                val quote = pricing.quote()
-                if (onScreen) {
+            if (inDialog) Dialog(onDismissRequest = {}) { Screen() } else Screen()
+        }
+    }
+
+    @Composable
+    private fun Screen() {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            val typed = payIn.draft.typed
+            val drawn = typed[PayInField.BillingPostalCode] ?: typed[PayInField.CardPostalCode]
+            DisposableEffect(drawn, configuration) {
+                whenDrawn(drawn)
+                onDispose {}
+            }
+            val quote = pricing.quote()
+            if (onScreen) {
+                key(formKey) {
                     PayabliPayInForm(
                         payIn = payIn,
                         operation = if (storesMethod) PayabliPayInOperation.StoreMethod() else capture(quote.amount),
@@ -696,6 +899,18 @@ class PayInFormHoldSubmitInstrumentedTest {
                         onPostalCodeChanged = onPostalCodeChanged,
                     )
                 }
+            }
+            if (otherOnScreen) {
+                PayabliPayInForm(
+                    payIn = otherPayIn,
+                    operation = capture(OLD),
+                    configuration = configuration,
+                    labels = PayInFormLabels(submitButton = OTHER_PAY),
+                    onCompleted = {},
+                    onFailed = {},
+                    onMethodChanged = {},
+                    onPostalCodeChanged = {},
+                )
             }
         }
     }
@@ -742,25 +957,30 @@ class PayInFormHoldSubmitInstrumentedTest {
         rule.waitForIdle()
     }
 
-    /** The submit button, whatever it reads. */
-    private fun pay(): SemanticsNodeInteraction =
-        rule.onNode(hasClickAction() and SUBMIT_WORDINGS.map { hasText(it) }.reduce(SemanticsMatcher::or))
+    /** The submit button of the form under test, whatever it reads, or the one reading [wordings]. */
+    private fun pay(vararg wordings: String = SUBMIT_WORDINGS): SemanticsNodeInteraction =
+        rule.onNode(hasClickAction() and wordings.map { hasText(it) }.reduce(SemanticsMatcher::or))
 
     /** The button's click action, which reaches the form's current handler whether or not the button is enabled. */
-    private fun pressAction(): () -> Unit {
-        val press = checkNotNull(pay().fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+    private fun pressAction(button: SemanticsNodeInteraction = pay()): () -> Unit {
+        val press = checkNotNull(button.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         return { press() }
     }
 
-    /** Touches the button and calls its click action, both with the test clock where it is: `performClick` moves it on. */
+    /** Touches the button, then calls its click action. */
     private fun tap(press: () -> Unit) {
+        touch()
+        rule.runOnUiThread { press() }
+    }
+
+    /** Touches the button with the test clock where it is: `performClick` moves it on. */
+    private fun touch() {
         val before = rule.mainClock.currentTime
-        pay().performTouchInput {
+        pay().assertIsDisplayed().performTouchInput {
             down(center)
             up()
         }
-        rule.runOnUiThread { press() }
-        if (!rule.mainClock.autoAdvance) assertEquals("the tap moved the clock", before, rule.mainClock.currentTime)
+        if (!rule.mainClock.autoAdvance) assertEquals("the touch moved the clock", before, rule.mainClock.currentTime)
     }
 
     private fun submit() {
@@ -812,10 +1032,12 @@ class PayInFormHoldSubmitInstrumentedTest {
         } else {
             assertEquals(state, config.getOrNull(SemanticsProperties.StateDescription))
         }
+        val drawnText = rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val buttonBounds = button.fetchSemanticsNode().boundsInRoot
+        assertEquals("room for a spinner beside $text", spinner, drawnText.center.x > buttonBounds.center.x + 1)
         rule
             .onAllNodes(hasProgressBarRangeInfo(ProgressBarRangeInfo.Indeterminate), useUnmergedTree = true)
-            .fetchSemanticsNodes()
-            .let { assertEquals("spinners on $text", if (spinner) 1 else 0, it.size) }
+            .assertCountEquals(if (spinner) 1 else 0)
     }
 
     private fun assertHeard(vararg lines: String) {
@@ -830,9 +1052,12 @@ class PayInFormHoldSubmitInstrumentedTest {
         const val B = "10001"
         const val OLD = "10.25"
         const val NEW = "12.75"
+        const val OTHER_PAY = "Pay the other"
         const val FRAMES = 4
+        const val ARRIVAL_MILLIS = 10_000L
         const val HOSTS_OWN = "the host's own"
-        val SUBMIT_WORDINGS = listOf("Pay", "Paying…", "Save", "Place order")
+        val SUBMIT_WORDINGS = arrayOf("Pay", "Paying…", "Save", "Place order")
+        val CARD_POSTAL = R.string.payabli_payin_field_card_postal_code
         val BILLING_POSTAL = R.string.payabli_payin_field_billing_postal_code
         val TOTAL_AMOUNT = Regex(""""totalAmount":\s*"?([0-9.]+)""")
     }
