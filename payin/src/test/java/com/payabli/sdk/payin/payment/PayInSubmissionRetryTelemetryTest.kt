@@ -515,7 +515,7 @@ class PayInSubmissionRetryTelemetryTest {
         assertNotEquals(paymentCorrelatorOf("a-minted-key"), paymentCorrelatorOf("a-minted-kez"))
     }
 
-    /** A known vector, so the digest, the bytes kept and the alphabet are each pinned. */
+    /** Known vectors, so the digest, the bytes kept and the alphabet are each pinned. */
     @Test
     fun `the correlator is the first sixteen bytes of the key's SHA-256`() {
         // SHA-256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
@@ -523,8 +523,8 @@ class PayInSubmissionRetryTelemetryTest {
         assertEquals("sD9wxoBu3KEEGFZArKUC6Q", paymentCorrelatorOf("3f2a1c4e-0b6d-4e8f-9a1b-2c3d4e5f6a7b"))
         // Standard base64 writes this digest `47DEQpj8HBSa+/TImW+5JA==`.
         assertEquals("47DEQpj8HBSa-_TImW-5JA", paymentCorrelatorOf(""))
-        // Hashed exactly as sent: an upper-case key gives a different value from its lower-case form.
         assertEquals("EeWU9IGVjBDjAV0L8ER6Ig", paymentCorrelatorOf("00000000-0000-4000-8000-000000000001"))
+        // Hashed exactly as sent: an upper-case key gives a different value from its lower-case form.
         assertEquals("vX_skCADic-QnADpau-7VQ", paymentCorrelatorOf("ABCDEFAB-0000-4000-8000-000000000001"))
         assertEquals("JOIrWuJZ5V3sbIoy8lYCQA", paymentCorrelatorOf("abcdefab-0000-4000-8000-000000000001"))
     }
