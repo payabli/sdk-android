@@ -116,12 +116,12 @@ internal fun PayInFormContent(
 
     // What the host changes in a call is drawn a frame later, so the call counts as drawn only after that frame. An
     // effect of its own counts it, because the effect making the call can be cancelled part way.
-    var postalCallsMade by remember { mutableIntStateOf(0) }
-    var postalCallsDrawn by remember { mutableIntStateOf(0) }
-    val made = postalCallsMade
+    var callsMade by remember { mutableIntStateOf(0) }
+    var callsDrawn by remember { mutableIntStateOf(0) }
+    val made = callsMade
     LaunchedEffect(made) {
         withFrameNanos { }
-        postalCallsDrawn = made
+        callsDrawn = made
     }
 
     /**
@@ -141,11 +141,21 @@ internal fun PayInFormContent(
         valid,
         postalCodeChanged?.let { changed ->
             { code ->
-                postalCallsMade++
+                callsMade++
                 changed(code)
             }
         },
     )
+
+    /**
+     * Gives the host the method, counting the call before it is made. Uncounted for a host that takes no postal code.
+     *
+     * @param method the method on screen.
+     */
+    fun tellMethod(method: PayInMethodType) {
+        if (postalCodeChanged != null) callsMade++
+        methodChanged(method)
+    }
 
     // State, so refreshing it recomposes. Read on every composition instead, an idle form across
     // the turn of a month kept the month it opened in: the button stayed enabled, the expired field
@@ -169,7 +179,7 @@ internal fun PayInFormContent(
         formMethod.told = method
         // The code as composed, never the draft as it stands: a tap since then has a method of its own to tell first.
         runBoth(
-            { if (previous != null && previous != method) methodChanged(method) },
+            { if (previous != null && previous != method) tellMethod(method) },
             { tellPostalCode(postalCodeField, filling, postalCode) },
         )
     }
@@ -200,17 +210,19 @@ internal fun PayInFormContent(
         draft.rejectedFields.keys.any { it in configuration.inputFieldsFor(chosen) }
 
     /**
-     * Whether the host has yet to answer the payer's postal code: it hasn't been given the code typed now, or what it
-     * changed when it was given one isn't drawn. Never for a host that takes no postal code.
+     * Whether the host has yet to answer the payer's method or postal code: it hasn't been given the ones on screen
+     * now, or what it changed when it was given one isn't drawn. Never for a host that takes no postal code.
      *
      * @param chosen the instrument on screen.
      * @return true when a tap now could submit an amount the host is about to replace; false otherwise.
      */
-    fun postalCodeUnanswered(chosen: PayInMethodType): Boolean {
+    fun hostHasYetToAnswer(chosen: PayInMethodType): Boolean {
         if (postalCodeChanged == null) return false
         val field = configuration.postalCodeFieldOf(chosen)
         val live = configuration.validPostalCode(field, typed)
-        return postalCallsMade != postalCallsDrawn || formPostalCode.hasYetToGive(field, draft.filling, live)
+        return callsMade != callsDrawn ||
+            formMethod.told != chosen ||
+            formPostalCode.hasYetToGive(field, draft.filling, live)
     }
 
     val savesMethod = submitText == PayInSubmitText.StoreMethod
@@ -306,7 +318,7 @@ internal fun PayInFormContent(
                 val readyToSend =
                     !justSubmitted &&
                         !holdsSubmit &&
-                        !postalCodeUnanswered(chosen) &&
+                        !hostHasYetToAnswer(chosen) &&
                         !anyRejectedFieldStands(chosen) &&
                         configuration.isComplete(typed, chosen, today)
                 if (readyToSend) {

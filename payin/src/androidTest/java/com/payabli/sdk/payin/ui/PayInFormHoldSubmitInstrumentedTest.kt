@@ -113,6 +113,8 @@ class PayInFormHoldSubmitInstrumentedTest {
         },
     )
 
+    private var whenMethodChanged: (PayInMethodType) -> Unit = {}
+
     /** Runs once a typed postal code or a configuration is drawn, and before the form's own effects. */
     private var whenDrawn: (String?) -> Unit = {}
 
@@ -127,6 +129,8 @@ class PayInFormHoldSubmitInstrumentedTest {
     private val otherTransport = FakePayInTransport.answering(APPROVED_TRANSACTION)
 
     private val otherPayIn = flowOver(otherTransport)
+
+    private lateinit var filledBankAccount: Pair<PayInPaymentFlow, PayInFormConfiguration>
 
     private var otherOnScreen by mutableStateOf(false)
 
@@ -181,9 +185,7 @@ class PayInFormHoldSubmitInstrumentedTest {
         configuration = cardOnly
 
         holdsFromTheEditToTheRelease(CARD_POSTAL) {
-            rule.runOnIdle {
-                cardForm(postalCode = A).values.forEach { (field, value) -> payIn.draft.enter(field, value) }
-            }
+            rule.runOnIdle { enterCard(payIn) }
             rule.waitForIdle()
             pay().performScrollTo()
         }
@@ -639,12 +641,7 @@ class PayInFormHoldSubmitInstrumentedTest {
         otherOnScreen = true
         show()
         rule.runOnIdle {
-            listOf(payIn, otherPayIn).forEach { flow ->
-                flow.draft.enter(PayInField.AccountHolder, "Ada Lovelace")
-                flow.draft.enter(PayInField.RoutingNumber, TEST_ROUTING)
-                flow.draft.enter(PayInField.AccountNumber, TEST_ACCOUNT)
-                flow.draft.enter(PayInField.BillingPostalCode, A)
-            }
+            listOf(payIn, otherPayIn).forEach(::enterBankAccount)
         }
         rule.waitForIdle()
         pay().performScrollTo()
@@ -734,6 +731,187 @@ class PayInFormHoldSubmitInstrumentedTest {
         fill()
         submit()
         assertSentOnce(OLD)
+    }
+
+    @Test
+    fun aHoldSetInTheMethodCallbackStopsEveryTapUntilItIsReleased() {
+        whenMethodChanged = { pricing.hold() }
+        val press = showCardBesideAFilledBankAccount()
+        var pressedWhenDrawn = 0
+        whenDrawn = {
+            if (pressedWhenDrawn == 0) {
+                assertEquals(listOf("postal $A", "postal $A"), heard)
+                press()
+                pressedWhenDrawn++
+            }
+        }
+
+        moveToTheFilledBankAccount()
+        assertEquals(1, pressedWhenDrawn)
+        assertNothingSubmitted("between the method being drawn and the callback")
+        pay().assertIsEnabled()
+        tap(press)
+        assertNothingSubmitted("after the callback, before the hold was drawn")
+
+        repeat(FRAMES) { frame ->
+            rule.mainClock.advanceTimeByFrame()
+            pay().assertIsNotEnabled()
+            tap(press)
+            assertNothingSubmitted("${frame + 1} frames after the callback")
+        }
+
+        rule.mainClock.autoAdvance = true
+        rule.runOnIdle { pricing.release(NEW) }
+        assertNothingSent()
+        submit()
+        assertSentOnce(NEW)
+        assertHeard("postal $A", "postal $A", "method BankAccount", "postal null", "completed")
+    }
+
+    @Test
+    fun aTapIsRefusedForOneFrameAfterTheMethodCallbackAndThenTaken() {
+        val press = showCardBesideAFilledBankAccount()
+
+        moveToTheFilledBankAccount()
+        tap(press)
+        assertNothingSubmitted("in the callback's frame")
+        rule.mainClock.advanceTimeByFrame()
+        tap(press)
+        assertNothingSubmitted("in the next frame")
+
+        rule.mainClock.advanceTimeByFrame()
+        touch()
+        assertEquals("the touch missed the button", 1, submitted())
+        rule.mainClock.autoAdvance = true
+
+        assertSentOnce(OLD)
+    }
+
+    @Test
+    fun aCancelledMethodCallbackHoldsATapForItsFrameAndLeavesPayWorking() {
+        whenMethodChanged = { throw CancellationException(HOSTS_OWN) }
+        val press = showCardBesideAFilledBankAccount()
+
+        moveToTheFilledBankAccount()
+        tap(press)
+        assertNothingSubmitted("in the callback's frame")
+        rule.mainClock.autoAdvance = true
+
+        submit()
+        assertSentOnce(OLD)
+    }
+
+    @Test
+    fun withoutAPostalCodeCallbackATapBeforeTheMethodCallbackIsTaken() {
+        onPostalCodeChanged = null
+        val press = showCardBesideAFilledBankAccount()
+        whenDrawn = {
+            if (submitted() == 0) {
+                assertEquals(emptyList<String>(), heard)
+                press()
+            }
+        }
+
+        moveToTheFilledBankAccount()
+        assertEquals(1, submitted())
+        rule.mainClock.autoAdvance = true
+
+        assertSentOnce(OLD)
+    }
+
+    @Test
+    fun aMethodCallbackMadeWithoutAPostalCodeCallbackHoldsNoTapOnceOneIsPassed() {
+        val callback = onPostalCodeChanged
+        onPostalCodeChanged = null
+        whenMethodChanged = { onPostalCodeChanged = callback }
+        val press = showCardBesideAFilledBankAccount()
+
+        moveToTheFilledBankAccount()
+        rule.mainClock.advanceTimeByFrame()
+        tap(press)
+        assertEquals(1, submitted())
+        rule.mainClock.autoAdvance = true
+
+        assertSentOnce(OLD)
+    }
+
+    @Test
+    fun aSwitchThereAndBackInOneFrameHoldsNoTap() {
+        configuration = both
+        show()
+        fill()
+        val press = pressAction()
+
+        rule.mainClock.autoAdvance = false
+        listOf(R.string.payabli_payin_method_card, R.string.payabli_payin_method_bank_account).forEach { method ->
+            rule.onNode(hasClickAction() and hasText(string(method))).performSemanticsAction(SemanticsActions.OnClick)
+        }
+        rule.runOnUiThread { enterBankAccount(payIn) }
+        tap(press)
+        assertEquals(1, submitted())
+        rule.mainClock.autoAdvance = true
+
+        assertSentOnce(OLD)
+        assertHeard("postal $A", "postal null", "completed")
+    }
+
+    @Test
+    fun aMethodMovedDuringASubmissionLeavesPayWorking() {
+        val gated = GatedPayInTransport.answering(APPROVED_TRANSACTION)
+        payIn = flowOver(gated)
+        show()
+        fill()
+        submit()
+        runBlocking { withTimeout(ARRIVAL_MILLIS) { gated.arrived.await() } }
+        rule.runOnIdle { configuration = cardOnly }
+        rule.waitForIdle()
+        gated.release()
+        rule.waitForIdle()
+
+        rule.runOnIdle { enterCard(payIn) }
+        rule.waitForIdle()
+        submit()
+        assertEquals(2, submitted())
+    }
+
+    /**
+     * Shows a card form with [A] typed, after another form filled a bank account with the same code on another flow.
+     *
+     * @return the card form's click action.
+     */
+    private fun showCardBesideAFilledBankAccount(): () -> Unit {
+        filledBankAccount = payIn to configuration
+        show()
+        fill()
+        rule.runOnIdle {
+            formKey++
+            payIn = otherPayIn
+            configuration = cardOnly
+        }
+        rule.runOnIdle { enterCard(payIn) }
+        rule.waitForIdle()
+        pay().performScrollTo()
+        return pressAction()
+    }
+
+    /** Hands the card form the filled bank account: every box is complete, and only the method is news. */
+    private fun moveToTheFilledBankAccount() {
+        rule.mainClock.autoAdvance = false
+        rule.runOnUiThread {
+            payIn = filledBankAccount.first
+            configuration = filledBankAccount.second
+        }
+        advanceUntilHeard("method BankAccount")
+    }
+
+    private fun enterCard(flow: PayInPaymentFlow) =
+        cardForm(postalCode = A).values.forEach { (field, value) -> flow.draft.enter(field, value) }
+
+    private fun enterBankAccount(flow: PayInPaymentFlow) {
+        flow.draft.enter(PayInField.AccountHolder, "Ada Lovelace")
+        flow.draft.enter(PayInField.RoutingNumber, TEST_ROUTING)
+        flow.draft.enter(PayInField.AccountNumber, TEST_ACCOUNT)
+        flow.draft.enter(PayInField.BillingPostalCode, A)
     }
 
     @Test
@@ -956,7 +1134,10 @@ class PayInFormHoldSubmitInstrumentedTest {
                         holdsSubmit = quote.held,
                         onCompleted = { heard += "completed" },
                         onFailed = { heard += "failed" },
-                        onMethodChanged = { heard += "method $it" },
+                        onMethodChanged = {
+                            heard += "method $it"
+                            whenMethodChanged(it)
+                        },
                         onPostalCodeChanged = onPostalCodeChanged,
                     )
                 }
