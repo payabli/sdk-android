@@ -53,6 +53,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -462,7 +463,7 @@ class PayInFormPostalCodeInstrumentedTest {
         type(BILLING_POSTAL, A)
         fillBank()
         submit()
-        runBlocking { transport.arrived.await() }
+        runBlocking { withTimeout(ARRIVAL_MILLIS) { transport.arrived.await() } }
         rule.runOnIdle { payIn = second }
         type(BILLING_POSTAL, B)
 
@@ -521,7 +522,7 @@ class PayInFormPostalCodeInstrumentedTest {
         type(BILLING_POSTAL, A)
         fillBank()
         submit()
-        runBlocking { transport.arrived.await() }
+        runBlocking { withTimeout(ARRIVAL_MILLIS) { transport.arrived.await() } }
         return transport
     }
 
@@ -589,6 +590,22 @@ class PayInFormPostalCodeInstrumentedTest {
 
         retype(CARD_POSTAL, B)
         assertHeard("postal $A", "postal $A", "postal $B")
+    }
+
+    @Test
+    fun aNewFormOpeningOnAMethodWithNoPostalCodeReportsNothing() {
+        show()
+        type(CARD_POSTAL, A)
+
+        rule.runOnIdle {
+            onScreen = false
+            configuration = bankWithoutBilling()
+            sheetOnScreen = true
+        }
+
+        rule.onNodeWithText(string(R.string.payabli_payin_field_routing_number)).assertExists()
+        rule.onNodeWithText(A).assertDoesNotExist()
+        assertHeard("postal $A")
     }
 
     @Test
@@ -823,6 +840,7 @@ class PayInFormPostalCodeInstrumentedTest {
     private companion object {
         const val A = "94107"
         const val B = "10001"
+        const val ARRIVAL_MILLIS = 10_000L
         const val HOSTS_OWN = "the host's own"
         val CARD_POSTAL = R.string.payabli_payin_field_card_postal_code
         val BILLING_POSTAL = R.string.payabli_payin_field_billing_postal_code
