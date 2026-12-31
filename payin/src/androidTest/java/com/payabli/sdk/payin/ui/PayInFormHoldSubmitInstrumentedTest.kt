@@ -794,6 +794,29 @@ class PayInFormHoldSubmitInstrumentedTest {
     }
 
     @Test
+    fun aMethodChangedBeforeAnyPostalCodeIsTheOnlyCallAHoldingHostHears() {
+        whenMethodChanged = { pricing.hold() }
+        configuration =
+            both.copy(
+                defaultMethod = PayInMethodType.Card,
+                bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)),
+            )
+        show()
+
+        tapMethod(R.string.payabli_payin_method_bank_account)
+        fillBank()
+        assertHeard("method BankAccount")
+        pay().assertIsNotEnabled()
+        tap(pressAction())
+        assertNothingSent()
+
+        rule.runOnIdle { pricing.release(NEW) }
+        submit()
+        assertSentOnce(NEW)
+        assertHeard("method BankAccount", "completed")
+    }
+
+    @Test
     fun aTapIsRefusedForOneFrameAfterTheMethodCallbackAndThenTaken() {
         val press = showCardBesideAFilledBankAccount()
 
