@@ -900,6 +900,14 @@ package com.payabli.sdk.core.telemetry {
     field public static final String SUCCEEDED = "succeeded";
   }
 
+  public static final class TelemetryProperties.PostalCallback {
+    property public static String ABSENT;
+    property public static String PROVIDED;
+    field public static final String ABSENT = "absent";
+    field public static final com.payabli.sdk.core.telemetry.TelemetryProperties.PostalCallback INSTANCE;
+    field public static final String PROVIDED = "provided";
+  }
+
   @RestrictTo(androidx.annotation.RestrictTo.Scope.LIBRARY_GROUP) public enum TelemetryProperty {
     method @InaccessibleFromKotlin public String getKey();
     property public String key;
@@ -915,6 +923,7 @@ package com.payabli.sdk.core.telemetry {
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty HTTP_STATUS;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty ORIGIN;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty OUTCOME;
+    enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty POSTAL_CALLBACK;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty REASON;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty STATE;
     enum_constant public static final com.payabli.sdk.core.telemetry.TelemetryProperty STEP;

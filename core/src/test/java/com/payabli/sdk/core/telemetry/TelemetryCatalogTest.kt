@@ -348,6 +348,16 @@ class TelemetryCatalogTest {
         )
     }
 
+    /** Whether a host passed the callback is a fact about the form shown, and no other event carries it. */
+    @Test
+    fun onlyThePresentedFormSaysWhetherThePostalCodeCallbackWasPassed() {
+        assertEquals(setOf("step", "postal_callback"), TelemetryCatalog.allowedKeys(TelemetryEvents.FORM_PRESENTED))
+        assertEquals(
+            listOf(TelemetryEvents.FORM_PRESENTED),
+            TelemetryCatalog.events.filter { "postal_callback" in TelemetryCatalog.allowedKeys(it) },
+        )
+    }
+
     /** The eviction count is declared for the overflow event, and for no other. */
     @Test
     fun droppedIsCarriedByTheOverflowEventOnly() {

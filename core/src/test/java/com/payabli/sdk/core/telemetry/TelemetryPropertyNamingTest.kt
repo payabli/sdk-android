@@ -93,6 +93,7 @@ class TelemetryPropertyNamingTest {
                 "dropped",
                 "capture",
                 "http_status",
+                "postal_callback",
             ),
             declaredKeys(),
         )

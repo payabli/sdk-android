@@ -1,9 +1,12 @@
 package com.payabli.sdk.payin.form
 
+import androidx.compose.runtime.snapshots.Snapshot
 import com.payabli.sdk.core.model.PayabliErrorCategory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -206,6 +209,97 @@ class PayInFormDraftTest {
         draft.clearAfter(succeeded = true)
 
         assertEquals("kept after a success", emptyMap<PayInField, String>(), draft.typed)
+    }
+
+    @Test
+    fun eachTimeTheFormEmptiesItselfItStartsAnotherFilling() {
+        val emptied =
+            mapOf<String, (PayInFormDraft) -> Unit>(
+                "a success" to { it.clearAfter(succeeded = true) },
+                "clear" to { it.clear() },
+                "clearEntries" to { it.clearEntries() },
+            )
+
+        emptied.forEach { (name, empty) ->
+            val draft = PayInFormDraft()
+            draft.seed(configuration, method)
+            val before = draft.filling
+
+            empty(draft)
+
+            assertNotSame(name, before, draft.filling)
+        }
+    }
+
+    @Test
+    fun whatThePayerDoesAndARefusalKeepTheFilling() {
+        draft.seed(configuration, method)
+        val before = draft.filling
+
+        draft.enter(PayInField.CardPostalCode, "94107")
+        draft.enter(PayInField.CardPostalCode, "")
+        draft.clearAfter(succeeded = false)
+        draft.switchTo(PayInMethodType.BankAccount, configuration, method)
+        draft.seed(configuration.copy(defaultMethod = PayInMethodType.BankAccount), method)
+
+        assertSame(before, draft.filling)
+    }
+
+    @Test
+    fun droppingThePostalCodeAFormGaveStartsAnotherFillingAndKeepingItDoesNot() {
+        val billing = listOf(PayInField.BillingPostalCode)
+        val form =
+            PayInFormConfiguration(
+                cardSections = listOf(PayInFormSection(fields = CARD_INSTRUMENT_FIELDS + billing)),
+                bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS + billing)),
+            )
+        val withoutBilling = form.copy(cardSections = listOf(PayInFormSection(fields = CARD_INSTRUMENT_FIELDS)))
+        val drops =
+            mapOf<String, () -> Unit>(
+                "a switch" to { draft.switchTo(PayInMethodType.BankAccount, form, method) },
+                "a configuration" to { draft.seed(withoutBilling, method) },
+            )
+        draft.seed(form, method)
+
+        drops.forEach { (name, drop) ->
+            val field = if (name == "a switch") PayInField.CardPostalCode else PayInField.BillingPostalCode
+            draft.switchTo(PayInMethodType.Card, form, method)
+            draft.enter(field, "94107")
+            PayInFormPostalCode().tell(field, draft.filling, "94107") {}
+            val before = draft.filling
+            draft.seed(form, method)
+            draft.enter(PayInField.CardNumber, "4111111111111111")
+            assertSame(name, before, draft.filling)
+
+            drop()
+
+            assertNull(name, draft.typed[field])
+            assertNotSame(name, before, draft.filling)
+        }
+    }
+
+    @Test
+    fun theValuesAreGoneBeforeTheNextFillingStarts() {
+        // A reader between the two writes takes a value still held under the new filling for one typed since.
+        listOf<(PayInFormDraft) -> Unit>({ it.clearAfter(succeeded = true) }, { it.clearEntries() }).forEach { empty ->
+            val draft = PayInFormDraft()
+            draft.enter(PayInField.CardPostalCode, "94107")
+            val before = draft.filling
+            val heldUnderTheNext = mutableListOf<Int>()
+
+            val observer =
+                Snapshot.registerGlobalWriteObserver {
+                    if (draft.filling !== before) heldUnderTheNext += draft.typed.size
+                }
+            try {
+                empty(draft)
+            } finally {
+                observer.dispose()
+            }
+
+            assertTrue("no write was seen under the next filling", heldUnderTheNext.isNotEmpty())
+            assertEquals(listOf(0), heldUnderTheNext.distinct())
+        }
     }
 
     @Test

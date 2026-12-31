@@ -88,7 +88,7 @@ digits. A billing ZIP the payer types replaces the `billingZip` in your `PayInCu
 #### Reprice on the postal code
 
 If your fee depends on the payer's postal code, pass `onPostalCodeChanged`. It's optional; leave it out when you don't
-need it. This version accepts the callback and never calls it.
+need it.
 
 ```kotlin
 onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a String, or null; don't log it
@@ -102,8 +102,15 @@ onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a Stri
   that has none yet, your configuration removed the field, or the form emptied itself. After a success, `null` arrives
   before `onCompleted`. The payer editing or erasing the postal code doesn't send `null`.
 - Pass the callback from the start. One passed later hears the next change only, not a postal code already typed.
+- Keep the last postal code while the form stays at the same place in your app. It isn't sent again after a rotation or
+  when the form returns there. When you open a form for the same `payIn` somewhere else, start again from the amount
+  without a postal code: that form gives a code already typed once more, but no `null` when it opens on a method that
+  has none.
 - When the method and the postal code change together, `onMethodChanged` is called first.
 - The postal code is the payer's personal data. Don't log it.
+
+Pay stays enabled while your app works out a new amount, and a tap submits the amount the form has at that moment. Have
+the fee ready to look up, so the new amount doesn't wait on the network.
 
 ### Call the API from your own UI
 

@@ -1,6 +1,7 @@
 package com.payabli.sdk.payin.telemetry
 
 import com.payabli.sdk.core.telemetry.TelemetryEvents
+import com.payabli.sdk.core.telemetry.TelemetryProperties.PostalCallback
 import com.payabli.sdk.core.telemetry.TelemetryProperty
 import com.payabli.sdk.core.telemetry.TelemetryRecorders
 import com.payabli.sdk.core.telemetry.TelemetrySessionContext
@@ -24,10 +25,18 @@ internal class PayInFormReports(
      * The form appeared. [step] is the operation it was drawn for.
      *
      * @param step the step the form was drawn for.
+     * @param postalCallbackProvided whether the host passed a postal code callback; no code is reported.
      */
-    fun presented(step: String) {
+    fun presented(
+        step: String,
+        postalCallbackProvided: Boolean,
+    ) {
         record(TelemetryEvents.FORM_PRESENTED) {
-            mapOf(TelemetryProperty.STEP.key to step)
+            mapOf(
+                TelemetryProperty.STEP.key to step,
+                TelemetryProperty.POSTAL_CALLBACK.key to
+                    if (postalCallbackProvided) PostalCallback.PROVIDED else PostalCallback.ABSENT,
+            )
         }
     }
 

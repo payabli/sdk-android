@@ -62,7 +62,8 @@ public object TelemetryCatalog {
      */
     private val ALLOWED: Map<String, Set<String>> =
         mapOf(
-            TelemetryEvents.FORM_PRESENTED to setOf(TelemetryProperty.STEP.key),
+            TelemetryEvents.FORM_PRESENTED to
+                setOf(TelemetryProperty.STEP.key, TelemetryProperty.POSTAL_CALLBACK.key),
             TelemetryEvents.FORM_SUBMITTED to setOf(TelemetryProperty.STEP.key),
             // No attempt: nothing counts one.
             TelemetryEvents.FORM_VALIDATION_ERROR to
