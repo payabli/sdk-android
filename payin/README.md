@@ -113,7 +113,7 @@ onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a Stri
 
 Pass `holdsSubmit = true` to keep Pay off while your app works out a new amount, so a tap can't submit the old one. The
 button keeps its text and shows a spinner, and the rest of the form stays usable. A tap on it is dropped, not kept for
-later. Start the hold before `onPostalCodeChanged` returns:
+later. Start the hold before `onPostalCodeChanged` returns. The fee in this example depends on the postal code only:
 
 ```kotlin
 data class Price(val total: BigDecimal, val isHeld: Boolean = false)
@@ -163,10 +163,12 @@ PayabliPayInForm(
 - Change the state you read `holdsSubmit` from on the main thread, before the callback returns. The form takes no tap
   between the payer's change and that hold. A hold you start later, after a suspending call or from another thread, or
   one that reaches the form through a background dispatcher, can come after a tap that submits the old amount.
-- If your fee depends on the method, start the hold in `onMethodChanged`. It's covered the same way as long as you also
-  pass `onPostalCodeChanged`.
-- Release every hold you start, also when the lookup fails and when the postal code is `null`. The form never releases
-  one, so Pay stays off until you do. Catch every exception your lookup can throw.
+- If your fee depends on the method too, start the hold in `onMethodChanged` and work out one amount from both. It's
+  covered the same way as long as you also pass `onPostalCodeChanged`. When the new method has no postal code yet,
+  `null` follows `onMethodChanged` at once. Don't release on that `null`: release when the amount for the method is
+  ready.
+- Release every hold you start, also when the lookup fails and when the postal code is `null` and you have nothing else
+  to work out. The form never releases one, so Pay stays off until you do. Catch every exception your lookup can throw.
 - Pass the new `operation` and `holdsSubmit = false` together. If you keep them in two places, change the `operation`
   first.
 - While Pay is held, the summary shows the amounts in the `operation` the form has.

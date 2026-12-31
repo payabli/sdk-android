@@ -68,7 +68,9 @@ import kotlinx.coroutines.flow.first
  * a quantity: it stops taps only once it is drawn.
  *
  * To release, pass the new [operation] and false together, or the [operation] first. The form never releases a hold:
- * release it when the new amount can't be worked out and when the postal code is null, or the payer can't submit.
+ * release it when the new amount can't be worked out, and when the postal code is null and nothing else is being
+ * worked out, or the payer can't submit. When the new method has no postal code yet, null follows [onMethodChanged] at
+ * once: a host pricing by the method keeps its hold on that null until the amount for the method is ready.
  *
  * **It looks like the app it is in.** With no [style] it takes its colors, type and shapes from the host's
  * `MaterialTheme`, so light, dark and dynamic color arrive with nothing passed. Use
