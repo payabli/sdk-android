@@ -1,7 +1,9 @@
 package com.payabli.sdk.payin.form
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** What the host is given for each reading of the form, against what it was last given. */
@@ -406,6 +408,67 @@ class PayInFormPostalCodeTest {
         assertNull(form.validPostalCode(CARD, typed))
         assertNull(form.validPostalCode(null, typed))
         assertEquals(B, form.validPostalCode(BANK, typed))
+    }
+
+    @Test
+    fun aCodeIsYetToBeGivenOnlyWhileItDiffersFromTheLastOneGiven() {
+        assertTrue(postalCode.hasYetToGive(CARD, filling, A))
+        assertFalse(postalCode.hasYetToGive(CARD, filling, null))
+
+        tell(CARD, filling, A)
+        assertFalse(postalCode.hasYetToGive(CARD, filling, A))
+        assertTrue(postalCode.hasYetToGive(CARD, filling, B))
+    }
+
+    @Test
+    fun nullIsYetToBeGivenOnlyOnceTheFieldOrTheFillingOfTheCodeGivenWent() {
+        assertFalse(postalCode.hasYetToGive(null, refilled, null))
+
+        tell(CARD, filling, A)
+        assertFalse(postalCode.hasYetToGive(CARD, filling, null))
+        assertTrue(postalCode.hasYetToGive(null, filling, null))
+        assertTrue(postalCode.hasYetToGive(BANK, filling, null))
+        assertTrue(postalCode.hasYetToGive(CARD, refilled, null))
+    }
+
+    @Test
+    fun whatIsGivenOnlyBecauseOfDoubtIsNotYetToBeGiven() {
+        tell(CARD, filling, A)
+        postalCode.takenOver()
+
+        assertFalse(postalCode.hasYetToGive(CARD, filling, A))
+        assertFalse(postalCode.hasYetToGive(CARD, filling, null))
+        tell(CARD, filling, null)
+        assertHeard(A, null)
+    }
+
+    @Test
+    fun nothingIsYetToBeGivenOnceTheSameReadingWasTold() {
+        val readings =
+            listOf(CARD, BANK, null).flatMap { field ->
+                listOf(filling, refilled).flatMap { filling ->
+                    listOf(A, B, null).filter { it == null || field != null }.map { Triple(field, filling, it) }
+                }
+            }
+        var pending = 0
+
+        readings.forEach { first ->
+            readings.forEach { second ->
+                readings.forEach { third ->
+                    listOf(false, true).forEach { takenOver ->
+                        val fresh = PayInFormPostalCode()
+                        listOf(first, second, third).forEach { (field, filling, valid) ->
+                            if (takenOver) fresh.takenOver()
+                            if (fresh.hasYetToGive(field, filling, valid)) pending++
+                            fresh.tell(field, filling, valid, null)
+                            assertFalse("$field $valid", fresh.hasYetToGive(field, filling, valid))
+                        }
+                    }
+                }
+            }
+        }
+
+        assertTrue("no reading was ever pending", pending > 0)
     }
 
     private fun form(

@@ -45,6 +45,11 @@ class PayInSubmitTextTest {
         assertEquals("Saving…", declared("payabli_payin_busy_store_method"))
     }
 
+    @Test
+    fun `a held button says it is in progress`() {
+        assertEquals("In progress", declared("payabli_payin_submit_held"))
+    }
+
     private fun declared(name: String): String? =
         Regex("""<string name="$name">([^<]*)</string>""").find(strings)?.groupValues?.get(1)
 }

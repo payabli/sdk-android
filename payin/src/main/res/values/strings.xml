@@ -54,6 +54,8 @@
     <string name="payabli_payin_busy_authorize">Authorizing…</string>
     <string name="payabli_payin_submit_store_method">Save</string>
     <string name="payabli_payin_busy_store_method">Saving…</string>
+    <!-- What a screen reader adds to the submit button while the app holds it. The button draws no new text. -->
+    <string name="payabli_payin_submit_held">In progress</string>
     <string name="payabli_payin_expiry_choose">Choose an expiry</string>
     <string name="payabli_payin_expiry_month">Month</string>
     <string name="payabli_payin_expiry_year">Year</string>

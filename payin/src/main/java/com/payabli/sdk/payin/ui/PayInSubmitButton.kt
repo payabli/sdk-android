@@ -15,6 +15,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import com.payabli.sdk.payin.R
@@ -29,6 +33,7 @@ import com.payabli.sdk.payin.payment.PayabliPayInOperation
  * @param busyText what it reads while a submission runs.
  * @param enabled whether the payer may tap it.
  * @param isSubmitting whether a submission is running.
+ * @param isHeld whether the host holds the button: [text], a spinner and "in progress", unless a submission runs.
  * @param style the form's style.
  * @param onClick what a tap does.
  */
@@ -38,9 +43,11 @@ internal fun PayInSubmitButton(
     busyText: String,
     enabled: Boolean,
     isSubmitting: Boolean,
+    isHeld: Boolean,
     style: PayInFormStyle,
     onClick: () -> Unit,
 ) {
+    val heldState = stringResource(R.string.payabli_payin_submit_held).takeIf { isHeld && !isSubmitting }
     // No shape here. Material gives a Button the host's button shape, and passing the field shape
     // made this one unlike every other button in the app, and made fieldShape move two things.
     Button(
@@ -49,13 +56,14 @@ internal fun PayInSubmitButton(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = MINIMUM_TOUCH_TARGET),
+                .heightIn(min = MINIMUM_TOUCH_TARGET)
+                .semantics { heldState?.let { stateDescription = it } },
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(style.spacing.header),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (isSubmitting) {
+            if (isSubmitting || isHeld) {
                 // Sized from the type beside it, so it grows with the host's typography and with the
                 // font scale. A fixed size here is one an integrator cannot reach.
                 //
@@ -68,8 +76,10 @@ internal fun PayInSubmitButton(
                     } else {
                         MINIMUM_TOUCH_TARGET / 3
                     }
+                // The spinner is a stop of its own for a screen reader, and a held button already says that.
+                val spoken = if (heldState == null) Modifier else Modifier.clearAndSetSemantics { }
                 CircularProgressIndicator(
-                    modifier = Modifier.size(diameter),
+                    modifier = spoken.size(diameter),
                     strokeWidth = diameter * SPINNER_STROKE_FRACTION,
                     color = LocalContentColor.current,
                 )
