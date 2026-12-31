@@ -102,8 +102,10 @@ onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a Stri
   that has none yet, your configuration removed the field, or the form emptied itself. After a success, `null` arrives
   before `onCompleted`. The payer editing or erasing the postal code doesn't send `null`.
 - Pass the callback from the start. One passed later hears the next change only, not a postal code already typed.
-- Keep the last postal code for as long as you keep `payIn`. It isn't sent again after a rotation or when the form
-  returns to the screen.
+- Keep the last postal code while the form stays at the same place in your app. It isn't sent again after a rotation or
+  when the form returns there. When you open a form for the same `payIn` somewhere else, start again from the amount
+  without a postal code: that form gives a code already typed once more, but no `null` when it opens on a method that
+  has none.
 - When the method and the postal code change together, `onMethodChanged` is called first.
 - The postal code is the payer's personal data. Don't log it.
 
