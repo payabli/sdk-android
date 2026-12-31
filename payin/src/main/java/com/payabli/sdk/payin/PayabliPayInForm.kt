@@ -69,8 +69,9 @@ import kotlinx.coroutines.flow.first
  *
  * To release, pass the new [operation] and false together, or the [operation] first. The form never releases a hold:
  * release it when the new amount can't be worked out, and when the postal code is null and nothing else is being
- * worked out, or the payer can't submit. When the new method has no postal code yet, null follows [onMethodChanged] at
- * once: a host pricing by the method keeps its hold on that null until the amount for the method is ready.
+ * worked out, or the payer can't submit. A host pricing by the method starts its hold and its lookup in
+ * [onMethodChanged], which can be the only call: null follows it only when a code given earlier no longer stands. Such
+ * a host keeps its hold on that null until the amount for the method is ready.
  *
  * **It looks like the app it is in.** With no [style] it takes its colors, type and shapes from the host's
  * `MaterialTheme`, so light, dark and dynamic color arrive with nothing passed. Use

@@ -163,10 +163,10 @@ PayabliPayInForm(
 - Change the state you read `holdsSubmit` from on the main thread, before the callback returns. The form takes no tap
   between the payer's change and that hold. A hold you start later, after a suspending call or from another thread, or
   one that reaches the form through a background dispatcher, can come after a tap that submits the old amount.
-- If your fee depends on the method too, start the hold in `onMethodChanged` and work out one amount from both. It's
-  covered the same way as long as you also pass `onPostalCodeChanged`. When the new method has no postal code yet,
-  `null` follows `onMethodChanged` at once. Don't release on that `null`: release when the amount for the method is
-  ready.
+- If your fee depends on the method too, start both the hold and the lookup in `onMethodChanged`, and work out one
+  amount from both. It's covered the same way as long as you also pass `onPostalCodeChanged`. Don't wait for a postal
+  code call to start the lookup: `onMethodChanged` can be the only call. `null` follows it only when a postal code you
+  got earlier no longer stands. Don't release on that `null`: release when the amount for the method is ready.
 - Release every hold you start, also when the lookup fails and when the postal code is `null` and you have nothing else
   to work out. The form never releases one, so Pay stays off until you do. Catch every exception your lookup can throw.
 - Pass the new `operation` and `holdsSubmit = false` together. If you keep them in two places, change the `operation`
