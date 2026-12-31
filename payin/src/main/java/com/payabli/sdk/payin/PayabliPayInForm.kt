@@ -97,6 +97,7 @@ import kotlinx.coroutines.flow.first
  * @param modifier the layout modifier.
  * @param labels wording decided at runtime; anything left out or blank comes from string resources.
  * @param style null takes `LocalPayInFormStyle`, then the host's theme.
+ * @param holdsSubmit true asks the form to keep its submit button off while the host works out a new amount; false, the default, leaves the button to the form. Nothing reads it yet.
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete, with the typed cause; where the outcome is unknown the cause is `Unsettled` and the operation may have been carried out.
  * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change; no value the payer typed is passed.
@@ -110,6 +111,7 @@ public fun PayabliPayInForm(
     modifier: Modifier = Modifier,
     labels: PayInFormLabels = PayInFormLabels(),
     style: PayInFormStyle? = null,
+    holdsSubmit: Boolean = false,
     onCompleted: (PayInFormSuccess) -> Unit,
     onFailed: (PayabliException) -> Unit,
     onMethodChanged: (PayInMethodType) -> Unit,
