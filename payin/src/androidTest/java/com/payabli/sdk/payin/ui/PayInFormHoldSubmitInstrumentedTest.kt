@@ -769,6 +769,31 @@ class PayInFormHoldSubmitInstrumentedTest {
     }
 
     @Test
+    fun aHoldSetInTheMethodCallbackOutlastsTheNullThatFollowsIt() {
+        whenMethodChanged = { pricing.hold() }
+        configuration =
+            both.copy(
+                defaultMethod = PayInMethodType.Card,
+                bankSections = listOf(PayInFormSection(fields = BANK_INSTRUMENT_FIELDS)),
+            )
+        show()
+        rule.runOnIdle { enterCard(payIn) }
+        assertHeard("postal $A")
+
+        tapMethod(R.string.payabli_payin_method_bank_account)
+        assertHeard("postal $A", "method BankAccount", "postal null")
+        fillBank()
+        pay().assertIsNotEnabled()
+        tap(pressAction())
+        assertNothingSent()
+
+        rule.runOnIdle { pricing.release(NEW) }
+        submit()
+        assertSentOnce(NEW)
+        assertHeard("postal $A", "method BankAccount", "postal null", "completed")
+    }
+
+    @Test
     fun aTapIsRefusedForOneFrameAfterTheMethodCallbackAndThenTaken() {
         val press = showCardBesideAFilledBankAccount()
 
