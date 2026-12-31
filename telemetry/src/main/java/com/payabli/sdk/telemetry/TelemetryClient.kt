@@ -95,6 +95,14 @@ internal class TelemetryClient(
         enqueue(event, properties, context)
     }
 
+    override fun recordForPayment(
+        event: String,
+        properties: Map<String, String>,
+        paymentCorrelator: String?,
+    ) {
+        enqueue(event, properties, context.forPayment(paymentCorrelator))
+    }
+
     private fun enqueue(
         event: String,
         properties: Map<String, String>,
@@ -106,10 +114,13 @@ internal class TelemetryClient(
             return
         }
 
+        // Gated with the properties, so a correlator an event may not carry is never queued.
+        val gated = session.forPayment(TelemetryCatalog.paymentCorrelator(event, session.paymentCorrelator))
+
         // A reporting thread can read this client from the registry and be descheduled before it gets here,
         // and a replacement in that window stops this one first. The queue refuses under the same lock it
         // appends with, so the answer cannot be overtaken by the drain that follows.
-        val offered = queue.offer(QueuedTelemetryEvent(event, scrubbed, now(), session))
+        val offered = queue.offer(QueuedTelemetryEvent(event, scrubbed, now(), gated))
         if (offered == null) {
             logger.debug(
                 LogField.safe("event", "telemetry_event_after_stop"),

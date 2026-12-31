@@ -36,6 +36,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -400,7 +401,13 @@ class PayInSubmissionTelemetryTest {
 
             submission.submit(TEST_ENTRY_POINT, captureOf(), cardForm())
 
-            assertEquals(listOf(session), seen)
+            // The session's own context, grouped under the payment's key.
+            val reported = seen.single()
+            assertEquals(session.sessionId, reported.sessionId)
+            assertEquals(session.entryPoint, reported.entryPoint)
+            assertEquals(session.environment, reported.environment)
+            assertSame(session.device, reported.device)
+            assertEquals(paymentCorrelatorOf("a-minted-key"), reported.paymentCorrelator)
         }
 
     /**
@@ -576,7 +583,12 @@ class PayInSubmissionTelemetryTest {
 
             val reported = recorded.single().second
             assertEquals(
-                setOf(TelemetryProperty.OUTCOME.key, TelemetryProperty.ORIGIN.key, TelemetryProperty.DURATION_MS.key),
+                setOf(
+                    TelemetryProperty.OUTCOME.key,
+                    TelemetryProperty.ORIGIN.key,
+                    TelemetryProperty.DURATION_MS.key,
+                    TelemetryProperty.ATTEMPT.key,
+                ),
                 reported.keys,
             )
         }

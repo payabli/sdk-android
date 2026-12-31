@@ -257,6 +257,37 @@ class TelemetryClientTest {
             }
         }
 
+    /** The overflow event is built from the client's own context, and a correlator on it never reaches the wire. */
+    @Test
+    fun theOverflowEventCarriesNoCorrelatorFromTheClientsContext() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+            val grouped = context.forPayment(CORRELATOR)
+            val client =
+                TelemetryClient(
+                    context = grouped,
+                    queue = TelemetryQueue(capacity = 2),
+                    uploader = TelemetryUploader(transport, grouped, logger),
+                    scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+                    flushInterval = FLUSH_INTERVAL,
+                    batchSize = 1_000,
+                    maxEventsPerRequest = 1_000,
+                    logger = logger,
+                    now = { FIXED_NOW },
+                )
+            try {
+                repeat(5) { record(client) }
+
+                client.flush()
+
+                val body = transport.bodyAsText()
+                assertEquals("the count did not arrive: $body", listOf("3"), overflowCounts(body))
+                assertFalse(body, body.contains("idempotencyKeyHash"))
+            } finally {
+                client.stop()
+            }
+        }
+
     /** And a batch that lost nothing says nothing, rather than sending a zero on every request. */
     @Test
     fun noEvictionsSendNoOverflowEvent() =
@@ -350,6 +381,137 @@ class TelemetryClientTest {
                     "the sending channel stamped its own session: ${transport.bodyAsText()}",
                     transport.bodyAsText().contains(""""sessionId":"the-retired-session""""),
                 )
+            }
+        }
+
+    /** A capture's correlator in the shape of one reaches the wire. */
+    @Test
+    fun aCapturesCorrelatorIsSent() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+
+            withClient(transport, batchSize = 1) { client ->
+                recordCapture(client, context.forPayment(CORRELATOR))
+
+                val body = transport.bodyAsText()
+                assertTrue(body, body.contains(""""idempotencyKeyHash":"$CORRELATOR""""))
+            }
+        }
+
+    /** With no session named, the correlator is sent under this client's own, and gated the same way. */
+    @Test
+    fun aCorrelatorRecordedUnderTheOwnSessionIsGated() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+
+            withClient(transport, batchSize = 1) { client ->
+                client.recordForPayment(
+                    TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                    mapOf(TelemetryProperty.OUTCOME.key to TelemetryProperties.Outcome.APPROVED),
+                    CORRELATOR,
+                )
+                client.recordForPayment(
+                    TelemetryEvents.AUTH_TOKEN_ACQUIRED,
+                    mapOf(TelemetryProperty.DURATION_MS.key to "12"),
+                    CORRELATOR,
+                )
+
+                val bodies = transport.bodiesAsText()
+                assertEquals(2, bodies.size)
+                assertTrue(bodies[0], bodies[0].contains(""""idempotencyKeyHash":"$CORRELATOR""""))
+                assertTrue(bodies[0], bodies[0].contains(""""sessionId":"${context.sessionId}""""))
+                assertFalse(bodies[1], bodies[1].contains(CORRELATOR))
+            }
+        }
+
+    /** A value of any other shape, such as a raw key, is dropped before the event is queued. */
+    @Test
+    fun aCorrelatorNotInTheShapeOfOneIsNotSent() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+            val rawKey = "3f2a1c4e-0b6d-4e8f-9a1b-2c3d4e5f6a7b"
+
+            withClient(transport, batchSize = 1) { client ->
+                listOf(rawKey, "${CORRELATOR}A", CORRELATOR.dropLast(1), CORRELATOR.dropLast(1) + "=")
+                    .forEach { recordCapture(client, context.forPayment(it)) }
+
+                val bodies = transport.bodiesAsText()
+                assertEquals(4, bodies.size)
+                bodies.forEach { body ->
+                    assertFalse(body, body.contains("idempotencyKeyHash"))
+                    assertFalse(body, body.contains(rawKey))
+                }
+            }
+        }
+
+    /** A valid correlator on an event that may not carry one is dropped, whichever route recorded it. */
+    @Test
+    fun aCorrelatorOnAnEventOfNoPaymentIsNotSent() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val transport = FakeTransport()
+
+            withClient(transport, batchSize = 1) { client ->
+                client.record(
+                    TelemetryEvents.AUTH_TOKEN_ACQUIRED,
+                    mapOf(TelemetryProperty.DURATION_MS.key to "12"),
+                    context.forPayment(CORRELATOR),
+                )
+                client.record(
+                    TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED,
+                    mapOf(TelemetryProperty.OUTCOME.key to TelemetryProperties.Outcome.APPROVED),
+                    context.forPayment(CORRELATOR),
+                )
+
+                val bodies = transport.bodiesAsText()
+                assertEquals(2, bodies.size)
+                bodies.forEach { assertFalse(it, it.contains(CORRELATOR)) }
+            }
+        }
+
+    /** A correlator an event may not carry is dropped before the event is queued, not only on the wire. */
+    @Test
+    fun aCorrelatorAnEventMayNotCarryIsNeverQueued() =
+        runTest(timeout = TEST_TIMEOUT) {
+            val queue = TelemetryQueue(capacity = 100)
+            val client =
+                TelemetryClient(
+                    context = context,
+                    queue = queue,
+                    uploader = TelemetryUploader(FakeTransport(), context, logger),
+                    scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)),
+                    flushInterval = FLUSH_INTERVAL,
+                    batchSize = 1_000,
+                    maxEventsPerRequest = 1_000,
+                    logger = logger,
+                    now = { FIXED_NOW },
+                )
+            try {
+                val rawKey = "3f2a1c4e-0b6d-4e8f-9a1b-2c3d4e5f6a7b"
+                recordCapture(client, context.forPayment(CORRELATOR))
+                recordCapture(client, context.forPayment(rawKey))
+                client.record(
+                    TelemetryEvents.AUTH_TOKEN_ACQUIRED,
+                    mapOf(TelemetryProperty.DURATION_MS.key to "12"),
+                    context.forPayment(CORRELATOR),
+                )
+                client.recordForPayment(
+                    TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED,
+                    mapOf(TelemetryProperty.OUTCOME.key to TelemetryProperties.Outcome.APPROVED),
+                    CORRELATOR,
+                )
+
+                val queued = queue.drain(100).map { it.name to it.session.paymentCorrelator }
+                assertEquals(
+                    listOf(
+                        TelemetryEvents.PAYIN_CAPTURE_COMPLETED to CORRELATOR,
+                        TelemetryEvents.PAYIN_CAPTURE_COMPLETED to null,
+                        TelemetryEvents.AUTH_TOKEN_ACQUIRED to null,
+                        TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED to null,
+                    ),
+                    queued,
+                )
+            } finally {
+                client.stop()
             }
         }
 
@@ -891,6 +1053,17 @@ class TelemetryClientTest {
         now = { FIXED_NOW },
     )
 
+    private fun recordCapture(
+        client: TelemetryClient,
+        session: TelemetrySessionContext,
+    ) {
+        client.record(
+            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+            mapOf(TelemetryProperty.OUTCOME.key to TelemetryProperties.Outcome.APPROVED),
+            session,
+        )
+    }
+
     private fun record(client: TelemetryClient) {
         client.record(TelemetryEvents.SDK_INITIALIZED, mapOf(TelemetryProperty.STATE.key to "ready"))
     }
@@ -926,5 +1099,6 @@ class TelemetryClientTest {
         val FLUSH_INTERVAL = 30.seconds
         const val DEVICE = "9f2c4b7e1a05d38c6e4b90f7c2a1d5e3"
         const val FIXED_NOW = 1_755_000_000_000
+        const val CORRELATOR = "q1w2e3r4t5y6u7i8o9p0aZ"
     }
 }

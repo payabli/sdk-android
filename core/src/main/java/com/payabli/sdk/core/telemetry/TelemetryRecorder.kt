@@ -33,14 +33,30 @@ public fun interface TelemetryRecorder {
         event: String,
         properties: Map<String, String>,
     )
+
+    /**
+     * Records [event] as belonging to the payment [paymentCorrelator] names, under this recorder's own session.
+     * Returns without blocking; throws nothing. A recorder that keeps no correlator records the event and its
+     * properties alone.
+     *
+     * @param event the catalog name of the event.
+     * @param properties the declared properties, scrubbed by the implementation before anything is retained.
+     * @param paymentCorrelator the correlator of the payment the event belongs to, or null for none.
+     */
+    public fun recordForPayment(
+        event: String,
+        properties: Map<String, String>,
+        paymentCorrelator: String?,
+    ): Unit = record(event, properties)
 }
 
 /**
  * A recorder that can be told which session an event belongs to, rather than assuming its own.
  *
- * Used through [TelemetryRecorders.recordFor], which falls back to [TelemetryRecorder.record] for a
- * recorder that does not implement this: the event and its properties still arrive, and only the session
- * does not. That fallback is what keeps a test double a two-argument lambda.
+ * Used through [TelemetryRecorders.recordFor] and [TelemetryRecorders.recordForPayment], which fall back to
+ * [TelemetryRecorder.record] for a recorder that does not implement this: the event and its properties still
+ * arrive, and only the session and any correlator do not. That fallback is what keeps a test double a
+ * two-argument lambda.
  */
 @RestrictTo(RestrictTo.Scope.LIBRARY_GROUP)
 public interface SessionScopedRecorder {

@@ -33,7 +33,7 @@ internal class PayInKeyStore(
      * @param claimsHeld whether this send may carry a recorded key: a declared retry, or a route naming a transaction.
      * @param description the payment this send describes, or null on a route that names a transaction.
      * @param mint makes a new key.
-     * @return the key to send, and whether it was already recorded.
+     * @return the key to send, whether it was already recorded, and which send of it this is.
      */
     fun reserve(
         entry: String,
@@ -68,7 +68,8 @@ internal class PayInKeyStore(
                     )
                 }
                 held.underWay = true
-                return@synchronized Reserved(held.key, reused = true, held.description ?: description)
+                held.attempts += 1
+                return@synchronized Reserved(held.key, reused = true, held.description ?: description, held.attempts)
             }
             val minted = mint()
             val partition = partitionOf(entry, environment)
@@ -85,7 +86,7 @@ internal class PayInKeyStore(
                     HeldKey(entry, environment.name, payment, slot, minted, now, description).apply { underWay = true },
                 )
             }
-            Reserved(minted, reused = false, description)
+            Reserved(minted, reused = false, description, attempt = 1)
         }
 
     /**
@@ -146,13 +147,15 @@ internal class PayInKeyStore(
     ): String = "${environment.name}/$entry"
 
     /**
-     * A key [reserve] chose, whether it was already recorded, and the payment it was first sent for. Not a
+     * A key [reserve] chose, whether it was recorded, its payment, and its reservation count: 1 when minted, past the
+     * capacity too, and one more per reservation of a recorded key, even a send that never left the device. Not a
      * `data class`, and the key's getter is `@get:JvmSynthetic`, so neither a `toString` nor Java reaches the key.
      */
     internal class Reserved(
         @get:JvmSynthetic val key: String,
         val reused: Boolean,
         val description: PayInPaymentDescription?,
+        val attempt: Int,
     )
 
     internal companion object {
@@ -222,6 +225,9 @@ internal class HeldKey(
 
     /** Whether the service may know this key, which keeps it held when no send of it is under way. */
     var carried: Boolean = false
+
+    /** How many times this key has been reserved, the first included, whether or not each send left the device. */
+    var attempts: Int = 1
 
     fun matches(
         entry: String,

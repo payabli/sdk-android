@@ -49,6 +49,12 @@ public object TelemetryCatalog {
     private val PAYIN = FAILED + TelemetryProperty.ORIGIN.key + TelemetryProperty.FAILURE_TYPE.key
 
     /**
+     * A money-path completion sent under a held idempotency key, which counts the reservations of that key for one
+     * payment. The store and the read carry no attempt: no key is held there, so nothing counts one.
+     */
+    private val PAYIN_KEYED = PAYIN + TelemetryProperty.ATTEMPT.key
+
+    /**
      * The device routes carry no attempt, and cannot.
      *
      * Nothing in the card-present client retries a route: a caller retries the whole enrolment, so the layer
@@ -113,10 +119,10 @@ public object TelemetryCatalog {
             // No attempt: nothing counts one.
             TelemetryEvents.TTP_ATTESTATION_QUOTA_EXHAUSTED to
                 setOf(TelemetryProperty.CODE.key, TelemetryProperty.REASON.key),
-            TelemetryEvents.PAYIN_CAPTURE_COMPLETED to PAYIN,
-            TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED to PAYIN,
+            TelemetryEvents.PAYIN_CAPTURE_COMPLETED to PAYIN_KEYED,
+            TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED to PAYIN_KEYED,
             TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED to PAYIN,
-            TelemetryEvents.PAYIN_VOID_COMPLETED to PAYIN,
+            TelemetryEvents.PAYIN_VOID_COMPLETED to PAYIN_KEYED,
             TelemetryEvents.PAYIN_READ_COMPLETED to PAYIN,
             TelemetryEvents.SDK_INITIALIZE_STARTED to setOf(TelemetryProperty.STATE.key),
             TelemetryEvents.SDK_INITIALIZE_FAILED to
@@ -166,6 +172,17 @@ public object TelemetryCatalog {
      * call the host's provider again.
      */
     private val WAITS: Set<String> = setOf(TelemetryEvents.AUTH_TOKEN_FAILED)
+
+    /** The money-path completions that may carry a payment correlator. */
+    private val CORRELATED: Set<String> =
+        setOf(
+            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+            TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED,
+            TelemetryEvents.PAYIN_VOID_COMPLETED,
+        )
+
+    /** Length of a payment correlator: 16 bytes in unpadded base64. */
+    private const val CORRELATOR_LENGTH = 22
 
     /** Every event this catalog will report. Test-facing; the gate is [scrub]. */
     internal val events: Set<String> get() = ALLOWED.keys
@@ -226,6 +243,28 @@ public object TelemetryCatalog {
             .take(MAX_PROPERTIES)
             .associate { it.key to it.value }
     }
+
+    /**
+     * The payment correlator [event] may carry.
+     *
+     * @param event the catalog name of the event.
+     * @param correlator the correlator recorded with it, or null for none.
+     * @return [correlator], or null when the event may not carry one or it is not 22 base64url characters.
+     */
+    public fun paymentCorrelator(
+        event: String,
+        correlator: String?,
+    ): String? = correlator?.takeIf { event in CORRELATED && isPaymentCorrelator(it) }
+
+    /**
+     * Whether [value] is 22 characters of the base64url alphabet, with no padding.
+     *
+     * @param value the value to check.
+     * @return true when [value] has a payment correlator's shape; false otherwise.
+     */
+    public fun isPaymentCorrelator(value: String): Boolean =
+        value.length == CORRELATOR_LENGTH &&
+            value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '_' }
 
     private fun isReportable(
         key: String,

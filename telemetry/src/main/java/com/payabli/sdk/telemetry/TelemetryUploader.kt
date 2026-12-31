@@ -11,6 +11,7 @@ import com.payabli.sdk.core.network.HttpMethod
 import com.payabli.sdk.core.network.PayabliRequest
 import com.payabli.sdk.core.network.PayabliResponse
 import com.payabli.sdk.core.network.PayabliTransport
+import com.payabli.sdk.core.telemetry.TelemetryCatalog
 import com.payabli.sdk.core.telemetry.TelemetrySessionContext
 import com.payabli.sdk.telemetry.wire.TelemetryBatchBody
 import com.payabli.sdk.telemetry.wire.TelemetryEventBody
@@ -113,6 +114,14 @@ internal class TelemetryUploader(
         }
     }
 
+    /**
+     * The wire body of this event.
+     *
+     * The correlator passes the catalog's gate here as well as where the event was queued, so an event built
+     * on any other path cannot carry one its name may not.
+     *
+     * @return the body to send.
+     */
     private fun QueuedTelemetryEvent.toBody(): TelemetryEventBody =
         TelemetryEventBody(
             schemaVersion = TelemetryEventBody.SCHEMA_VERSION,
@@ -129,6 +138,7 @@ internal class TelemetryUploader(
             osVersion = session.device.osVersion.ifBlank { null },
             modelName = session.device.modelName.ifBlank { null },
             packageName = session.device.packageName.ifBlank { null },
+            idempotencyKeyHash = TelemetryCatalog.paymentCorrelator(name, session.paymentCorrelator),
         )
 
     internal companion object {

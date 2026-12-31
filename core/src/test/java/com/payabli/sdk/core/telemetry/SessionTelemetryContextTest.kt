@@ -18,6 +18,8 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -83,6 +85,44 @@ class SessionTelemetryContextTest {
             assertFalse(context.toString().contains("a-named-merchant"))
         }
 
+    /** A correlator is a value per payment, which a crash report has no use for. */
+    @Test
+    fun theContextWithholdsThePaymentCorrelatorFromItsOwnDescription() =
+        runTest {
+            val context = install().telemetry.forPayment(A_CORRELATOR)
+
+            assertFalse(context.toString(), context.toString().contains(A_CORRELATOR))
+        }
+
+    @Test
+    fun aPaymentAndAnEntryPointAreEachKeptWhenTheOtherIsSet() =
+        runTest {
+            val session = install(entryPoint = "an-entry-point").telemetry
+
+            val paymentFirst = session.forPayment(A_CORRELATOR).forEntryPoint("another-entry-point")
+            val entryFirst = session.forEntryPoint("another-entry-point").forPayment(A_CORRELATOR)
+
+            listOf(paymentFirst, entryFirst).forEach { context ->
+                assertEquals(A_CORRELATOR, context.paymentCorrelator)
+                assertEquals("another-entry-point", context.entryPoint)
+                assertEquals(session.sessionId, context.sessionId)
+                assertEquals(session.environment, context.environment)
+                assertSame(session.device, context.device)
+            }
+            assertNull(session.paymentCorrelator)
+        }
+
+    @Test
+    fun aContextAlreadyCarryingTheCorrelatorIsReturnedAsItIs() =
+        runTest {
+            val session = install().telemetry
+
+            assertSame(session, session.forPayment(null))
+            val grouped = session.forPayment(A_CORRELATOR)
+            assertSame(grouped, grouped.forPayment(A_CORRELATOR))
+            assertNull(grouped.forPayment(null).paymentCorrelator)
+        }
+
     private suspend fun install(entryPoint: String = "an-entry-point"): PayabliSession =
         PayabliSession
             .initializeWith(
@@ -102,5 +142,9 @@ class SessionTelemetryContextTest {
             request: PayabliRequest,
             payloadSerializer: KSerializer<T>,
         ): PayabliV2Envelope<T> = throw UnsupportedOperationException("no request is made")
+    }
+
+    private companion object {
+        const val A_CORRELATOR = "q1w2e3r4t5y6u7i8o9p0aZ"
     }
 }

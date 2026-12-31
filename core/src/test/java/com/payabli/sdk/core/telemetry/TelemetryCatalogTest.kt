@@ -110,6 +110,63 @@ class TelemetryCatalogTest {
         }
     }
 
+    /** A send under a held idempotency key counts its attempt; the store and the read hold no key. */
+    @Test
+    fun onlyAPayInCompletionUnderAHeldKeyCarriesItsAttempt() {
+        val attempt = mapOf(TelemetryProperty.ATTEMPT.key to "2")
+        listOf(
+            TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+            TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED,
+            TelemetryEvents.PAYIN_VOID_COMPLETED,
+        ).forEach { event ->
+            assertEquals(event, attempt, TelemetryCatalog.scrub(event, attempt))
+        }
+        listOf(
+            TelemetryEvents.PAYIN_STORE_METHOD_COMPLETED,
+            TelemetryEvents.PAYIN_READ_COMPLETED,
+        ).forEach { event ->
+            assertEquals(event, emptyMap<String, String>(), TelemetryCatalog.scrub(event, attempt))
+        }
+    }
+
+    /** A capture, an authorization and a void keep a correlator of the right shape; every other event drops it. */
+    @Test
+    fun onlyAPaymentCompletionKeepsItsCorrelator() {
+        val correlator = "q1w2e3r4t5y6u7i8o9p0aZ"
+        val payments =
+            setOf(
+                TelemetryEvents.PAYIN_CAPTURE_COMPLETED,
+                TelemetryEvents.PAYIN_AUTHORIZE_COMPLETED,
+                TelemetryEvents.PAYIN_VOID_COMPLETED,
+            )
+        payments.forEach { event ->
+            assertEquals(event, correlator, TelemetryCatalog.paymentCorrelator(event, correlator))
+            assertNull(event, TelemetryCatalog.paymentCorrelator(event, null))
+        }
+        (TelemetryCatalog.events - payments + "not.an.event").forEach { event ->
+            assertNull(event, TelemetryCatalog.paymentCorrelator(event, correlator))
+        }
+    }
+
+    /** Exactly 22 characters of `[A-Za-z0-9_-]`: no padding, no standard-alphabet characters, no key. */
+    @Test
+    fun aCorrelatorIsTwentyTwoBase64UrlCharacters() {
+        listOf("q1w2e3r4t5y6u7i8o9p0aZ", "47DEQpj8HBSa-_TImW-5JA", "AAAAAAAAAAAAAAAAAAAAAA").forEach {
+            assertTrue(it, TelemetryCatalog.isPaymentCorrelator(it))
+        }
+        listOf(
+            "",
+            "q1w2e3r4t5y6u7i8o9p0a",
+            "q1w2e3r4t5y6u7i8o9p0aZx",
+            "47DEQpj8HBSa+/TImW+5JA",
+            "47DEQpj8HBSa-_TImW-5J=",
+            "q1w2e3r4t5y6u7i8o9p0a ",
+            "q1w2e3r4t5y6u7i8o9p0a\n",
+            "q1w2e3r4t5y6u7i8o9p0a\u00e9",
+            "3f2a1c4e-0b6d-4e8f-9a1b-2c3d4e5f6a7b",
+        ).forEach { assertFalse(it, TelemetryCatalog.isPaymentCorrelator(it)) }
+    }
+
     /** The failure events an entry point reports through, per the record's system and card-present rows. */
     @Test
     fun everyEntryPointFailureEventCarriesItsFailureType() {

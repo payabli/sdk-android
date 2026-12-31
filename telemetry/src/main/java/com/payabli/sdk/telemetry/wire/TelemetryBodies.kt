@@ -42,6 +42,11 @@ internal class TelemetryEventBody(
     val osVersion: String? = null,
     val modelName: String? = null,
     val packageName: String? = null,
+    /**
+     * What every send of one payment shares: a digest of the idempotency key, 22 base64url characters, from
+     * which the key cannot be read back. Omitted on an event of no payment.
+     */
+    val idempotencyKeyHash: String? = null,
 ) {
     companion object {
         /** The only shape this client sends. */

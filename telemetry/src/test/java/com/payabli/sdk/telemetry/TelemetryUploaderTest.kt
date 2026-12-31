@@ -186,6 +186,54 @@ class TelemetryUploaderTest {
         }
 
     /**
+     * An event of one payment carries its correlator as `idempotencyKeyHash`, beside the device facts and not
+     * in properties, and under no other name.
+     */
+    @Test
+    fun aPaymentsEventCarriesItsCorrelator() =
+        runTest {
+            val transport = FakeTransport()
+            val grouped = context.forPayment(CORRELATOR)
+
+            TelemetryUploader(transport, context, logger)
+                .send(listOf(anEvent(grouped, TelemetryEvents.PAYIN_CAPTURE_COMPLETED)))
+
+            val body = transport.bodyAsText()
+            assertTrue(body, body.endsWith(""""modelName":"Pixel 7a","idempotencyKeyHash":"$CORRELATOR"}]}"""))
+            assertFalse(body, body.contains("paymentCorrelator"))
+        }
+
+    /** An event of no payment has no correlator, and the field is left out rather than sent as null. */
+    @Test
+    fun anEventOfNoPaymentLeavesTheCorrelatorOut() =
+        runTest {
+            val transport = FakeTransport()
+
+            TelemetryUploader(transport, context, logger).send(listOf(anEvent()))
+
+            val body = transport.bodyAsText()
+            assertFalse(body, body.contains("idempotencyKeyHash"))
+        }
+
+    /**
+     * A queued event of no payment whose session carries a correlator still leaves it out: the body applies the
+     * catalog's gate itself, whichever path built the event.
+     */
+    @Test
+    fun aCorrelatorOnAnEventOfNoPaymentIsLeftOutOfTheBody() =
+        runTest {
+            val transport = FakeTransport()
+            val grouped = context.forPayment(CORRELATOR)
+
+            TelemetryUploader(transport, context, logger)
+                .send(listOf(anEvent(grouped), anEvent(grouped, TelemetryEvents.TELEMETRY_OVERFLOW)))
+
+            val body = transport.bodyAsText()
+            assertFalse(body, body.contains("idempotencyKeyHash"))
+            assertFalse(body, body.contains(CORRELATOR))
+        }
+
+    /**
      * The fixed fields are fixed, and a caller cannot reach them.
      *
      * Everything below the event name is added underneath the call, so an emitting site cannot omit one, and
@@ -347,6 +395,8 @@ class TelemetryUploaderTest {
 
         const val DEVICE = "9f2c4b7e1a05d38c6e4b90f7c2a1d5e3"
 
+        const val CORRELATOR = "q1w2e3r4t5y6u7i8o9p0aZ"
+
         fun aDevice() =
             TelemetryDeviceContext(
                 idHash = DEVICE,
@@ -357,13 +407,15 @@ class TelemetryUploaderTest {
             )
     }
 
-    private fun anEvent(session: TelemetrySessionContext = context) =
-        QueuedTelemetryEvent(
-            name = TelemetryEvents.SDK_INITIALIZED,
-            properties = mapOf(TelemetryProperty.STATE.key to "ready"),
-            occurredAtMillis = 1_755_000_000_000,
-            session = session,
-        )
+    private fun anEvent(
+        session: TelemetrySessionContext = context,
+        name: String = TelemetryEvents.SDK_INITIALIZED,
+    ) = QueuedTelemetryEvent(
+        name = name,
+        properties = mapOf(TelemetryProperty.STATE.key to "ready"),
+        occurredAtMillis = 1_755_000_000_000,
+        session = session,
+    )
 
     private fun answered(statusCode: Int): PayabliResponse =
         PayabliResponse(statusCode = statusCode, headers = emptyMap(), body = ByteArray(0))

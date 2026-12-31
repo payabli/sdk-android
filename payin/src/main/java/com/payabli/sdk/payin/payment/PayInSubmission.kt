@@ -60,6 +60,7 @@ internal class PayInSubmission(
     private val logger: SdkLogger = LoggerRegistry.of(LogCategory.NETWORK),
     private val session: TelemetrySessionContext? = null,
     private val newPaymentReference: () -> String = ::mintedPaymentReference,
+    private val correlatorOf: (String) -> String = ::paymentCorrelatorOf,
 ) {
     /**
      * The single flight, held for the whole call.
@@ -304,17 +305,23 @@ internal class PayInSubmission(
         val startedAt = elapsedRealtimeNanos()
         return try {
             val transaction = withContext(dispatcher) { moneyIn.readTransaction(transId) }
-            report(event, TelemetryProperties.Outcome.APPROVED, null, null, startedAt, entryPoint, fromForm = false)
+            report(
+                event,
+                Ending(TelemetryProperties.Outcome.APPROVED, null, null),
+                startedAt,
+                entryPoint,
+                fromForm = false,
+                retry = null,
+            )
             Result.success(transaction)
         } catch (cancellation: CancellationException) {
             report(
                 event,
-                TelemetryProperties.Outcome.INTERRUPTED,
-                null,
-                cancellation.javaClass.simpleName,
+                Ending(TelemetryProperties.Outcome.INTERRUPTED, null, cancellation.javaClass.simpleName),
                 startedAt,
                 entryPoint,
                 fromForm = false,
+                retry = null,
             )
             throw cancellation
         } catch (failure: Exception) {
@@ -348,12 +355,11 @@ internal class PayInSubmission(
                 )
         report(
             event,
-            outcomeOf(cause),
-            cause.type,
-            failureTypeOf(this),
+            Ending(outcomeOf(cause), cause.type, failureTypeOf(this)),
             startedAt,
             entryPoint,
             fromForm = false,
+            retry = null,
         )
         return Result.failure(cause)
     }
@@ -413,7 +419,7 @@ internal class PayInSubmission(
             logger.debug(LogField.safe("event", "payin_submission_already_in_flight")) {
                 "a submission is already in flight, so this one was refused"
             }
-            report(event, TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null, null, entryPoint, publishes)
+            report(event, Ending.REFUSED_LOCALLY, null, entryPoint, publishes, null)
             return null
         }
         // An outcome nothing has read yet stays until `reset`, so a taken payment keeps its record. A caller that
@@ -424,7 +430,7 @@ internal class PayInSubmission(
             logger.debug(LogField.safe("event", "payin_submission_outcome_unacknowledged")) {
                 "an outcome has not been acknowledged, so this submission was refused"
             }
-            report(event, TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null, null, entryPoint, publishes)
+            report(event, Ending.REFUSED_LOCALLY, null, entryPoint, publishes, null)
             return null
         }
         onReserved(true)
@@ -468,7 +474,14 @@ internal class PayInSubmission(
                     sentOutcome = finished.takeIf { sendMark.mayHaveLeft }
                     sink.value = finished
                 }
-                report(event, outcomeOf(finished), codeOf(finished), failingType, startedAt, entryPoint, publishes)
+                report(
+                    event,
+                    Ending(outcomeOf(finished), codeOf(finished), failingType),
+                    startedAt,
+                    entryPoint,
+                    publishes,
+                    retry,
+                )
             } else {
                 // An error that is not an exception ends the send too, or its reference stays refused for the life of
                 // the process.
@@ -593,60 +606,101 @@ internal class PayInSubmission(
 
     /**
      * Reports how one submission ended, over the span a payment incident asks about and no per-request
-     * record can answer. Carries no instrument, no payer and no amount. [code] is the classification
-     * the failure already published to the caller, which is a fixed set.
+     * record can answer. Carries no instrument, no payer and no amount.
      *
      * @param event the telemetry event naming the operation.
-     * @param outcome how the submission ended.
-     * @param code the failure's classification, or null when it succeeded.
-     * @param failureType the failing type's simple name as it reached this holder, or null when it succeeded.
+     * @param ending how the submission ended.
      * @param startedAt when the submission began, or null when it never started.
      * @param entryPoint the integration point the request was sent to, or null for the session's.
      * @param fromForm whether a form started the submission.
+     * @param retry the key the submission sent under, or null when it reserved none.
      */
     private fun report(
         event: String,
-        outcome: String,
-        code: PayabliErrorType?,
-        failureType: String?,
+        ending: Ending,
         startedAt: Long?,
         entryPoint: String?,
         fromForm: Boolean,
+        retry: RetryKey?,
     ) {
         // The entry point the request was sent to, which a capability can be pointed at independently of the
         // one the session was configured with. Reporting the session's would file it under another merchant.
         val attributed = if (entryPoint == null) session else session?.forEntryPoint(entryPoint)
+        // Only a submission that reserved a key reports its attempt and correlator, and an attempt counts from 1;
+        // the catalog keeps each on the events that may carry it.
+        val key = retry?.key
+        val attempt = retry?.attempt?.takeIf { key != null && it >= 1 }
 
-        if (attributed != null) {
-            TelemetryRecorders.recordFor(
-                attributed,
-                event,
-            ) { measurements(outcome, code, failureType, startedAt, fromForm) }
-        } else {
-            TelemetryRecorders.record(event) { measurements(outcome, code, failureType, startedAt, fromForm) }
+        TelemetryRecorders.recordForPayment(
+            attributed,
+            event,
+            { key?.let(::correlatorOrNull) },
+        ) { measurements(ending, startedAt, fromForm, attempt) }
+    }
+
+    /**
+     * How one submission ended, as its report records it.
+     *
+     * @property outcome the outcome, in the report's vocabulary.
+     * @property code the classification the failure already published to the caller, which is a fixed set, or null
+     * when no classified failure was published.
+     * @property failureType the failing type's simple name as it reached this holder, or null when nothing failed.
+     */
+    private class Ending(
+        val outcome: String,
+        val code: PayabliErrorType?,
+        val failureType: String?,
+    ) {
+        companion object {
+            /** A submission refused before anything was sent. */
+            val REFUSED_LOCALLY = Ending(TelemetryProperties.Outcome.REFUSED_LOCALLY, null, null)
         }
     }
 
+    /**
+     * The correlator of [key], or null when it cannot be computed: a report runs as the submission ends, so a
+     * failure here costs the event its correlator and never the payment its outcome.
+     *
+     * @param key the idempotency key the submission sent.
+     * @return the key's correlator, or null when computing it failed.
+     */
+    private fun correlatorOrNull(key: String): String? =
+        try {
+            correlatorOf(key)
+        } catch (failure: Exception) {
+            correlatorFailed(failure)
+        } catch (failure: LinkageError) {
+            correlatorFailed(failure)
+        }
+
+    private fun correlatorFailed(failure: Throwable): String? {
+        logger.debug(
+            LogField.safe("event", "payin_payment_correlator_failed"),
+            LogField.safe("errorKind", failure.javaClass.simpleName),
+        ) { "the payment correlator could not be computed; the event carries none" }
+        return null
+    }
+
     private fun measurements(
-        outcome: String,
-        code: PayabliErrorType?,
-        failureType: String?,
+        ending: Ending,
         startedAt: Long?,
         fromForm: Boolean,
+        attempt: Int?,
     ): Map<String, String> =
         buildMap {
-            put(TelemetryProperty.OUTCOME.key, outcome)
+            put(TelemetryProperty.OUTCOME.key, ending.outcome)
+            attempt?.let { put(TelemetryProperty.ATTEMPT.key, it.toString()) }
             put(
                 TelemetryProperty.ORIGIN.key,
                 if (fromForm) TelemetryProperties.Origin.FORM else TelemetryProperties.Origin.DIRECT,
             )
-            code?.let {
+            ending.code?.let {
                 put(TelemetryProperty.CODE.key, it.wireName)
                 put(TelemetryProperty.ERROR_NUMBER.key, it.code.toString())
             }
-            failureType?.let { put(TelemetryProperty.FAILURE_TYPE.key, it) }
+            ending.failureType?.let { put(TelemetryProperty.FAILURE_TYPE.key, it) }
             // A submission refused before anything is sent has nothing to time.
-            if (outcome != TelemetryProperties.Outcome.REFUSED_LOCALLY) {
+            if (ending.outcome != TelemetryProperties.Outcome.REFUSED_LOCALLY) {
                 startedAt?.let {
                     put(
                         TelemetryProperty.DURATION_MS.key,
@@ -717,6 +771,10 @@ internal class PayInSubmission(
         var reused: Boolean = false
             private set
 
+        /** Which reservation of [key] this is, as [PayInKeyStore.Reserved.attempt] counts it, or 0 until a key is reserved. */
+        var attempt: Int = 0
+            private set
+
         /** Whether this attempt's request may have reached the service, read once the attempt has ended. */
         var mayHaveLeft: Boolean = true
 
@@ -759,6 +817,7 @@ internal class PayInSubmission(
                     newIdempotencyKey,
                 )
             reused = reserved.reused
+            attempt = reserved.attempt
             // Carried with the key, so the payment it was minted for outlives a sweep of its record.
             this.description = reserved.description
             key = reserved.key
