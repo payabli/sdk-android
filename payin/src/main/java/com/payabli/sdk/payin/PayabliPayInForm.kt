@@ -38,8 +38,20 @@ import kotlinx.coroutines.flow.first
  *
  * **[onMethodChanged] fires when the method on screen changes, whoever moved it.** A host reprices on it,
  * so a configuration that moves the method reaches it exactly as a tap does, and the form opens silently.
- * The values stay in the form: a card number and a security code have no reason to cross into a host that
- * no longer submits them.
+ *
+ * **[onPostalCodeChanged] carries the payer's postal code, and nothing else the payer typed.** A host whose fee
+ * depends on it can reprice while the form is on screen. Card and bank account numbers and the security code are
+ * passed to no callback. This version accepts the callback and never calls it.
+ *
+ * The code is the one the method on screen asks for: the card's postal code for a card, the billing postal code for a
+ * bank account. It is given once it passes the form's own check and differs from the last one given. A form opening
+ * over a code the payer typed gives it one time, and a form opening empty gives nothing. Pass the callback from the
+ * start: one passed later hears the next change only, not a code typed before it.
+ *
+ * Null says the code last given no longer stands: the method on screen changed to one with no valid code, the
+ * configuration removed the field, or the form emptied itself, which on a success is before [onCompleted]. The payer
+ * editing or erasing the code doesn't give null, and neither does the form leaving the screen. **It is the payer's
+ * personal data: don't log it.**
  *
  * **It looks like the app it is in.** With no [style] it takes its colors, type and shapes from the host's
  * `MaterialTheme`, so light, dark and dynamic color arrive with nothing passed. Use
@@ -80,7 +92,8 @@ import kotlinx.coroutines.flow.first
  * @param style null takes `LocalPayInFormStyle`, then the host's theme.
  * @param onCompleted the service accepted it.
  * @param onFailed it did not complete, with the typed cause; where the outcome is unknown the cause is `Unsettled` and the operation may have been carried out.
- * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change; the values do not cross into the callback.
+ * @param onMethodChanged the displayed method moved, by a payer switch or a configuration change; no value the payer typed is passed.
+ * @param onPostalCodeChanged takes the payer's postal code when it changes, or null when the last one given no longer stands; null, the default, asks for none.
  */
 @Composable
 public fun PayabliPayInForm(
@@ -93,6 +106,7 @@ public fun PayabliPayInForm(
     onCompleted: (PayInFormSuccess) -> Unit,
     onFailed: (PayabliException) -> Unit,
     onMethodChanged: (PayInMethodType) -> Unit,
+    onPostalCodeChanged: ((String?) -> Unit)? = null,
 ) {
     // The typed values, the reports and the submission the tap starts are this module's, not the contract's:
     // driving a form is not something a host does to a `PayabliPayIn`, so none of it is on the interface.

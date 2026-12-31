@@ -85,6 +85,26 @@ The form's postal code boxes take a five-digit US ZIP on a number keyboard. Each
 most, so a pasted ZIP+4 keeps its first five digits, and the form can't be submitted until each is exactly five
 digits. A billing ZIP the payer types replaces the `billingZip` in your `PayInCustomerData`.
 
+#### Reprice on the postal code
+
+If your fee depends on the payer's postal code, pass `onPostalCodeChanged`. It's optional; leave it out when you don't
+need it. This version accepts the callback and never calls it.
+
+```kotlin
+onPostalCodeChanged = { postalCode -> viewModel.reprice(postalCode) }, // a String, or null; don't log it
+```
+
+- It gives you the postal code the method on screen asks for: the card's for a card, the billing one for a bank
+  account. Card and bank account numbers stay in the form.
+- It's called when that postal code is valid and differs from the last one you got, not on every keystroke. A form
+  that opens over a postal code already typed gives it once.
+- `null` means the last postal code you got no longer stands: the payer or your configuration changed the method to one
+  that has none yet, your configuration removed the field, or the form emptied itself. After a success, `null` arrives
+  before `onCompleted`. The payer editing or erasing the postal code doesn't send `null`.
+- Pass the callback from the start. One passed later hears the next change only, not a postal code already typed.
+- When the method and the postal code change together, `onMethodChanged` is called first.
+- The postal code is the payer's personal data. Don't log it.
+
 ### Call the API from your own UI
 
 Pass the card number and security code as `String`s. The request copies them into buffers that can't be read
